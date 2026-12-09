@@ -110,6 +110,16 @@ public:
 		return zephcore_fs_atomic_write(full, writeParts, &parts, "bbs");
 	}
 
+	bool replaceRecord(const char *rel_path, const void *head, size_t head_len,
+			   uint32_t offset, const void *record, size_t record_len,
+			   uint32_t end) override
+	{
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		RecordUpdate update{full, head, head_len, offset, record, record_len, end};
+		return zephcore_fs_atomic_write(full, writeRecord, &update, "bbs");
+	}
+
 	bool writeFileAt(const char *rel_path, uint32_t offset, const void *data, size_t len) override
 	{
 		char full[96];
@@ -185,6 +195,44 @@ public:
 	}
 
 private:
+	struct RecordUpdate {
+		const char *path;
+		const void *head;
+		size_t head_len;
+		uint32_t offset;
+		const void *record;
+		size_t record_len;
+		uint32_t end;
+	};
+
+	static bool copyRange(struct fs_file_t *from, struct fs_file_t *to, uint32_t off, size_t length)
+	{
+		if (!length) return true;
+		if (fs_seek(from, off, FS_SEEK_SET) < 0) return false;
+		uint8_t buf[256];
+		while (length) {
+			size_t chunk = length < sizeof(buf) ? length : sizeof(buf);
+			ssize_t got = fs_read(from, buf, chunk);
+			if (got <= 0 || fs_write(to, buf, got) != got) return false;
+			length -= (size_t)got;
+		}
+		return true;
+	}
+
+	static bool writeRecord(struct fs_file_t *file, void *ctx)
+	{
+		const auto &u = *static_cast<const RecordUpdate *>(ctx);
+		const uint32_t tail = u.offset + u.record_len;
+		struct fs_file_t source;
+		fs_file_t_init(&source);
+		if (fs_open(&source, u.path, FS_O_READ) < 0) return false;
+		const bool ok = fs_write(file, u.head, u.head_len) == (ssize_t)u.head_len &&
+				copyRange(&source, file, u.head_len, u.offset - u.head_len) &&
+				fs_write(file, u.record, u.record_len) == (ssize_t)u.record_len &&
+				copyRange(&source, file, tail, u.end - tail);
+		return fs_close(&source) == 0 && ok;
+	}
+
 	struct Parts {
 		const void *data[2];
 		size_t len[2];
@@ -279,14 +327,15 @@ static void bbsBotQueueStart()
 	s_bbs_bot_wq_started = true;
 }
 
-static inline unsigned long bbsFutureMillis(uint32_t delta_ms)
+static uint32_t bbsFutureMillis(uint32_t delta_ms)
 {
-	return (unsigned long)(k_uptime_get() + delta_ms);
+	const uint32_t due = (uint32_t)k_uptime_get() + delta_ms;
+	return due ? due : 1;
 }
 
-static inline bool bbsMillisPassed(unsigned long target)
+static bool bbsMillisPassed(uint32_t target)
 {
-	return (int64_t)k_uptime_get() >= (int64_t)target;
+	return mesh::maintenanceUntil((uint32_t)k_uptime_get(), target) == 0;
 }
 
 }  // namespace
@@ -886,10 +935,10 @@ void RepeaterMesh::bbsLoop()
 
 void RepeaterMesh::bbsScheduleFlush()
 {
-	const unsigned long dirty_by = bbsFutureMillis(BBS_DIRTY_FLUSH_MS);
+	const uint32_t dirty_by = bbsFutureMillis(BBS_DIRTY_FLUSH_MS);
 
 	if (_bbs_store.usersDirty()) {
-		if (!_bbs_dirty_expiry || (long)(_bbs_dirty_expiry - dirty_by) > 0) {
+		if (!_bbs_dirty_expiry || (int32_t)(_bbs_dirty_expiry - dirty_by) > 0) {
 			_bbs_dirty_expiry = dirty_by;
 		}
 	} else if (_bbs_store.usersTouched() && !_bbs_dirty_expiry) {
@@ -1023,11 +1072,14 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			snprintf(reply, cap, "Error: expected open|readonly|private");
 			return true;
 		}
+		const auto previous = _prefs.bbs.access;
 		_prefs.bbs.access = mode;
 		if (!savePrefs()) {
+			_prefs.bbs.access = previous;
 			snprintf(reply, cap, "Error: failed to save prefs");
 			return true;
 		}
+		if (previous != mode) _bbs_engine.revokeSessions();
 		if (_bbs_running) {
 			bbsSendSelfAdvert(2000, true);
 		}
@@ -1040,6 +1092,8 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			snprintf(reply, cap, "Error: expected password or clear");
 			return true;
 		}
+		char previous[sizeof(_prefs.bbs.password)];
+		memcpy(previous, _prefs.bbs.password, sizeof(previous));
 		if (strcmp(val, "clear") == 0) {
 			_prefs.bbs.password[0] = '\0';
 		} else if (strlen(val) >= sizeof(_prefs.bbs.password)) {
@@ -1050,9 +1104,11 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			StrHelper::strncpy(_prefs.bbs.password, val, sizeof(_prefs.bbs.password));
 		}
 		if (!savePrefs()) {
+			memcpy(_prefs.bbs.password, previous, sizeof(previous));
 			snprintf(reply, cap, "Error: failed to save prefs");
 			return true;
 		}
+		if (strcmp(previous, _prefs.bbs.password) != 0) _bbs_engine.revokeSessions();
 		snprintf(reply, cap, _prefs.bbs.password[0] ? "OK - bbs password set"
 							    : "OK - bbs password cleared");
 		return true;
@@ -1147,7 +1203,7 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			return true;
 		}
 		bool ok = _bbs_store.deletePost(bid, seq);
-		snprintf(reply, cap, ok ? "OK - deleted" : "Error: post not found");
+		snprintf(reply, cap, ok ? "OK - deleted" : "Error: post could not be deleted");
 		return true;
 	}
 

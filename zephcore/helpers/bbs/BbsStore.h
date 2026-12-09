@@ -27,6 +27,11 @@ public:
 	/* Replaces the whole file with head then body in one power-safe write. */
 	virtual bool replaceFile(const char* rel_path, const void* head, size_t head_len,
 				 const void* body, size_t body_len) = 0;
+	/* Keep the existing records around one replacement or append, committing the
+	 * new header and record in the same atomic replacement. */
+	virtual bool replaceRecord(const char* rel_path, const void* head, size_t head_len,
+				   uint32_t offset, const void* record, size_t record_len,
+				   uint32_t end) = 0;
 	virtual bool writeFileAt(const char* rel_path, uint32_t offset, const void* data, size_t len) = 0;
 	virtual bool removeFile(const char* rel_path) = 0;
 	/* Moves a file in one step, replacing to when it exists. */

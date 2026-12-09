@@ -118,18 +118,24 @@ static struct bt_uuid_128 uuid_bbs_svc = BT_UUID_INIT_128(BT_UUID_BBS_MODEM_SVC_
 static struct bt_uuid_128 uuid_bbs_rx  = BT_UUID_INIT_128(BT_UUID_BBS_MODEM_RX_VAL);
 static struct bt_uuid_128 uuid_bbs_tx  = BT_UUID_INIT_128(BT_UUID_BBS_MODEM_TX_VAL);
 
-K_MSGQ_DEFINE(ble_bbs_recv_queue, sizeof(struct frame), 8, 4);
-K_MSGQ_DEFINE(ble_bbs_send_queue, sizeof(struct frame), 16, 4);
+struct BbsFrame {
+	struct frame payload;
+	uint32_t session;
+};
+
+K_MSGQ_DEFINE(ble_bbs_recv_queue, sizeof(BbsFrame), 8, 4);
+K_MSGQ_DEFINE(ble_bbs_send_queue, sizeof(BbsFrame), 16, 4);
+static struct k_spinlock bbs_lock;
+static uint32_t bbs_session;
 
 /* Every link, each holding a reference. current_conn is the app's: the one
  * that subscribed to the NUS, never the BBS client's link. */
 static struct bt_conn *active_conns[CONFIG_BT_MAX_CONN];
 static struct bt_conn *bbs_conn;
 static const struct bt_gatt_attr *bbs_tx_attr;
-static bool bbs_notif_enabled;
 static bool bbs_tx_in_progress;
 static int64_t bbs_tx_start_time;
-static struct frame bbs_tx_retry_frame;
+static BbsFrame bbs_tx_retry_frame;
 static bool bbs_tx_retry_pending;
 #endif
 
@@ -304,16 +310,6 @@ static void remove_active_conn(struct bt_conn *conn)
 	}
 }
 
-static bool is_active_conn(struct bt_conn *conn)
-{
-	for (size_t i = 0; i < ARRAY_SIZE(active_conns); i++) {
-		if (active_conns[i] == conn) {
-			return true;
-		}
-	}
-	return false;
-}
-
 static bool any_unencrypted_conn(void)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(active_conns); i++) {
@@ -324,24 +320,41 @@ static bool any_unencrypted_conn(void)
 	return false;
 }
 
-static struct bt_conn *find_bbs_subscribed_conn(void)
+static bool bbs_subscribed(struct bt_conn *conn)
 {
-	if (!bbs_tx_attr) {
+	return bbs_tx_attr && bt_conn_get_security(conn) >= BT_SECURITY_L2 &&
+	       bt_gatt_is_subscribed(conn, bbs_tx_attr, BT_GATT_CCC_NOTIFY);
+}
+
+static void bbs_release_owner(struct bt_conn *expected)
+{
+	const auto key = k_spin_lock(&bbs_lock);
+	struct bt_conn *old = bbs_conn;
+	if (!old || (expected && old != expected)) {
+		k_spin_unlock(&bbs_lock, key);
+		return;
+	}
+	bbs_conn = NULL;
+	bbs_tx_in_progress = false;
+	bbs_tx_retry_pending = false;
+	k_msgq_purge(&ble_bbs_send_queue);
+	k_msgq_purge(&ble_bbs_recv_queue);
+	k_spin_unlock(&bbs_lock, key);
+	bt_conn_unref(old);
+}
+
+static struct bt_conn *bbs_owner_ref(uint32_t &session)
+{
+	const auto key = k_spin_lock(&bbs_lock);
+	struct bt_conn *conn = bbs_conn ? bt_conn_ref(bbs_conn) : NULL;
+	session = bbs_session;
+	k_spin_unlock(&bbs_lock, key);
+	if (conn && !bbs_subscribed(conn)) {
+		bbs_release_owner(conn);
+		bt_conn_unref(conn);
 		return NULL;
 	}
-	if (bbs_conn && is_active_conn(bbs_conn) &&
-	    bt_conn_get_security(bbs_conn) >= BT_SECURITY_L2 &&
-	    bt_gatt_is_subscribed(bbs_conn, bbs_tx_attr, BT_GATT_CCC_NOTIFY)) {
-		return bbs_conn;
-	}
-	for (size_t i = 0; i < ARRAY_SIZE(active_conns); i++) {
-		struct bt_conn *c = active_conns[i];
-		if (c && bt_conn_get_security(c) >= BT_SECURITY_L2 &&
-		    bt_gatt_is_subscribed(c, bbs_tx_attr, BT_GATT_CCC_NOTIFY)) {
-			return c;
-		}
-	}
-	return NULL;
+	return conn;
 }
 
 static void adv_restart_work_fn(struct k_work *work)
@@ -489,26 +502,11 @@ static void modem_link_connected(struct bt_conn *conn)
 	}
 }
 
-static void modem_bbs_link_reset(void)
-{
-	bbs_notif_enabled = false;
-	bbs_tx_in_progress = false;
-	bbs_tx_retry_pending = false;
-	k_work_cancel_delayable(&bbs_tx_drain_work);
-	k_msgq_purge(&ble_bbs_send_queue);
-	k_msgq_purge(&ble_bbs_recv_queue);
-}
-
 /* True when conn was not the app's link and nothing else is to be done. */
 static bool modem_link_disconnected(struct bt_conn *conn)
 {
+	bbs_release_owner(conn);
 	remove_active_conn(conn);
-	if (conn == bbs_conn) {
-		bbs_conn = NULL;
-	}
-	if (!find_bbs_subscribed_conn()) {
-		modem_bbs_link_reset();
-	}
 	if (conn == current_conn) {
 		return false;
 	}
@@ -536,9 +534,6 @@ static bool modem_link_secured(struct bt_conn *conn, bt_security_t level)
 #if IS_ENABLED(CONFIG_BT_GATT_SERVICE_CHANGED)
 		ble_gatt_layout_security_ready(conn);
 #endif
-		if (find_bbs_subscribed_conn() != NULL) {
-			k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
-		}
 	}
 	return true;
 }
@@ -1062,134 +1057,111 @@ static ssize_t secure_nus_rx_write(struct bt_conn *conn, const struct bt_gatt_at
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
 static void bbs_tx_complete_cb(struct bt_conn *conn, void *user_data)
 {
-	ARG_UNUSED(conn);
-	ARG_UNUSED(user_data);
-
-	bbs_tx_in_progress = false;
+	const auto key = k_spin_lock(&bbs_lock);
+	const bool current = conn == bbs_conn && bbs_session == (uintptr_t)user_data;
+	if (current) bbs_tx_in_progress = false;
+	k_spin_unlock(&bbs_lock, key);
+	if (!current) return;
 	k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
-	if (ble_cbs && ble_cbs->on_bbs_event) {
-		ble_cbs->on_bbs_event();
-	}
+	if (ble_cbs && ble_cbs->on_bbs_event) ble_cbs->on_bbs_event();
 }
 
 static void bbs_tx_drain_work_fn(struct k_work *work)
 {
 	ARG_UNUSED(work);
-	struct frame f;
+	uint32_t session;
+	struct bt_conn *conn = bbs_owner_ref(session);
+	if (!conn) return;
 
-	struct bt_conn *raw_conn = find_bbs_subscribed_conn();
-	if (!raw_conn) {
-		return;
-	}
-	struct bt_conn *conn = bt_conn_ref(raw_conn);
-	if (!conn) {
-		return;
-	}
-
-	if (bbs_tx_in_progress) {
-		if ((k_uptime_get() - bbs_tx_start_time) > BLE_TX_TIMEOUT_MS) {
-			LOG_WRN("tx_drain[BBS]: TX timeout, resetting");
-			bbs_tx_in_progress = false;
-		} else {
-			bt_conn_unref(conn);
-			return;
-		}
-	}
-
-	if (bbs_tx_retry_pending) {
-		struct bt_gatt_notify_params params = {
-			.attr = bbs_tx_attr,
-			.data = bbs_tx_retry_frame.buf,
-			.len = bbs_tx_retry_frame.len,
-			.func = bbs_tx_complete_cb,
-			.user_data = NULL,
-		};
-		bbs_tx_in_progress = true;
-		bbs_tx_start_time = k_uptime_get();
-		int err = bt_gatt_notify_cb(conn, &params);
-		if (err == 0) {
-			bbs_tx_retry_pending = false;
-			bt_conn_unref(conn);
-			return;
-		} else if (err == -EAGAIN || err == -ENOMEM) {
-			bbs_tx_in_progress = false;
-			k_work_schedule(&bbs_tx_drain_work, K_MSEC(BLE_TX_RETRY_MS));
-			bt_conn_unref(conn);
-			return;
-		}
-		bbs_tx_in_progress = false;
-		bbs_tx_retry_pending = false;
-	}
-
-	if (k_msgq_get(&ble_bbs_send_queue, &f, K_NO_WAIT) != 0) {
+	BbsFrame frame;
+	auto key = k_spin_lock(&bbs_lock);
+	if (bbs_conn != conn || bbs_session != session ||
+	    (bbs_tx_in_progress && k_uptime_get() - bbs_tx_start_time <= BLE_TX_TIMEOUT_MS)) {
+		k_spin_unlock(&bbs_lock, key);
 		bt_conn_unref(conn);
 		return;
 	}
+	bbs_tx_in_progress = false;
+
+	if (bbs_tx_retry_pending) {
+		frame = bbs_tx_retry_frame;
+		bbs_tx_retry_pending = false;
+	} else if (k_msgq_get(&ble_bbs_send_queue, &frame, K_NO_WAIT) != 0) {
+		k_spin_unlock(&bbs_lock, key);
+		bt_conn_unref(conn);
+		return;
+	}
+	if (frame.session != session) {
+		k_spin_unlock(&bbs_lock, key);
+		bt_conn_unref(conn);
+		k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
+		return;
+	}
+	bbs_tx_in_progress = true;
+	bbs_tx_start_time = k_uptime_get();
+	k_spin_unlock(&bbs_lock, key);
 
 	struct bt_gatt_notify_params params = {
 		.attr = bbs_tx_attr,
-		.data = f.buf,
-		.len = f.len,
+		.data = frame.payload.buf,
+		.len = frame.payload.len,
 		.func = bbs_tx_complete_cb,
-		.user_data = NULL,
+		.user_data = (void *)(uintptr_t)session,
 	};
-	bbs_tx_in_progress = true;
-	bbs_tx_start_time = k_uptime_get();
-	int err = bt_gatt_notify_cb(conn, &params);
-	if (err == 0) {
-		bt_conn_unref(conn);
-		return;
-	} else if (err == -EAGAIN || err == -ENOMEM) {
-		bbs_tx_in_progress = false;
-		bbs_tx_retry_frame = f;
-		bbs_tx_retry_pending = true;
-		k_work_schedule(&bbs_tx_drain_work, K_MSEC(BLE_TX_RETRY_MS));
-		bt_conn_unref(conn);
-		return;
+	const int err = bt_gatt_notify_cb(conn, &params);
+	if (err) {
+		const bool retry = err == -EAGAIN || err == -ENOMEM;
+		key = k_spin_lock(&bbs_lock);
+		const bool current = bbs_conn == conn && bbs_session == session;
+		if (current) {
+			bbs_tx_in_progress = false;
+			if (retry) {
+				bbs_tx_retry_frame = frame;
+				bbs_tx_retry_pending = true;
+			}
+		}
+		k_spin_unlock(&bbs_lock, key);
+		if (current) k_work_schedule(&bbs_tx_drain_work, retry ? K_MSEC(BLE_TX_RETRY_MS) : K_NO_WAIT);
 	}
-
-	bbs_tx_in_progress = false;
-	LOG_WRN("tx_drain[BBS]: send failed err=%d", err);
-	k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
 	bt_conn_unref(conn);
 }
 
 static void bbs_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
 {
 	ARG_UNUSED(attr);
-	bbs_notif_enabled = (value == BT_GATT_CCC_NOTIFY);
-	LOG_INF("BBS CCCD notif %s (value=0x%04x)",
-		bbs_notif_enabled ? "enabled" : "disabled", value);
-	if (bbs_notif_enabled) {
-		k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
-	}
+	if (value != BT_GATT_CCC_NOTIFY) bbs_release_owner(NULL);
 }
 
 static ssize_t bbs_rx_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			    const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
 	ARG_UNUSED(attr);
-	ARG_UNUSED(offset);
 	ARG_UNUSED(flags);
+	if (offset) return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	if (len == 0 || len > MAX_FRAME_SIZE) return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	if (!bbs_subscribed(conn)) return BT_GATT_ERR(BT_ATT_ERR_CCC_IMPROPER_CONF);
 
-	if (len == 0 || len > MAX_FRAME_SIZE) {
-		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
-	}
+	uint32_t current_session;
+	struct bt_conn *owner = bbs_owner_ref(current_session);
+	if (owner) bt_conn_unref(owner);
 
-	if (is_active_conn(conn)) {
-		bbs_conn = conn;
+	BbsFrame frame;
+	frame.payload.len = len;
+	memcpy(frame.payload.buf, buf, len);
+	const auto key = k_spin_lock(&bbs_lock);
+	if (bbs_conn && bbs_conn != conn) {
+		k_spin_unlock(&bbs_lock, key);
+		return BT_GATT_ERR(BT_ATT_ERR_WRITE_NOT_PERMITTED);
 	}
-
-	struct frame f;
-	f.len = len;
-	memcpy(f.buf, buf, len);
-	if (k_msgq_put(&ble_bbs_recv_queue, &f, K_NO_WAIT) != 0) {
-		LOG_WRN("BBS recv queue full");
-		return len;
+	if (!bbs_conn) {
+		bbs_conn = bt_conn_ref(conn);
+		if (++bbs_session == 0) ++bbs_session;
 	}
-	if (ble_cbs && ble_cbs->on_bbs_event) {
-		ble_cbs->on_bbs_event();
-	}
+	frame.session = bbs_session;
+	const bool queued = k_msgq_put(&ble_bbs_recv_queue, &frame, K_NO_WAIT) == 0;
+	k_spin_unlock(&bbs_lock, key);
+	if (!queued) return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
+	if (ble_cbs && ble_cbs->on_bbs_event) ble_cbs->on_bbs_event();
 	return len;
 }
 #endif
@@ -1444,40 +1416,39 @@ void zephcore_ble_conn_params_ready(void)
 }
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
-bool zephcore_ble_bbs_is_active(void)
+uint32_t zephcore_ble_bbs_session(void)
 {
-	return find_bbs_subscribed_conn() != NULL;
+	uint32_t session;
+	struct bt_conn *conn = bbs_owner_ref(session);
+	if (!conn) return 0;
+	bt_conn_unref(conn);
+	return session;
 }
 
-bool zephcore_ble_bbs_send(const uint8_t *data, size_t len)
+bool zephcore_ble_bbs_send(uint32_t session, const uint8_t *data, size_t len)
 {
-	if (!data || len == 0 || len > MAX_FRAME_SIZE) {
-		return false;
-	}
-	if (!find_bbs_subscribed_conn()) {
-		return false;
-	}
-	struct frame f;
-	f.len = (uint16_t)len;
-	memcpy(f.buf, data, len);
-	if (k_msgq_put(&ble_bbs_send_queue, &f, K_NO_WAIT) != 0) {
-		LOG_WRN("BBS send queue full");
-		return false;
-	}
-	k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
-	return true;
+	if (!session || !data || len == 0 || len > MAX_FRAME_SIZE) return false;
+	BbsFrame frame;
+	frame.session = session;
+	frame.payload.len = (uint16_t)len;
+	memcpy(frame.payload.buf, data, len);
+	const auto key = k_spin_lock(&bbs_lock);
+	const bool queued = bbs_conn && bbs_session == session &&
+			    k_msgq_put(&ble_bbs_send_queue, &frame, K_NO_WAIT) == 0;
+	k_spin_unlock(&bbs_lock, key);
+	if (queued) k_work_schedule(&bbs_tx_drain_work, K_NO_WAIT);
+	return queued;
 }
 
-size_t zephcore_ble_bbs_recv(uint8_t *dest)
+size_t zephcore_ble_bbs_recv(uint32_t *session, uint8_t *dest)
 {
-	if (!dest) {
-		return 0;
+	BbsFrame frame;
+	while (k_msgq_get(&ble_bbs_recv_queue, &frame, K_NO_WAIT) == 0) {
+		if (frame.session != zephcore_ble_bbs_session()) continue;
+		*session = frame.session;
+		memcpy(dest, frame.payload.buf, frame.payload.len);
+		return frame.payload.len;
 	}
-	struct frame f;
-	if (k_msgq_get(&ble_bbs_recv_queue, &f, K_NO_WAIT) != 0) {
-		return 0;
-	}
-	memcpy(dest, f.buf, f.len);
-	return f.len;
+	return 0;
 }
 #endif

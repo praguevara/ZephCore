@@ -470,8 +470,9 @@ static void mesh_event_loop(void)
 		if ((events & MESH_EVENT_BBS) && companion_mesh_ptr) {
 			uint8_t buf[MAX_FRAME_SIZE];
 			size_t len;
-			while ((len = zephcore_ble_bbs_recv(buf)) > 0) {
-				companion_mesh_ptr->handleBbsModemFrame(buf, len);
+			uint32_t session;
+			while ((len = zephcore_ble_bbs_recv(&session, buf)) > 0) {
+				companion_mesh_ptr->handleBbsModemFrame(session, buf, len);
 			}
 			companion_mesh_ptr->bbsModemPump();
 		}

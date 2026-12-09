@@ -171,6 +171,11 @@ constexpr uint8_t SHARED_FIRST_ID = 128;
 constexpr size_t SHARED_ID_SIZE = 16;
 constexpr size_t SHARED_POSTS = 32;
 
+/* A rebooted peer may catch up years of activity without accepting arbitrary
+ * jumps from a malformed retained record. */
+constexpr uint64_t SHARED_MAX_COUNTER = UINT64_MAX >> 1;
+constexpr uint64_t SHARED_MAX_ADVANCE = uint64_t{1} << 32;
+
 struct SharedKey {
 	uint64_t counter;
 	uint8_t origin[PUBKEY_LEN];

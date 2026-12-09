@@ -4,6 +4,7 @@
  */
 
 #include "BbsStore.h"
+#include "BbsSync.h"
 #include "BbsText.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -223,11 +224,27 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 	}
 	for (int i = 0; i < MAX_MEDIA_UPLOADS; i++) _uploads[i].clear();
 	FileHeader hdr{};
-	for (int i = 0; i < MAX_BOARDS; i++) {
-		if (_boards[i].valid && !readBoardHeader(_boards[i].id, hdr)) {
-			boardPath(_boards[i].id, _failed_path, sizeof(_failed_path));
+	for (auto& board : _boards) {
+		if (!board.valid) continue;
+		char path[24];
+		boardPath(board.id, path, sizeof(path));
+		if (!readBoardHeader(board.id, hdr)) {
+			safeCopy(_failed_path, sizeof(_failed_path), path);
 			_failed_file = _failed_path;
 			return false;
+		}
+		board.next_seq = hdr.next_id;
+		board.post_count = 0;
+		const unsigned slots = hdr.count < MAX_POSTS_PER_BOARD ? hdr.count : MAX_POSTS_PER_BOARD;
+		for (unsigned i = 0; i < slots; ++i) {
+			BoardPost post{};
+			size_t got = 0;
+			const uint32_t offset = sizeof(hdr) + i * sizeof(post);
+			if (_backend->readFile(path, offset, &post, sizeof(post), &got) &&
+			    got == sizeof(post) && post.valid) {
+				++board.post_count;
+				if (post.seq >= board.next_seq && post.seq < UINT32_MAX) board.next_seq = post.seq + 1;
+			}
 		}
 	}
 	if (!ensureMailHeader(hdr)) {
@@ -663,8 +680,15 @@ int BbsStore::addBoard(const char* name)
 	char path[32];
 	boardPath(b.id, path, sizeof(path));
 	const FileHeader hdr = emptyHeader(sizeof(BoardPost));
-	_backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0);
-	saveBoards();
+	if (!_backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0)) {
+		b.clear();
+		return -1;
+	}
+	if (!saveBoards()) {
+		b.clear();
+		_backend->removeFile(path);
+		return -1;
+	}
 	return b.id;
 }
 
@@ -692,6 +716,21 @@ void BbsStore::loadSharedBoards()
 		if (!meta || !readShared(board) || findSharedBoard(_shared_head.id)) {
 			_shared_faults |= 1U << i;
 			continue;
+		}
+		// Discard records older builds kept outside the sync validation rules.
+		unsigned valid = 0;
+		for (unsigned j = 0; j < _shared_head.count; ++j) {
+			const auto& entry = _shared_entries[j];
+			if (entry.post.key.counter <= SHARED_MAX_COUNTER && sync::validPostText(entry.post)) {
+				_shared_entries[valid++] = entry;
+			}
+		}
+		if (valid != _shared_head.count) {
+			_shared_head.count = valid;
+			if (!writeShared(board)) {
+				_shared_faults |= 1U << i;
+				continue;
+			}
 		}
 		memcpy(_shared_ids[i], _shared_head.id, SHARED_ID_SIZE);
 		*meta = {};
@@ -798,8 +837,12 @@ int BbsStore::addSharedBoard(const uint8_t* id, const char* name)
 int BbsStore::sharedKeys(uint8_t board, SharedKey* keys)
 {
 	if (!sharedBoardId(board) || !readShared(board)) return -1;
-	for (unsigned i = 0; i < _shared_head.count; ++i) keys[i] = _shared_entries[i].post.key;
-	return _shared_head.count;
+	int count = 0;
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		const auto& post = _shared_entries[i].post;
+		if (sync::validPostText(post)) keys[count++] = post.key;
+	}
+	return count;
 }
 
 bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
@@ -807,6 +850,7 @@ bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
 	if (!sharedBoardId(board) || !readShared(board)) return false;
 	for (unsigned i = 0; i < _shared_head.count; ++i) {
 		if (compare(_shared_entries[i].post.key, key) != 0) continue;
+		if (!sync::validPostText(_shared_entries[i].post)) return false;
 		post = _shared_entries[i].post;
 		return true;
 	}
@@ -815,9 +859,11 @@ bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
 
 BbsStore::Import BbsStore::sharedImport(uint8_t board, const SharedPost& post, uint32_t* seq)
 {
-	if (!sharedBoardId(board) || !post.key.counter || post.key.counter == UINT64_MAX ||
-	    !post.text[0] || post.text[POST_TEXT_MAX] || post.author[HANDLE_MAX]) return Import::Invalid;
+	if (!sharedBoardId(board) || !post.key.counter || post.key.counter > SHARED_MAX_COUNTER ||
+	    post.text[POST_TEXT_MAX] || post.author[HANDLE_MAX] || !sync::validPostText(post)) return Import::Invalid;
 	if (!readShared(board)) return Import::Io;
+	const uint64_t head = _shared_head.count ? _shared_entries[0].post.key.counter : 0;
+	if (post.key.counter > head && post.key.counter - head > SHARED_MAX_ADVANCE) return Import::Invalid;
 	unsigned i = 0;
 	while (i < _shared_head.count && compare(_shared_entries[i].post.key, post.key) > 0) ++i;
 	if (i == SHARED_POSTS ||
@@ -935,7 +981,8 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	for (int i = 0; i < slots; i++) {
 		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
 		size_t got = 0;
-		if (!_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) || got != sizeof(tmp) || !tmp.valid) {
+		if (!_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) || got != sizeof(tmp)) return 0;
+		if (!tmp.valid) {
 			target_slot = i;
 			break;
 		}
@@ -959,7 +1006,9 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	}
 	if (target_slot < 0) return 0;
 
-	uint32_t seq = hdr.next_id ? hdr.next_id : 1;
+	uint32_t seq = _boards[bidx].next_seq;
+	if (!seq) seq = 1;
+	if (seq == UINT32_MAX) return 0;
 	hdr.next_id = seq + 1;
 
 	BoardPost post;
@@ -972,8 +1021,8 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	safeCopy(post.text, sizeof(post.text), text);
 
 	uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)target_slot * sizeof(BoardPost));
-	if (!_backend->writeFileAt(path, ofs, &post, sizeof(post)) ||
-	    !_backend->writeFileAt(path, 0, &hdr, sizeof(hdr))) {
+	if (!_backend->replaceRecord(path, &hdr, sizeof(hdr), ofs, &post, sizeof(post),
+				     sizeof(hdr) + hdr.count * sizeof(post))) {
 		return 0;
 	}
 
@@ -988,7 +1037,6 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	}
 	_boards[bidx].post_count = valid_cnt;
 	_boards[bidx].next_seq = hdr.next_id;
-	saveBoards();
 	if (ok) *ok = true;
 	return seq;
 }
@@ -1094,11 +1142,8 @@ bool BbsStore::deletePost(uint8_t board_id, uint32_t seq)
 		if (_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
 		    tmp.valid && tmp.seq == seq) {
 			tmp.clear();
-			_backend->writeFileAt(path, ofs, &tmp, sizeof(tmp));
-			if (_boards[bidx].post_count > 0) {
-				_boards[bidx].post_count--;
-				saveBoards();
-			}
+			if (!_backend->writeFileAt(path, ofs, &tmp, sizeof(tmp))) return false;
+			if (_boards[bidx].post_count > 0) _boards[bidx].post_count--;
 			return true;
 		}
 	}
@@ -1158,6 +1203,7 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 	uint32_t oldest_read_id = 0xFFFFFFFFu;
 	int unread_from_sender = 0;
 
+	uint32_t id = hdr.next_id ? hdr.next_id : 1;
 	MailRecord tmp;
 	for (int i = 0; i < slots; i++) {
 		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
@@ -1169,6 +1215,7 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 			if (free_slot < 0) free_slot = i;
 			continue;
 		}
+		if (tmp.id >= id && tmp.id < UINT32_MAX) id = tmp.id + 1;
 		if (tmp.unread) {
 			if (memcmp(tmp.from_pub, from_pub, PUBKEY_LEN) == 0) unread_from_sender++;
 		} else if (tmp.id < oldest_read_id) {
@@ -1192,7 +1239,7 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 		return 0;
 	}
 
-	uint32_t id = hdr.next_id ? hdr.next_id : 1;
+	if (id == UINT32_MAX) return 0;
 	hdr.next_id = id + 1;
 
 	MailRecord rec;
@@ -1207,8 +1254,8 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 	safeCopy(rec.text, sizeof(rec.text), text);
 
 	uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)target_slot * sizeof(MailRecord));
-	if (!_backend->writeFileAt("mail.dat", ofs, &rec, sizeof(rec)) ||
-	    !_backend->writeFileAt("mail.dat", 0, &hdr, sizeof(hdr))) {
+	if (!_backend->replaceRecord("mail.dat", &hdr, sizeof(hdr), ofs, &rec, sizeof(rec),
+				     sizeof(hdr) + hdr.count * sizeof(rec))) {
 		return 0;
 	}
 	_next_mail_id = hdr.next_id;
@@ -1664,6 +1711,7 @@ static uint32_t createMatchFile(Backend* b, const char* path, FileHeader hdr, co
 	int active_white = 0;
 	int active_black = 0;
 
+	uint32_t id = hdr.next_id ? hdr.next_id : 1;
 	MatchT tmp;
 	for (int i = 0; i < slots; i++) {
 		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MatchT));
@@ -1675,6 +1723,7 @@ static uint32_t createMatchFile(Backend* b, const char* path, FileHeader hdr, co
 			if (free_slot < 0) free_slot = i;
 			continue;
 		}
+		if (tmp.id >= id && tmp.id < UINT32_MAX) id = tmp.id + 1;
 		if (tmp.status == GAME_ACTIVE) {
 			if (white_is_key && matchSideOf(tmp, white_pub) >= 0) active_white++;
 			if (black_is_key && matchSideOf(tmp, black_pub) >= 0) active_black++;
@@ -1694,15 +1743,15 @@ static uint32_t createMatchFile(Backend* b, const char* path, FileHeader hdr, co
 	if (target_slot < 0) target_slot = oldest_done;
 	if (target_slot < 0) return 0;
 
-	uint32_t id = hdr.next_id ? hdr.next_id : 1;
+	if (id == UINT32_MAX) return 0;
 	hdr.next_id = id + 1;
 
 	MatchT rec;
 	initFn(rec, id, white_pub, white_name, black_pub, black_name, vs_bot, now);
 	rec.bot_white = (vs_bot && bot_white) ? 1 : 0;
 	uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)target_slot * sizeof(MatchT));
-	if (!b->writeFileAt(path, ofs, &rec, sizeof(rec)) ||
-	    !b->writeFileAt(path, 0, &hdr, sizeof(hdr))) {
+	if (!b->replaceRecord(path, &hdr, sizeof(hdr), ofs, &rec, sizeof(rec),
+				     sizeof(hdr) + hdr.count * sizeof(rec))) {
 		return 0;
 	}
 	return id;

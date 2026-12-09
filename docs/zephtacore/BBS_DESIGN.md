@@ -117,7 +117,9 @@ record, widened with zeroed new fields and saved at once as version 3.
   a full poll takes no more votes) and SysOp bulletins (`CONFIG_ZEPHCORE_BBS_MAX_BULLETINS`).
 
 `users.dat`, `boards.dat`, `wall.dat`, `polls.dat` and `bulletins.dat` are written whole in one atomic replace
-(temporary file, sync, rename). Posts and mail are written in place, record by record. A user record is written
+(temporary file, sync, rename). New posts, mail and game matches stream a replacement so the record and
+next-ID header commit together. The board catalogue derives post counts from the record file at boot.
+A user record is written
 5 s after it is created or edited; `last_seen` alone at most every 10 minutes. Adverts write nothing.
 
 - `/bbs/games/chess.dat`, `/bbs/games/checkers.dat` — header plus `ChessMatch` / `CheckersMatch` slots, written in
@@ -185,7 +187,8 @@ with explicit sequence numbers and pagination cursors so the client can render r
 
 - **Request**: `@B1:<CMD>:<SEQ>:<ARGS>`
   - `@B1:HELLO:1:chess,checkers,ansi` — handshake; returns node name, MOTD summary, unread mail, pending turns, enabled modules, language.
-  - `@B1:LIST:<SEQ>:boards|mail|users|games|polls|wall:<PAGE>`
+  - `@B1:LIST:<SEQ>:boards|mail|users|games|polls|wall:<PAGE>`. Board lists return up to four entries per page.
+    The TEXT board list uses `n` and `p` for the same pages.
   - `@B1:READ:<SEQ>:board:<ID>:<MSG_ID>` / `@B1:POST:<SEQ>:board:<ID>:<TEXT>`
   - `@B1:MAIL_SEND:<SEQ>:<PUBKEY_PREFIX|HANDLE>:<TEXT>`
   - `@B1:GAME_NEW:<SEQ>:chess|checkers:<OPPONENT|BOT>:<SIDE>`
@@ -193,6 +196,7 @@ with explicit sequence numbers and pagination cursors so the client can render r
   - `@B1:GAME_MOVE:<SEQ>:<GAME_ID>:<UCI_MOVE>` (e.g. `e2e4`, `e7e8q`, `12-16`) — validated server-side; rejects illegal moves cleanly.
   - `@B1:NODE:<SEQ>` — structured battery, I2C telemetry, GPS, caller SNR/RSSI/hops, neighbor summary.
   - `@B1:FEEDS:<SEQ>[:summary|weather|solar|news[:<PAGE>]]` — the news page is clamped and the reply names the page served; the summary ends with `verified=0` (unverified HTTPS, ztc ADR 0033). Builds without feeds answer `ERR` `NOT_READY`.
+  - Clients pace multipart media requests at one every four seconds to match the shared reply bucket.
   - `@B1:MEDIA_LIST:<SEQ>[:<PAGE>]` — 3 items per page, newest first, `<id>:<kind>:<bytes>:<chunks>:<title>` joined
     by `|`; the page is clamped and the reply names the page served.
   - `@B1:MEDIA_INFO:<SEQ>:<ID>` — `id=;k=;sz=;ch=;crc=<hex4>;by=<handle>;t=<title>`. Error `NOT_FOUND`.
@@ -364,6 +368,9 @@ the BBS's existing board slots. In this example, A and B have their native BBS e
    `mc.bbs.sync.peer.add <local-board-number> <other-bbs-key>`.
 4. Run `mc.bbs.sync.enable on` on both. Use `mc.bbs.sync.status` to check the exchange. A site may configure up
    to four peer-board links. If another site joins through B, authorize it on B and authorize B on that site.
+
+Shared posts must be valid UTF-8. At startup, a shared board removes records from older firmware that have
+invalid text or an exhausted logical counter. If the repair cannot be saved, the board stays isolated.
 
 The `*` beside a board name marks it as shared. Users can read and post through normal chat or `@B1:`.
 A site's access mode and moderation apply locally. Publications carry the visible alias and text. A peer can

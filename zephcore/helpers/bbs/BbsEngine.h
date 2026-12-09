@@ -61,6 +61,7 @@ public:
 	BbsEngine();
 
 	void begin(BbsStore* store, const Config* cfg);
+	void revokeSessions();
 
 	void handleMessage(const uint8_t* sender_pub, const char* sender_name_hint,
 			   uint32_t now_secs, const char* input, const NodeSnapshot& node,
@@ -115,7 +116,7 @@ private:
 		      const char* arg, char* out, size_t cap);
 	void renderGamesSummary(const UserRecord& u, char* reply, size_t cap);
 	void renderHallOfFame(const UserRecord& u, uint8_t kind, char* reply, size_t cap);
-	void renderBoards(Session& s, const UserRecord& u, char* reply, size_t cap);
+	void renderBoards(Session& s, const UserRecord& u, unsigned requested, char* reply, size_t cap);
 	void renderBoardPosts(Session& s, const UserRecord& u, uint8_t board_id, uint16_t page,
 			      char* reply, size_t cap);
 	void renderInbox(Session& s, const UserRecord& u, uint16_t page, char* reply, size_t cap);

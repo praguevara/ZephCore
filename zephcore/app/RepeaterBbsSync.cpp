@@ -453,12 +453,13 @@ void RepeaterMesh::bbsSyncResponse(int index, Op op, const uint8_t* data, size_t
 			pull.keys[i] = getKey(data + i * KEY);
 			const auto& key = pull.keys[i];
 			const auto& previous = i ? pull.keys[i - 1] : pull.cursor;
-			if (!key.counter || key.counter == UINT64_MAX ||
-			    (previous.counter && bbs::compare(previous, key) <= 0)) {
+			if (previous.counter && bbs::compare(previous, key) <= 0) {
 				bbsSyncFinish("order");
 				return;
 			}
-			if (wants(local, count, key)) pull.wanted |= 1U << i;
+			if (key.counter && key.counter <= bbs::SHARED_MAX_COUNTER && wants(local, count, key)) {
+				pull.wanted |= 1U << i;
+			}
 		}
 		bbsSyncNextPost();
 		break;
@@ -473,12 +474,8 @@ void RepeaterMesh::bbsSyncResponse(int index, Op op, const uint8_t* data, size_t
 			if (result == Part::More) return;
 			bbs::SharedPost post{};
 			post.key = pull.keys[pull.index];
-			if (!decodePost(post, pull.fragments.post, pull.fragments.total)) {
-				bbsSyncFinish("post");
-				return;
-			}
-			auto stored = _bbs_store.sharedImport(link.board, post);
-			if (stored == bbs::BbsStore::Import::Io || stored == bbs::BbsStore::Import::Invalid) {
+			if (decodePost(post, pull.fragments.post, pull.fragments.total) &&
+			    _bbs_store.sharedImport(link.board, post) == bbs::BbsStore::Import::Io) {
 				bbsSyncFinish("write");
 				return;
 			}

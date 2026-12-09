@@ -132,7 +132,7 @@ public:
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: CompanionBbsModem.cpp */
 	/* One frame from the BBS modem GATT service. */
-	void handleBbsModemFrame(const uint8_t *data, size_t len);
+	void handleBbsModemFrame(uint32_t session, const uint8_t *data, size_t len);
 	/* True when an @B1: DM was handed to a subscribed BBS modem client. */
 	bool bbsModemTakeMessage(const ContactInfo &contact, mesh::Packet *pkt,
 				 uint32_t sender_timestamp, const char *text);
@@ -510,7 +510,16 @@ private:
 	bool _contact_iter_active;
 	int _contact_iter_idx;
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem contact listing */
-	bool _bbs_contacts_active = false;
+	uint32_t _bbs_contacts_session = 0;
+	struct BbsRequest {
+		uint32_t session;
+		uint32_t wire_seq;
+		uint8_t peer[PUB_KEY_SIZE];
+		char client_seq[12];
+	};
+	BbsRequest _bbs_requests[16]{};
+	uint32_t _bbs_wire_seq = 0;
+	unsigned _bbs_request_next = 0;
 	int _bbs_contacts_next = 0;
 #endif
 	int _contact_iter_num;

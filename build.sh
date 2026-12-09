@@ -80,7 +80,13 @@ package() {
                     --flash-mode dio --flash-freq 40m --flash-size "$flash_size" \
                     0x00000 build/mcuboot/zephyr/zephyr.bin \
                     0x10000 build/zephcore/zephyr/zephyr.signed.bin || return 1
-                cp build/zephcore/zephyr/zephyr.signed.bin "$out-update.bin" || return 1
+                # A BBS partition moves MCUboot's second slot. An installed
+                # bootloader with the previous map needs the merged USB image.
+                if grep -Eq '^[[:space:]]*bbs_partition:' "${ZEPHYR_DTS:-build/zephcore/zephyr/zephyr.dts}"; then
+                    rm -f "$out-update.bin" || return 1
+                else
+                    cp build/zephcore/zephyr/zephyr.signed.bin "$out-update.bin" || return 1
+                fi
             fi
             ;;
     esac

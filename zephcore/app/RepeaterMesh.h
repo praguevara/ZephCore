@@ -383,9 +383,9 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   void bbsSyncNextPost();
   bbs::BbsStore _bbs_store;
   bbs::BbsEngine _bbs_engine;
-  unsigned long _bbs_dirty_expiry;
-  unsigned long _bbs_next_local_advert;
-  unsigned long _bbs_next_flood_advert;
+  uint32_t _bbs_dirty_expiry;
+  uint32_t _bbs_next_local_advert;
+  uint32_t _bbs_next_flood_advert;
 
   bool bbsBegin();
   bool bbsEnsureIdentity();

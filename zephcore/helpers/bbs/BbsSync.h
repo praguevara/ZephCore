@@ -82,6 +82,12 @@ inline size_t encodePost(uint8_t* out, const SharedPost& post)
 	return 6 + author + text;
 }
 
+inline bool validPostText(const SharedPost& post)
+{
+	return post.text[0] && mesh::validUtf8PrefixLength(post.author, sizeof(post.author)) == strlen(post.author) &&
+	       mesh::validUtf8PrefixLength(post.text, sizeof(post.text)) == strlen(post.text);
+}
+
 inline bool decodePost(SharedPost& post, const uint8_t* in, size_t size)
 {
 	if (size < 6 || in[4] > HANDLE_MAX || !in[5] || in[5] > POST_TEXT_MAX ||
@@ -91,8 +97,7 @@ inline bool decodePost(SharedPost& post, const uint8_t* in, size_t size)
 	memset(post.text, 0, sizeof(post.text));
 	memcpy(post.author, in + 6, in[4]);
 	memcpy(post.text, in + 6 + in[4], in[5]);
-	return mesh::validUtf8PrefixLength(post.author, sizeof(post.author)) == in[4] &&
-	       mesh::validUtf8PrefixLength(post.text, sizeof(post.text)) == in[5];
+	return validPostText(post);
 }
 
 enum class Part { Invalid, More, Complete };

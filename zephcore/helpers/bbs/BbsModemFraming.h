@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>
 
 namespace bbs {
 
@@ -21,6 +22,39 @@ enum ModemOpcode : uint8_t {
 inline bool isBbsClientFrame(const char *text)
 {
 	return text != nullptr && strncmp(text, "@B1:", 4) == 0;
+}
+
+struct B1Sequence {
+	const char *start;
+	const char *end;
+};
+
+inline B1Sequence b1Sequence(const char *text)
+{
+	if (!isBbsClientFrame(text)) return {};
+	const char *command_end = strchr(text + 4, ':');
+	if (!command_end) return {};
+	const char *start = command_end + 1;
+	const char *end = start + strcspn(start, ":");
+	if (end == start || end - start >= 12) return {};
+	return {start, end};
+}
+
+inline bool replaceB1Sequence(char *out, size_t cap, const char *input, B1Sequence field,
+			      const char *seq)
+{
+	if (!field.start) return false;
+	const int len = snprintf(out, cap, "%.*s%s%s", (int)(field.start - input), input, seq, field.end);
+	return len >= 0 && (size_t)len < cap;
+}
+
+inline bool isModemSequence(B1Sequence field)
+{
+	if (!field.start || field.end - field.start != 9 || field.start[0] != 'M') return false;
+	for (const char* c = field.start + 1; c < field.end; ++c) {
+		if ((*c < '0' || *c > '9') && (*c < 'a' || *c > 'f')) return false;
+	}
+	return true;
 }
 
 inline void putLe32(uint8_t *dst, uint32_t v)

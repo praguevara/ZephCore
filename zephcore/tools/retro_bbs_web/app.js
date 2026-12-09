@@ -766,11 +766,17 @@
   }
 
   async function loadBoards() {
-    const res = await sendB1('LIST:boards:1');
+    const entries = [];
+    let pages = 1;
+    for (let page = 1; page <= pages; page++) {
+      const res = await sendB1(`LIST:boards:${page}`);
+      if (!res.ok) throw new Error(res.payload);
+      pages = Number(res.pageStr.split('/')[1]) || 1;
+      if (res.payload) entries.push(...res.payload.split('|'));
+    }
     const box = el('boards-list');
     box.innerHTML = '';
-    if (!res.ok || !res.payload) return;
-    for (const item of res.payload.split('|')) {
+    for (const item of entries) {
       const [id, name, cnt] = item.split(':');
       const d = document.createElement('div');
       d.className = 'card-item clickable';
@@ -1091,11 +1097,24 @@
   el('btn-news-prev').onclick = () => { if (newsPage > 1) { newsPage--; loadFeeds().catch(() => {}); } };
   el('btn-news-next').onclick = () => { newsPage++; loadFeeds().catch(() => {}); };
 
+  let nextMediaRequestAt = 0;
+
+  async function sendMedia(cmd) {
+    // The repeater replenishes one shared reply token every four seconds.
+    const peer = state.selectedPkHex;
+    const now = performance.now();
+    const scheduled = Math.max(now, nextMediaRequestAt);
+    nextMediaRequestAt = scheduled + 4000;
+    if (scheduled > now) await new Promise(resolve => setTimeout(resolve, scheduled - now));
+    if (peer !== state.selectedPkHex) throw new Error('BBS changed during transfer');
+    return sendB1(cmd);
+  }
+
   async function loadMediaList() {
     const entries = [];
     let pages = 1;
     for (let pg = 1; pg <= pages; pg++) {
-      const res = await sendB1(`MEDIA_LIST:${pg}`);
+      const res = await sendMedia(`MEDIA_LIST:${pg}`);
       if (!res.ok) break;
       pages = Number(res.pageStr.split('/')[1]) || 1;
       if (res.payload) entries.push(...res.payload.split('|'));
@@ -1127,7 +1146,7 @@
 
   async function downloadMedia(id) {
     el('lbl-media-status').textContent = `Fetching #${id}...`;
-    const infoRes = await sendB1(`MEDIA_INFO:${id}`);
+    const infoRes = await sendMedia(`MEDIA_INFO:${id}`);
     if (!infoRes.ok) { el('lbl-media-status').textContent = infoRes.payload; return; }
     const kv = parseKvPayload(infoRes.payload);
     const totalChunks = Number(kv.ch || 1);
@@ -1135,7 +1154,7 @@
     let totalLen = 0;
     for (let c = 1; c <= totalChunks; c++) {
       el('lbl-media-status').textContent = `#${id}: chunk ${c}/${totalChunks}`;
-      const chRes = await sendB1(`MEDIA_GET:${id}:${c}`);
+      const chRes = await sendMedia(`MEDIA_GET:${id}:${c}`);
       if (!chRes.ok) { el('lbl-media-status').textContent = chRes.payload; return; }
       const raw = b64ToBytes(chRes.payload);
       parts.push(raw);
@@ -1178,7 +1197,7 @@
         return;
       }
       const crcHex = crc16Ccitt(bytes).toString(16).padStart(4, '0');
-      const startRes = await sendB1(`MEDIA_PUT_START:${kind}:${bytes.length}:${crcHex}:${title}`);
+      const startRes = await sendMedia(`MEDIA_PUT_START:${kind}:${bytes.length}:${crcHex}:${title}`);
       if (!startRes.ok) { el('lbl-media-status').textContent = startRes.payload; return; }
       const kv = parseKvPayload(startRes.payload);
       const slot = Number(kv.slot);
@@ -1186,10 +1205,10 @@
       for (let c = 1; c <= totCh; c++) {
         el('lbl-media-status').textContent = `Uploading ${c}/${totCh}...`;
         const b64 = bytesToB64(bytes.slice((c - 1) * 64, c * 64));
-        const putRes = await sendB1(`MEDIA_PUT_CHUNK:${slot}:${c}:${b64}`);
+        const putRes = await sendMedia(`MEDIA_PUT_CHUNK:${slot}:${c}:${b64}`);
         if (!putRes.ok) { el('lbl-media-status').textContent = putRes.payload; return; }
       }
-      const endRes = await sendB1(`MEDIA_PUT_END:${slot}`);
+      const endRes = await sendMedia(`MEDIA_PUT_END:${slot}`);
       el('lbl-media-status').textContent = endRes.ok ? `Uploaded ${endRes.payload}` : endRes.payload;
       if (endRes.ok) loadMediaList();
     } catch (e) {

@@ -16,19 +16,27 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(zephcore_companion, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 
-/* False leaves the DM to the app's path: no subscribed client, a full
- * queue, or a text that does not fit one modem frame whole. */
 bool CompanionMesh::bbsModemTakeMessage(const ContactInfo &contact, mesh::Packet *pkt,
 					uint32_t sender_timestamp, const char *text)
 {
-	if (!bbs::isBbsClientFrame(text) || !zephcore_ble_bbs_is_active()) {
-		return false;
+	const auto field = bbs::b1Sequence(text);
+	if (!bbs::isModemSequence(field)) return false;
+	for (const auto& request : _bbs_requests) {
+		if (!request.session || !contact.id.matches(request.peer)) continue;
+		char wire[10];
+		snprintf(wire, sizeof(wire), "M%08x", (unsigned)request.wire_seq);
+		if (memcmp(field.start, wire, 9) != 0) continue;
+		char reply[MAX_FRAME_SIZE];
+		if (!bbs::replaceB1Sequence(reply, sizeof(reply), text, field, request.client_seq)) return true;
+		uint8_t frame[MAX_FRAME_SIZE];
+		int8_t snr_q4 = pkt ? (int8_t)(pkt->getSNR() * 4.0f) : 0;
+		const size_t len = bbs::encodeRxDm(frame, sizeof(frame), contact.id.pub_key,
+						  sender_timestamp, snr_q4, reply);
+		if (len) zephcore_ble_bbs_send(request.session, frame, len);
+		break;
 	}
-	uint8_t frame[MAX_FRAME_SIZE];
-	int8_t snr_q4 = pkt ? (int8_t)(pkt->getSNR() * 4.0f) : 0;
-	size_t n = bbs::encodeRxDm(frame, sizeof(frame), contact.id.pub_key,
-				   sender_timestamp, snr_q4, text);
-	return n > 0 && zephcore_ble_bbs_send(frame, n);
+	// Modem responses belong only to the session that sent the request.
+	return true;
 }
 
 /* The contact's index in the table, as CMD_SEND_TXT_MSG gives addPendingAck(); -1 if gone. */
@@ -48,9 +56,9 @@ int CompanionMesh::contactIndexOf(const ContactInfo &contact)
  * next modem event (TX complete); a lost client ends the listing. */
 void CompanionMesh::bbsModemPump()
 {
-	while (_bbs_contacts_active) {
-		if (!zephcore_ble_bbs_is_active()) {
-			_bbs_contacts_active = false;
+	while (_bbs_contacts_session) {
+		if (_bbs_contacts_session != zephcore_ble_bbs_session()) {
+			_bbs_contacts_session = 0;
 			return;
 		}
 		uint8_t chunk[MAX_FRAME_SIZE];
@@ -68,19 +76,19 @@ void CompanionMesh::bbsModemPump()
 				return true;
 			},
 			next);
-		if (n == 0 || !zephcore_ble_bbs_send(chunk, n)) {
+		if (n == 0 || !zephcore_ble_bbs_send(_bbs_contacts_session, chunk, n)) {
 			return;
 		}
 		_bbs_contacts_next = next;
 		if (chunk[1]) {
-			_bbs_contacts_active = false;
+			_bbs_contacts_session = 0;
 		}
 	}
 }
 
-void CompanionMesh::handleBbsModemFrame(const uint8_t *data, size_t len)
+void CompanionMesh::handleBbsModemFrame(uint32_t session, const uint8_t *data, size_t len)
 {
-	if (!data || len == 0) {
+	if (!data || len == 0 || session != zephcore_ble_bbs_session()) {
 		return;
 	}
 
@@ -89,14 +97,14 @@ void CompanionMesh::handleBbsModemFrame(const uint8_t *data, size_t len)
 		uint8_t rsp[48];
 		size_t n = bbs::encodeSelfInfo(rsp, sizeof(rsp), self_id.pub_key, prefs.node_name);
 		if (n > 0) {
-			zephcore_ble_bbs_send(rsp, n);
+			zephcore_ble_bbs_send(session, rsp, n);
 		}
 		return;
 	}
 
 	if (op == bbs::MODEM_CMD_LIST_CONTACTS) {
 		_bbs_contacts_next = 0;
-		_bbs_contacts_active = true;
+		_bbs_contacts_session = session;
 		bbsModemPump();
 		return;
 	}
@@ -108,25 +116,46 @@ void CompanionMesh::handleBbsModemFrame(const uint8_t *data, size_t len)
 
 		if (!bbs::decodeSendDm(data, len, pk6, text, sizeof(text))) {
 			size_t n = bbs::encodeSendAck(ack_rsp, sizeof(ack_rsp), 3, 0, 0);
-			zephcore_ble_bbs_send(ack_rsp, n);
+			zephcore_ble_bbs_send(session, ack_rsp, n);
 			return;
 		}
 		ContactInfo *contact = lookupContactByPubKey(pk6, 6);
 		if (!contact) {
 			size_t n = bbs::encodeSendAck(ack_rsp, sizeof(ack_rsp), 1, 0, 0);
-			zephcore_ble_bbs_send(ack_rsp, n);
+			zephcore_ble_bbs_send(session, ack_rsp, n);
 			return;
 		}
 
+		const auto field = bbs::b1Sequence(text);
+		if (!field.start) {
+			size_t n = bbs::encodeSendAck(ack_rsp, sizeof(ack_rsp), 3, 0, 0);
+			zephcore_ble_bbs_send(session, ack_rsp, n);
+			return;
+		}
 		uint32_t ts = getRTCClock()->getCurrentTimeUnique();
+		if (!_bbs_wire_seq) getRNG()->random((uint8_t *)&_bbs_wire_seq, sizeof(_bbs_wire_seq));
+		const uint32_t wire_seq = ++_bbs_wire_seq;
+		char wire[10], outbound[MAX_FRAME_SIZE];
+		snprintf(wire, sizeof(wire), "M%08x", (unsigned)wire_seq);
 		uint32_t expected_ack = 0, est_timeout = 0;
-		int result = sendMessage(*contact, ts, 0, text, expected_ack, est_timeout);
-		if (result != MSG_SEND_FAILED && expected_ack) {
-			addPendingAck(expected_ack, contactIndexOf(*contact));
+		int result = MSG_SEND_FAILED;
+		if (bbs::replaceB1Sequence(outbound, sizeof(outbound), text, field, wire)) {
+			result = sendMessage(*contact, ts, 0, outbound, expected_ack, est_timeout);
+		}
+		if (result != MSG_SEND_FAILED) {
+			auto& request = _bbs_requests[_bbs_request_next];
+			_bbs_request_next = (_bbs_request_next + 1) % (sizeof(_bbs_requests) / sizeof(_bbs_requests[0]));
+			request.session = session;
+			request.wire_seq = wire_seq;
+			memcpy(request.peer, contact->id.pub_key, sizeof(request.peer));
+			size_t seq_len = field.end - field.start;
+			memcpy(request.client_seq, field.start, seq_len);
+			request.client_seq[seq_len] = '\0';
+			if (expected_ack) addPendingAck(expected_ack, contactIndexOf(*contact));
 		}
 		uint8_t st = (result != MSG_SEND_FAILED) ? 0 : 2;
 		size_t n = bbs::encodeSendAck(ack_rsp, sizeof(ack_rsp), st, expected_ack, est_timeout);
-		zephcore_ble_bbs_send(ack_rsp, n);
+		zephcore_ble_bbs_send(session, ack_rsp, n);
 		return;
 	}
 

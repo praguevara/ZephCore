@@ -103,14 +103,14 @@ void zephcore_ble_conn_params_ready(void);
 void zephcore_ble_update_name(const char *new_name);
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
-/** True when a secured BLE client is subscribed to the BBS modem service. */
-bool zephcore_ble_bbs_is_active(void);
+/** The active BBS modem session, or zero with no owner. */
+uint32_t zephcore_ble_bbs_session(void);
 
 /** Queue a binary modem event frame for the BBS GATT client. */
-bool zephcore_ble_bbs_send(const uint8_t *data, size_t len);
+bool zephcore_ble_bbs_send(uint32_t session, const uint8_t *data, size_t len);
 
 /** Take the next inbound BBS modem command frame into dest (MAX_FRAME_SIZE). */
-size_t zephcore_ble_bbs_recv(uint8_t *dest);
+size_t zephcore_ble_bbs_recv(uint32_t *session, uint8_t *dest);
 #endif
 
 #ifdef __cplusplus

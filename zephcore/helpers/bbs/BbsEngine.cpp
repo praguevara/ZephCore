@@ -103,6 +103,11 @@ void BbsEngine::begin(BbsStore* store, const Config* cfg)
 	_global_fail_start = 0;
 }
 
+void BbsEngine::revokeSessions()
+{
+	for (auto& session : _sessions) session.authed_private = 0;
+}
+
 bool BbsEngine::admitMessage(uint32_t now_secs)
 {
 	if (now_secs < _reply_refill_at) {
@@ -328,7 +333,10 @@ void BbsEngine::handleMessage(const uint8_t* sender_pub, const char* sender_name
 
 	if (!is_sysop && !checkRateLimit(*s, now_secs)) {
 		if (is_b1) {
-			formatB1Reply(reply_out, cap, "ERR", "0", 0, 0, "RATE_LIMIT");
+			char cmd[20], seq[12];
+			const char* fields = nextColonField(trimmed + 4, cmd, sizeof(cmd));
+			nextColonField(fields, seq, sizeof(seq));
+			formatB1Reply(reply_out, cap, "ERR", seq, 0, 0, "RATE_LIMIT");
 		} else {
 			safeFormat(reply_out, cap, tr(u->lang, STR_RATE_LIMIT));
 		}
@@ -375,20 +383,37 @@ void BbsEngine::renderMainMenu(Session& s, const UserRecord& u, char* reply, siz
 	finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 }
 
-void BbsEngine::renderBoards(Session& s, const UserRecord& u, char* reply, size_t cap)
+namespace {
+
+constexpr unsigned BOARDS_PER_PAGE = 4;
+
+unsigned boardPage(const BbsStore& store, unsigned requested, unsigned& pages)
+{
+	const unsigned count = store.countBoards();
+	pages = count ? 1 + (count - 1) / BOARDS_PER_PAGE : 1;
+	return requested == 0 ? 1 : (requested > pages ? pages : requested);
+}
+
+} // namespace
+
+void BbsEngine::renderBoards(Session& s, const UserRecord& u, unsigned requested, char* reply, size_t cap)
 {
 	s.menu_state = MENU_BOARDS;
-	int n = snprintf(reply, cap, "%s\n",
-			 u.lang == LANG_EN ? "Boards (/read N):" : "Tablones (/read N):");
-	size_t used = n < 0 ? 0 : (size_t)n;
-	int cnt = _store->countBoards();
-	if (cnt == 0) {
+	unsigned pages;
+	s.page = boardPage(*_store, requested, pages);
+	if (!_store->countBoards()) {
 		safeFormat(reply, cap, tr(u.lang, STR_EMPTY));
 		return;
 	}
-	for (int i = 0; i < MAX_BOARDS; i++) {
-		const BoardMeta* b = _store->getBoard(i);
-		if (!b) continue;
+	int n = snprintf(reply, cap, "%s %u/%u (n/p)\n",
+			 u.lang == LANG_EN ? "Boards" : "Tablones", (unsigned)s.page, pages);
+	size_t used = n < 0 ? 0 : (size_t)n;
+	const unsigned first = (s.page - 1) * BOARDS_PER_PAGE;
+	unsigned pos = 0;
+	for (int i = 0; i < MAX_BOARDS; ++i) {
+		const auto* b = _store->getBoard(i);
+		if (!b || pos++ < first) continue;
+		if (pos > first + BOARDS_PER_PAGE) break;
 		char line[32];
 		int l = snprintf(line, sizeof(line), "%u.%s%s(%u) ",
 				 (unsigned)b->id, b->name, _store->sharedBoardId(b->id) ? "*" : "",
@@ -760,6 +785,9 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		bool next = (input[0] == 'n' || input[0] == 'N');
 		uint16_t pg = next ? (uint16_t)(s.page + 1) : (s.page > 1 ? (uint16_t)(s.page - 1) : 1);
 		switch (s.menu_state) {
+		case MENU_BOARDS:
+			renderBoards(s, u, pg, reply, cap);
+			return;
 		case MENU_BOARD_POSTS:
 			renderBoardPosts(s, u, s.active_board, pg, reply, cap);
 			return;
@@ -809,7 +837,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 			return;
 		}
 		switch (num) {
-		case 1: renderBoards(s, u, reply, cap); return;
+		case 1: renderBoards(s, u, 1, reply, cap); return;
 		case 2: renderInbox(s, u, 1, reply, cap); return;
 		case 3: renderNode(u, node, reply, cap); return;
 		case 4: renderWall(s, u, 1, reply, cap); return;
@@ -829,7 +857,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 	}
 
 	if (startsWithCi(input, "/boards")) {
-		renderBoards(s, u, reply, cap);
+		renderBoards(s, u, 1, reply, cap);
 		return;
 	}
 	if (startsWithCi(input, "/readpost ") || startsWithCi(input, "/r ")) {
@@ -1298,7 +1326,7 @@ bool BbsEngine::applyBotMove(const PendingBotTask& task, const char* move_str,
 		if (!chessApplyUciMove(m, move_str, now_secs)) {
 			return false;
 		}
-		_store->saveChessMatch(m);
+		if (!_store->saveChessMatch(m)) return false;
 		if (m.status != GAME_ACTIVE) {
 			_store->updateMatchElo(m.white_pub, m.black_pub, true, m.status);
 		}
@@ -1327,7 +1355,7 @@ bool BbsEngine::applyBotMove(const PendingBotTask& task, const char* move_str,
 		if (!checkersApplyMove(m, move_str, now_secs)) {
 			return false;
 		}
-		_store->saveCheckersMatch(m);
+		if (!_store->saveCheckersMatch(m)) return false;
 		if (m.status != GAME_ACTIVE) {
 			_store->updateMatchElo(m.white_pub, m.black_pub, false, m.status);
 		}
@@ -1435,9 +1463,14 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		char payload[136] = "";
 		size_t used = 0;
 		if (strcmp(what, "boards") == 0) {
-			for (int i = 0; i < MAX_BOARDS; i++) {
+			unsigned pages;
+			const unsigned page = boardPage(*_store, pg, pages);
+			const unsigned first = (page - 1) * BOARDS_PER_PAGE;
+			unsigned pos = 0;
+			for (int i = 0; i < MAX_BOARDS; ++i) {
 				const BoardMeta* b = _store->getBoard(i);
-				if (!b) continue;
+				if (!b || pos++ < first) continue;
+				if (pos > first + BOARDS_PER_PAGE) break;
 				char name[HANDLE_MAX + 1];
 				copyField(b->name, name, sizeof(name));
 				char item[32];
@@ -1448,7 +1481,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 				appendItem(payload, sizeof(payload), used, item, l, sizeof(item));
 			}
 			payload[used] = '\0';
-			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
+			formatB1Reply(reply, cap, "OK", seq, page, pages, payload);
 			return;
 		}
 		if (strcmp(what, "mail") == 0) {
@@ -1975,7 +2008,10 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ILLEGAL_MOVE");
 				return;
 			}
-			_store->saveChessMatch(m);
+			if (!_store->saveChessMatch(m)) {
+				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "STORE_ERR");
+				return;
+			}
 			if (m.status != GAME_ACTIVE) {
 				_store->updateMatchElo(m.white_pub, m.black_pub, true, m.status);
 			} else if (m.vs_bot) {
@@ -2012,7 +2048,10 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ILLEGAL_MOVE");
 				return;
 			}
-			_store->saveCheckersMatch(m);
+			if (!_store->saveCheckersMatch(m)) {
+				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "STORE_ERR");
+				return;
+			}
 			if (m.status != GAME_ACTIVE) {
 				_store->updateMatchElo(m.white_pub, m.black_pub, false, m.status);
 			} else if (m.vs_bot) {
@@ -2057,7 +2096,10 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			}
 			m.status = is_w ? GAME_BLACK_WIN : GAME_WHITE_WIN;
 			m.updated_at = now_secs;
-			_store->saveChessMatch(m);
+			if (!_store->saveChessMatch(m)) {
+				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "STORE_ERR");
+				return;
+			}
 			_store->updateMatchElo(m.white_pub, m.black_pub, true, m.status);
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, "resigned");
 			return;
@@ -2076,7 +2118,10 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			}
 			m.status = is_w ? GAME_BLACK_WIN : GAME_WHITE_WIN;
 			m.updated_at = now_secs;
-			_store->saveCheckersMatch(m);
+			if (!_store->saveCheckersMatch(m)) {
+				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "STORE_ERR");
+				return;
+			}
 			_store->updateMatchElo(m.white_pub, m.black_pub, false, m.status);
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, "resigned");
 			return;

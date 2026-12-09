@@ -5,3 +5,12 @@ Unreleased.
 - **Shared BBS boards:** Repeater SysOps can opt in to sharing text posts with trusted BBS peers over MeshCore LoRa.
   Each site can keep reading and publishing while it is disconnected. After reconnection, peers exchange up to
   32 retained posts per shared board. See [setup and moderation](../docs/zephtacore/BBS_DESIGN.md#shared-boards-over-lora).
+
+- **Heltec V4.3 migration:** Install the merged firmware over USB the first time you upgrade from a build
+  without the BBS partition. This applies to every V4.3 role. The new partition map moves MCUboot's
+  staging slot. Use the merged image with the flasher's keep-settings option to preserve `/lfs` and
+  BLE bonds. The release provides the merged image for this layout.
+
+- **BBS reliability:** Password changes revoke existing logins. Posts and mail commit their IDs with the record.
+  Games and moderation report storage failures. Clients can list every board and pace media transfers.
+  The BLE modem keeps commands and replies with their originating session.

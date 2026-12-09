@@ -31,6 +31,7 @@ public:
 
 	bool mounted = true;
 	std::string unwritable;
+	std::string interrupted_record;
 
 	bool ensureDir(const char *) override { return mounted; }
 
@@ -61,6 +62,20 @@ public:
 		std::vector<uint8_t> buf((const uint8_t *)head, (const uint8_t *)head + head_len);
 		if (body_len > 0) buf.insert(buf.end(), (const uint8_t *)body, (const uint8_t *)body + body_len);
 		files[rel_path] = std::move(buf);
+		return true;
+	}
+
+	bool replaceRecord(const char *path, const void *head, size_t head_len,
+			   uint32_t offset, const void *record, size_t record_len, uint32_t end) override
+	{
+		if (fail_path == path || unwritable == path) return false;
+		auto updated = files.at(path);
+		updated.resize(end);
+		memcpy(updated.data(), head, head_len);
+		if (interrupted_record == path) return false;
+		memcpy(updated.data() + offset, record, record_len);
+		files[path] = std::move(updated);
+		writes[path]++;
 		return true;
 	}
 
@@ -2881,4 +2896,160 @@ TEST(bbs_sync_codec, "ZTC-BBS-SYNC-003", "Bounded wire envelopes and fragments r
 	CHECK(strcmp(decoded.text, post.text) == 0);
 	fragments.post[6] = 0;
 	CHECK(!decodePost(decoded, fragments.post, fragments.total));
+}
+
+TEST(bbs_security_fixes, "ZTC-BBS-SEC-001", "Changing access clears authorization but preserves the session rate limit and sequence")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	bbs::Config cfg; bbs::init(cfg);
+	cfg.access = bbs::ACCESS_PRIVATE;
+	strcpy(cfg.password, "original");
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	bbs::BbsEngine engine;
+	engine.begin(&store, &cfg);
+	const uint8_t user[bbs::PUBKEY_LEN] = {23};
+	bbs::NotifyEvent notify;
+	char reply[151];
+	engine.handleMessage(user, "alice", 1000, "@B1:PASS:1:original", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strstr(reply, "authed=1"));
+	strcpy(cfg.password, "replacement");
+	engine.revokeSessions();
+	for (unsigned i = 1; i < bbs::BbsEngine::RATE_MAX_REQS; ++i) {
+		engine.handleMessage(user, "alice", 1000, "@B1:LIST:2:boards:1", sampleNode(), false, reply, sizeof(reply), notify);
+		CHECK(strcmp(reply, "@B1:ERR:2:0/0:AUTH_REQ") == 0);
+	}
+	engine.handleMessage(user, "alice", 1000, "@B1:HELLO:42", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strcmp(reply, "@B1:ERR:42:0/0:RATE_LIMIT") == 0);
+	engine.handleMessage(user, "alice", 1030, "@B1:PASS:43:replacement", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strstr(reply, "authed=1"));
+}
+
+TEST(bbs_atomic_ring, "ZTC-BBS-PERSIST-002", "A failed board or mail update leaves the original ring intact")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	const uint8_t alice[bbs::PUBKEY_LEN] = {23};
+	const uint8_t bob[bbs::PUBKEY_LEN] = {24};
+	for (unsigned i = 1; i <= bbs::MAX_POSTS_PER_BOARD; ++i) {
+		CHECK(store.addPost(1, alice, "alice", "old", 1000 + i) == i);
+	}
+	const auto board_file = b.files.at("boards/b1.dat");
+	b.interrupted_record = "boards/b1.dat";
+	CHECK(store.addPost(1, alice, "alice", "interrupted", 2000) == 0);
+	CHECK(b.files.at("boards/b1.dat") == board_file);
+	b.interrupted_record = "mail.dat";
+	CHECK(store.sendMail(alice, "alice", bob, "interrupted", 2000) == 0);
+	b.interrupted_record.clear();
+	b.fail_path = "boards/b1.dat";
+	CHECK(!store.deletePost(1, 1));
+	CHECK(store.getBoard(0)->post_count == bbs::MAX_POSTS_PER_BOARD);
+	b.fail_path.clear();
+
+	bbs::BbsStore restored;
+	CHECK(restored.begin(&b, bbs::LANG_EN));
+	bbs::BoardPost kept{};
+	CHECK(restored.getPost(1, 1, kept));
+	CHECK(restored.addPost(1, alice, "alice", "retry", 2001) == bbs::MAX_POSTS_PER_BOARD + 1);
+	CHECK(restored.sendMail(alice, "alice", bob, "retry", 2001) == 1);
+}
+
+TEST(bbs_game_failure, "ZTC-BBS-PERSIST-003", "A failed game write keeps the stored position and returns a correlated error")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	bbs::Config cfg; bbs::init(cfg);
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	const uint8_t alice[bbs::PUBKEY_LEN] = {23};
+	const uint8_t bob[bbs::PUBKEY_LEN] = {24};
+	CHECK(store.createChessMatch(alice, "alice", bob, "bob", false, false, 1000) == 1);
+	bbs::BbsEngine engine;
+	engine.begin(&store, &cfg);
+	b.fail_path = "games/chess.dat";
+	bbs::NotifyEvent notify;
+	char reply[151];
+	engine.handleMessage(alice, "alice", 1001, "@B1:GAME_MOVE:9:chess:1:e2e4", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strcmp(reply, "@B1:ERR:9:0/0:STORE_ERR") == 0);
+	engine.handleMessage(alice, "alice", 1002, "@B1:GAME_RESIGN:10:chess:1", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strcmp(reply, "@B1:ERR:10:0/0:STORE_ERR") == 0);
+	bbs::ChessMatch m{};
+	CHECK(store.getChessMatch(1, m) && m.turn == 0 && m.status == bbs::GAME_ACTIVE);
+	CHECK(!notify.valid);
+}
+
+TEST(bbs_shared_validation, "ZTC-BBS-SYNC-004", "Reject malformed posts or excessive counters and recover retained legacy records")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	const uint8_t id[bbs::SHARED_ID_SIZE] = {41};
+	const uint8_t user[bbs::PUBKEY_LEN] = {23};
+	store.setSharedOrigin(user);
+	const int board = store.addSharedBoard(id, "Shared");
+	CHECK(board == bbs::SHARED_FIRST_ID);
+	const char malformed[] = {static_cast<char>(0xff), 0};
+	CHECK(store.addPost(board, user, "alice", malformed, 1000) == 0);
+	CHECK(store.addPost(board, user, "alice", "survives", 1001) == 1);
+	bbs::SharedPost p{};
+	p.key.origin[0] = 62;
+	p.key.counter = bbs::SHARED_MAX_ADVANCE + 2;
+	strcpy(p.author, "bob");
+	strcpy(p.text, "older");
+	CHECK(store.sharedImport(board, p) == bbs::BbsStore::Import::Invalid);
+	p.key.counter = 9876543;
+	CHECK(store.sharedImport(board, p) == bbs::BbsStore::Import::Stored);
+	auto& raw = b.files.at("boards/s128.dat");
+	uint8_t old_counter[8];
+	memcpy(old_counter, &p.key.counter, sizeof(old_counter));
+	auto hit = std::search(raw.begin(), raw.end(), std::begin(old_counter), std::end(old_counter));
+	CHECK(hit != raw.end());
+	uint64_t exhausted = UINT64_MAX - 1;
+	memcpy(&*hit, &exhausted, sizeof(exhausted));
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	bbs::SharedKey keys[bbs::SHARED_POSTS];
+	CHECK(store.sharedKeys(board, keys) == 1);
+	CHECK(keys[0].counter == 1);
+	CHECK(store.addPost(board, user, "alice", "reactivated", 1002) == 3);
+}
+
+TEST(bbs_board_catalog_pages, "ZTC-BBS-SYNC-005", "Each registered board can be listed in text and B1 without exceeding one frame")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	bbs::Config cfg; bbs::init(cfg);
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	for (unsigned i = 0; i < 4; ++i) {
+		uint8_t id[bbs::SHARED_ID_SIZE] = {static_cast<uint8_t>(i + 1)};
+		char label[] = "Long Board Name0";
+		label[15] += i;
+		CHECK(store.addSharedBoard(id, label) == bbs::SHARED_FIRST_ID + i);
+	}
+	bbs::BbsEngine engine;
+	engine.begin(&store, &cfg);
+	const uint8_t user[bbs::PUBKEY_LEN] = {23};
+	bbs::NotifyEvent notify;
+	char reply[151];
+	engine.handleMessage(user, "alice", 1000, "@B1:LIST:1:boards:1", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strstr(reply, "@B1:OK:1:1/2:") && strstr(reply, "General"));
+	engine.handleMessage(user, "alice", 1000, "@B1:LIST:2:boards:2", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strstr(reply, "@B1:OK:2:2/2:") && strstr(reply, "131:Long Board Name3*"));
+	engine.handleMessage(user, "alice", 1000, "/boards", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strstr(reply, "1/2"));
+	engine.handleMessage(user, "alice", 1000, "n", sampleNode(), false, reply, sizeof(reply), notify);
+	CHECK(strstr(reply, "2/2") && strstr(reply, "131.Long Board Name3*"));
+}
+
+TEST(bbs_modem_reply_tag, "ZTC-BBS-MODEM-001", "A modem sequence survives the repeater echo and restores the caller's original sequence")
+{
+	const char* request = "@B1:POST:42:128:Hello";
+	char tm[64];
+	CHECK(bbs::replaceB1Sequence(tm, sizeof(tm), request, bbs::b1Sequence(request), "M000000a7"));
+	CHECK(strcmp(tm, "@B1:POST:M000000a7:128:Hello") == 0);
+	CHECK(bbs::isModemSequence(bbs::b1Sequence(tm)));
+	const char* response = "@B1:ERR:M000000a7:0/0:RATE_LIMIT";
+	CHECK(bbs::replaceB1Sequence(tm, sizeof(tm), response, bbs::b1Sequence(response), "42"));
+	CHECK(strcmp(tm, "@B1:ERR:42:0/0:RATE_LIMIT") == 0);
+	CHECK(!bbs::isModemSequence(bbs::b1Sequence(tm)));
+	CHECK(!bbs::isModemSequence(bbs::b1Sequence("@B1:OK:Mabcabcaz:1/1:X")));
 }
