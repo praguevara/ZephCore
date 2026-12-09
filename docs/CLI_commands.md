@@ -607,9 +607,18 @@ The observer role (ESP32, `boards/common/observer.conf`) has its own CLI and, ap
 | `mc.bbs.board.add <name>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Creates a new forum board. |
 | `mc.bbs.post <board_id> <text>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Posts a SysOp announcement to `<board_id>`. |
 | `mc.bbs.ban <@nick\|hex>` / `mc.bbs.unban <@nick\|hex>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Bans or unbans a BBS user by handle or public key hex prefix. |
-| `mc.bbs.del <board_id> <seq>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Deletes post `#seq` from `<board_id>`. |
+| `mc.bbs.del <board_id> <seq>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Deletes post `#seq` from `<board_id>`. On a shared board it hides the post on this BBS while the post is retained. |
 | `mc.bbs.advert` / `mc.bbs.advert.zerohop` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sends a flood or zero-hop advert for the BBS identity. |
 | `mc.bbs.stats` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Reports BBS user/board/post/mail/wall/session counts and filesystem usage. |
+| `mc.bbs.sync.enable [on\|off]` | Shows or changes shared-board exchange. Defaults to off. Pausing keeps the boards readable and writable. |
+| `mc.bbs.sync.key` | Shows the virtual BBS public key to give to another SysOp. |
+| `mc.bbs.sync.board.add <name>` | Creates a shared board and prints its local number and 32-hex-digit shared ID. |
+| `mc.bbs.sync.board.join <shared-id> <name>` | Creates an empty local board using the shared ID from another site. The display name is local. |
+| `mc.bbs.sync.board <board>` | Shows a local board's shared ID. Shared boards are marked with `*` in board lists. |
+| `mc.bbs.sync.peer.add <board> <64-hex-key>` | Authorizes a peer for this board. Configure the reverse direction on the remote BBS. Each repeater has four peer-board slots. |
+| `mc.bbs.sync.peer.remove <board> <64-hex-key>` | Stops future exchanges with this peer for the board. Previously delivered copies remain. |
+| `mc.bbs.sync.peer <slot>` | Shows the peer key and shared board ID in slot 1–4. |
+| `mc.bbs.sync.status` | Shows the configured peer count, age of the last successful exchange, last error, sent frames, estimated TX airtime, and unreadable shared files as a bitmask. |
 | `mc.bbs.feeds` / `mc.bbs.feeds on\|off\|1\|0` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Enables or disables periodic WiFi HTTP/HTTPS feed polling (Open-Meteo weather, HamQSL solar, RSS/Atom). HTTPS is encrypted but the server certificate is not verified (the node has no CA store; the feeds are public data), so a hostile network can feed false data; `@B1:FEEDS` reports `verified=0` and `mc.bbs.feed.status` `tls=unverified`. |
 | `mc.bbs.feed.interval <10-1440>` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Sets the WiFi feed poll interval in minutes (default `60`); digits only. |
 | `mc.bbs.feed.ssid <ssid>\|clear` / `mc.bbs.feed.psk <psk>\|clear` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Sets or clears the WiFi network the feeds use when they run the station themselves (`psk` reads back as `(set)`/`(none)`). Refused with `Error: WiFi is run by the uplink, set uplink.wifi.*` when the uplink runs the station; the feeds then use the uplink's network. |

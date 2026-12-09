@@ -105,6 +105,16 @@ public:
 	bool deletePost(uint8_t board_id, uint32_t seq);
 	bool togglePin(uint8_t board_id, uint32_t seq, bool& pinned_out);
 
+	void setSharedOrigin(const uint8_t* key) { memcpy(_shared_origin, key, PUBKEY_LEN); }
+	int addSharedBoard(const uint8_t* id, const char* name);
+	const uint8_t* sharedBoardId(uint8_t board) const;
+	uint8_t findSharedBoard(const uint8_t* id) const;
+	unsigned sharedFaults() const { return _shared_faults; }
+	int sharedKeys(uint8_t board, SharedKey* keys);
+	bool sharedGet(uint8_t board, const SharedKey& key, SharedPost& post);
+	enum class Import { Stored, Unchanged, Io, Invalid };
+	Import sharedImport(uint8_t board, const SharedPost& post, uint32_t* seq = nullptr);
+
 	/* Private Mail */
 	/* 0 on failure, with the reason in *err when given. */
 	uint32_t sendMail(const uint8_t* from_pub, const char* from_name,
@@ -192,6 +202,34 @@ public:
 	void getStats(BbsStats& out) const;
 
 private:
+	struct SharedEntry {
+		SharedPost post;
+		uint32_t seq;
+		uint8_t hidden;
+		uint8_t pinned;
+	};
+	struct SharedHeader {
+		uint32_t magic;
+		uint16_t version;
+		uint16_t count;
+		uint32_t next_seq;
+		uint8_t id[SHARED_ID_SIZE];
+		char name[HANDLE_MAX + 1];
+	};
+	uint8_t _shared_origin[PUBKEY_LEN]{};
+	uint8_t _shared_ids[MAX_BOARDS][SHARED_ID_SIZE];
+	unsigned _shared_faults;
+	SharedHeader _shared_head;
+	SharedEntry _shared_entries[SHARED_POSTS];
+
+	void loadSharedBoards();
+	bool readShared(uint8_t board);
+	bool writeShared(uint8_t board);
+	int listShared(uint8_t board, int page, int per_page, BoardPost* posts,
+		       int& total, int& pages);
+	bool accessShared(uint8_t board, uint32_t seq, BoardPost* out, bool* pin);
+	static void exposeShared(const SharedEntry& entry, BoardPost& post);
+
 	static bool isReservedHandle(const char* handle);
 
 	Backend* _backend;

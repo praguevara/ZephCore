@@ -87,6 +87,10 @@ public:
   static bool isZeroes(const uint8_t* buf, size_t len);
 
   // ZEPHCORE: crypto hygiene helpers.
+  // ZTC: authenticated BBS sync frames use a longer tag than the MeshCore envelope.
+  static bool hmacSha256(const uint8_t* key, size_t key_len, const uint8_t* data,
+                         size_t data_len, uint8_t* tag, size_t tag_len);
+
   // Constant-time equality: no early exit, so timing is independent of the
   // input (MAC / password / secret compares). The volatile accumulator survives
   // -Os LTO (disassembly-verified on Cortex-M4). Pattern from rweather/arduinolibs.

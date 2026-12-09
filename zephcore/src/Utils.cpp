@@ -180,6 +180,12 @@ static int compute_hmac_truncated(const uint8_t *key, size_t key_len, const uint
 	return 0;
 }
 
+// ZTC: authenticated BBS sync frames.
+bool Utils::hmacSha256(const uint8_t* key, size_t key_len, const uint8_t* data,
+                       size_t data_len, uint8_t* tag, size_t tag_len) {
+	return tag_len <= 32 && compute_hmac_truncated(key, key_len, data, data_len, tag, tag_len) == 0;
+}
+
 int Utils::encryptThenMAC(const uint8_t *shared_secret, uint8_t *dest, const uint8_t *src, int src_len)
 {
 	int enc_len = encrypt(shared_secret, dest + CIPHER_MAC_SIZE, src, src_len);

@@ -352,3 +352,31 @@ Built as a static single-page PWA with **zero backend**:
 - Zero heap allocation in the packet path; event-driven main loop; bounded work items for AI and network I/O.
 - Capability-gated (`CONFIG_ZEPHCORE_REPEATER_BBS`, `DT_NODE_EXISTS(DT_NODELABEL(bbs_partition))`), never `CONFIG_BOARD_*` / `CONFIG_SOC_*`.
 - Settings persisted strictly in `prefs.json`; legacy `PrefsCodec` binary format untouched.
+
+## Shared boards over LoRa
+
+Synchronization starts off. A shared board is created separately from the site's local boards and uses one of
+the BBS's existing board slots. In this example, A and B have their native BBS enabled.
+
+1. On A, run `mc.bbs.sync.board.add Radio Club` and copy the shared ID from the reply.
+2. On B, run `mc.bbs.sync.board.join <shared-id> Radio Club`. Keep the local board numbers returned by both nodes.
+3. Run `mc.bbs.sync.key` on both nodes and exchange the full keys between SysOps. On each node run
+   `mc.bbs.sync.peer.add <local-board-number> <other-bbs-key>`.
+4. Run `mc.bbs.sync.enable on` on both. Use `mc.bbs.sync.status` to check the exchange. A site may configure up
+   to four peer-board links. If another site joins through B, authorize it on B and authorize B on that site.
+
+The `*` beside a board name marks it as shared. Users can read and post through normal chat or `@B1:`.
+A site's access mode and moderation apply locally. Publications carry the visible alias and text. A peer can
+redistribute them through its other authorized links. A site's copy keeps 32 publications, ordered by logical
+sequence and origin key. Hidden and pinned entries still use a slot and follow the same retention rule.
+The post number is local to the node serving it.
+
+Use `mc.bbs.sync.enable off` to pause all exchanges. Users can still post, and retained posts are sent after
+reactivation. Use `mc.bbs.sync.peer.remove <local-board-number> <key>` to revoke future exchanges with one peer
+for a board. Delivered copies can continue circulating through other authorized links. Deleting a post in a
+shared board only hides it locally. The first release exchanges forum text. See [ztc ADR 0034](../adr/ztc/0034-bbs-shared-boards.md).
+
+For the pilot, use three LoRa nodes with only A–B and B–C authorized. Pause synchronization on C, publish at A and C, then resume
+it and compare the retained posts across the three boards. Check local hiding on B and peer revocation once
+the nodes converge. Record `mc.bbs.sync.status` before and after the exchange, and compare the response latency
+of an ordinary BBS read with and without a backlog. Use the same radio preset for both measurements.

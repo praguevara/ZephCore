@@ -52,6 +52,7 @@ endif()
 if(CONFIG_ZEPHCORE_REPEATER_BBS AND CONFIG_ZEPHCORE_ROLE_REPEATER)
   target_sources(app PRIVATE
     app/RepeaterBbs.cpp
+    app/RepeaterBbsSync.cpp
     helpers/bbs/BbsStore.cpp
     helpers/bbs/BbsEngine.cpp
     helpers/bbs/BbsChess.cpp

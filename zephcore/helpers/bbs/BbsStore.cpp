@@ -248,6 +248,7 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 	loadFeeds();
 #endif
 
+	loadSharedBoards();
 	seedDefaults(default_lang);
 	if (new_media_index) {
 		seedMediaBanner();
@@ -345,7 +346,11 @@ bool BbsStore::saveUsers()
 
 bool BbsStore::saveBoards()
 {
-	return saveArrayFile(_backend, "boards.dat", _boards, MAX_BOARDS, 0);
+	BoardMeta local[MAX_BOARDS]{};
+	for (int i = 0; i < MAX_BOARDS; ++i) {
+		if (_boards[i].id < SHARED_FIRST_ID) local[i] = _boards[i];
+	}
+	return saveArrayFile(_backend, "boards.dat", local, MAX_BOARDS, 0);
 }
 
 bool BbsStore::saveWall()
@@ -640,7 +645,7 @@ int BbsStore::addBoard(const char* name)
 	for (int i = 0; i < MAX_BOARDS; i++) {
 		if (_boards[i].valid) {
 			if (ciCompare(_boards[i].name, name) == 0) return -1;
-			if (_boards[i].id > max_id) max_id = _boards[i].id;
+			if (_boards[i].id < SHARED_FIRST_ID && _boards[i].id > max_id) max_id = _boards[i].id;
 		} else if (free_slot < 0) {
 			free_slot = i;
 		}
@@ -663,6 +668,221 @@ int BbsStore::addBoard(const char* name)
 	return b.id;
 }
 
+static constexpr uint32_t SHARED_MAGIC = 0x5a425331;
+
+static void sharedPath(uint8_t board, char (&path)[24])
+{
+	snprintf(path, sizeof(path), "boards/s%u.dat", (unsigned)board);
+}
+
+void BbsStore::loadSharedBoards()
+{
+	memset(_shared_ids, 0, sizeof(_shared_ids));
+	_shared_faults = 0;
+	for (unsigned i = 0; i < MAX_BOARDS; ++i) {
+		uint8_t board = SHARED_FIRST_ID + i;
+		char path[24];
+		sharedPath(board, path);
+		if (!_backend->exists(path)) continue;
+
+		BoardMeta* meta = nullptr;
+		for (auto& b : _boards) {
+			if (!b.valid) { meta = &b; break; }
+		}
+		if (!meta || !readShared(board) || findSharedBoard(_shared_head.id)) {
+			_shared_faults |= 1U << i;
+			continue;
+		}
+		memcpy(_shared_ids[i], _shared_head.id, SHARED_ID_SIZE);
+		*meta = {};
+		meta->valid = 1;
+		meta->id = board;
+		memcpy(meta->name, _shared_head.name, sizeof(meta->name));
+		for (unsigned j = 0; j < _shared_head.count; ++j) {
+			if (!_shared_entries[j].hidden) ++meta->post_count;
+		}
+	}
+}
+
+const uint8_t* BbsStore::sharedBoardId(uint8_t board) const
+{
+	static constexpr uint8_t empty[SHARED_ID_SIZE]{};
+	if (board < SHARED_FIRST_ID || board >= SHARED_FIRST_ID + MAX_BOARDS) return nullptr;
+	const auto& id = _shared_ids[board - SHARED_FIRST_ID];
+	return memcmp(id, empty, sizeof(empty)) ? id : nullptr;
+}
+
+uint8_t BbsStore::findSharedBoard(const uint8_t* id) const
+{
+	for (uint8_t board = SHARED_FIRST_ID; board < SHARED_FIRST_ID + MAX_BOARDS; ++board) {
+		const auto* saved = sharedBoardId(board);
+		if (saved && !memcmp(saved, id, SHARED_ID_SIZE)) return board;
+	}
+	return 0;
+}
+
+bool BbsStore::readShared(uint8_t board)
+{
+	char path[24];
+	sharedPath(board, path);
+	size_t got = 0;
+	if (!_backend->readFile(path, 0, &_shared_head, sizeof(_shared_head), &got) ||
+	    got != sizeof(_shared_head) || _shared_head.magic != SHARED_MAGIC ||
+	    _shared_head.version != 1 || _shared_head.count > SHARED_POSTS ||
+	    !_shared_head.next_seq || !_shared_head.name[0] || _shared_head.name[HANDLE_MAX]) return false;
+	const uint8_t empty[SHARED_ID_SIZE]{};
+	const auto* id = sharedBoardId(board);
+	if (!memcmp(_shared_head.id, empty, sizeof(empty)) ||
+	    (id && memcmp(id, _shared_head.id, sizeof(empty)))) return false;
+	const size_t bytes = _shared_head.count * sizeof(SharedEntry);
+	if (_backend->fileSize(path) != sizeof(_shared_head) + bytes) return false;
+	if (bytes && (!_backend->readFile(path, sizeof(_shared_head), _shared_entries, bytes, &got) ||
+		      got != bytes)) return false;
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		const auto& e = _shared_entries[i];
+		if (!e.seq || e.seq >= _shared_head.next_seq || !e.post.key.counter ||
+		    e.post.key.counter == UINT64_MAX || !e.post.text[0] ||
+		    e.post.text[POST_TEXT_MAX] || e.post.author[HANDLE_MAX] ||
+		    (i && compare(_shared_entries[i - 1].post.key, e.post.key) <= 0)) return false;
+	}
+	return true;
+}
+
+bool BbsStore::writeShared(uint8_t board)
+{
+	char path[24];
+	sharedPath(board, path);
+	if (!_backend->replaceFile(path, &_shared_head, sizeof(_shared_head), _shared_entries,
+				  _shared_head.count * sizeof(SharedEntry))) return false;
+	const int i = findBoardIndex(board);
+	if (i >= 0) {
+		_boards[i].post_count = 0;
+		for (unsigned j = 0; j < _shared_head.count; ++j) {
+			if (!_shared_entries[j].hidden) ++_boards[i].post_count;
+		}
+	}
+	return true;
+}
+
+int BbsStore::addSharedBoard(const uint8_t* id, const char* name)
+{
+	const uint8_t empty[SHARED_ID_SIZE]{};
+	if (!_backend || !id || !memcmp(empty, id, sizeof(empty)) ||
+	    !name || !*name || strlen(name) > HANDLE_MAX || findSharedBoard(id)) return -1;
+	BoardMeta* meta = nullptr;
+	for (auto& b : _boards) {
+		if (b.valid && ciCompare(b.name, name) == 0) return -1;
+		if (!b.valid && !meta) meta = &b;
+	}
+	if (!meta) return -1;
+	for (unsigned i = 0; i < MAX_BOARDS; ++i) {
+		uint8_t board = SHARED_FIRST_ID + i;
+		if (sharedBoardId(board) || (_shared_faults & (1U << i))) continue;
+		_shared_head = {};
+		_shared_head.magic = SHARED_MAGIC;
+		_shared_head.version = 1;
+		_shared_head.next_seq = 1;
+		memcpy(_shared_head.id, id, SHARED_ID_SIZE);
+		safeCopy(_shared_head.name, sizeof(_shared_head.name), name);
+		if (!writeShared(board)) return -1;
+		memcpy(_shared_ids[i], id, SHARED_ID_SIZE);
+		*meta = {};
+		meta->valid = 1;
+		meta->id = board;
+		memcpy(meta->name, _shared_head.name, sizeof(meta->name));
+		return board;
+	}
+	return -1;
+}
+
+int BbsStore::sharedKeys(uint8_t board, SharedKey* keys)
+{
+	if (!sharedBoardId(board) || !readShared(board)) return -1;
+	for (unsigned i = 0; i < _shared_head.count; ++i) keys[i] = _shared_entries[i].post.key;
+	return _shared_head.count;
+}
+
+bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
+{
+	if (!sharedBoardId(board) || !readShared(board)) return false;
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		if (compare(_shared_entries[i].post.key, key) != 0) continue;
+		post = _shared_entries[i].post;
+		return true;
+	}
+	return false;
+}
+
+BbsStore::Import BbsStore::sharedImport(uint8_t board, const SharedPost& post, uint32_t* seq)
+{
+	if (!sharedBoardId(board) || !post.key.counter || post.key.counter == UINT64_MAX ||
+	    !post.text[0] || post.text[POST_TEXT_MAX] || post.author[HANDLE_MAX]) return Import::Invalid;
+	if (!readShared(board)) return Import::Io;
+	unsigned i = 0;
+	while (i < _shared_head.count && compare(_shared_entries[i].post.key, post.key) > 0) ++i;
+	if (i == SHARED_POSTS ||
+	    (i < _shared_head.count && compare(_shared_entries[i].post.key, post.key) == 0)) {
+		return Import::Unchanged;
+	}
+	if (_shared_head.next_seq == UINT32_MAX) return Import::Io;
+	if (_shared_head.count < SHARED_POSTS) ++_shared_head.count;
+	memmove(&_shared_entries[i + 1], &_shared_entries[i],
+		(_shared_head.count - i - 1) * sizeof(SharedEntry));
+	_shared_entries[i] = {post, _shared_head.next_seq++, 0, 0};
+	if (!writeShared(board)) return Import::Io;
+	if (seq) *seq = _shared_entries[i].seq;
+	return Import::Stored;
+}
+
+void BbsStore::exposeShared(const SharedEntry& e, BoardPost& post)
+{
+	post.clear();
+	post.valid = 1;
+	post.seq = e.seq;
+	post.pinned = e.pinned;
+	post.timestamp = e.post.timestamp;
+	memcpy(post.author_name, e.post.author, sizeof(post.author_name));
+	memcpy(post.text, e.post.text, sizeof(post.text));
+}
+
+int BbsStore::listShared(uint8_t board, int page, int per_page, BoardPost* posts,
+			 int& total, int& pages)
+{
+	total = 0;
+	pages = 1;
+	if (!readShared(board) || per_page <= 0) return 0;
+	unsigned order[SHARED_POSTS];
+	for (int pin = 1; pin >= 0; --pin) {
+		for (unsigned i = 0; i < _shared_head.count; ++i) {
+			if (!_shared_entries[i].hidden && _shared_entries[i].pinned == pin) order[total++] = i;
+		}
+	}
+	if (total) pages = 1 + (total - 1) / per_page;
+	int start = ((page < 1 ? 1 : page > pages ? pages : page) - 1) * per_page;
+	int count = 0;
+	while (start < total && count < per_page) exposeShared(_shared_entries[order[start++]], posts[count++]);
+	return count;
+}
+
+bool BbsStore::accessShared(uint8_t board, uint32_t seq, BoardPost* out, bool* pin)
+{
+	if (!readShared(board)) return false;
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		auto& e = _shared_entries[i];
+		if (e.seq != seq || e.hidden) continue;
+		if (out) {
+			exposeShared(e, *out);
+			return true;
+		}
+		if (pin) e.pinned = !e.pinned;
+		else e.hidden = 1;
+		if (!writeShared(board)) return false;
+		if (pin) *pin = e.pinned;
+		return true;
+	}
+	return false;
+}
+
 bool BbsStore::readBoardHeader(uint8_t board_id, FileHeader& hdr)
 {
 	if (!_backend) return false;
@@ -681,6 +901,20 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 			   const char* text, uint32_t now, bool* ok)
 {
 	if (ok) *ok = false;
+	if (sharedBoardId(board_id)) {
+		if (!author_pub || !text || !text[0] || !readShared(board_id)) return 0;
+		SharedPost post{};
+		post.key.counter = _shared_head.count ? _shared_entries[0].post.key.counter + 1 : 1;
+		// The transport supplies the local BBS identity for shared posts.
+		memcpy(post.key.origin, _shared_origin, PUBKEY_LEN);
+		post.timestamp = now;
+		safeCopy(post.author, sizeof(post.author), author_name ? author_name : "anon");
+		safeCopy(post.text, sizeof(post.text), text);
+		uint32_t seq;
+		if (sharedImport(board_id, post, &seq) != Import::Stored) return 0;
+		if (ok) *ok = true;
+		return seq;
+	}
 	int bidx = findBoardIndex(board_id);
 	if (bidx < 0 || !author_pub || !text || !text[0] || !_backend) return 0;
 
@@ -762,6 +996,7 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost* out_posts,
 			    int& total_posts, int& total_pages)
 {
+	if (sharedBoardId(board_id)) return listShared(board_id, page, per_page, out_posts, total_posts, total_pages);
 	total_posts = 0;
 	total_pages = 1;
 	if (per_page <= 0) per_page = 1;
@@ -824,6 +1059,7 @@ int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost*
 
 bool BbsStore::getPost(uint8_t board_id, uint32_t seq, BoardPost& out)
 {
+	if (sharedBoardId(board_id)) return accessShared(board_id, seq, &out, nullptr);
 	if (findBoardIndex(board_id) < 0 || !_backend) return false;
 	FileHeader hdr{};
 	if (!readBoardHeader(board_id, hdr)) return false;
@@ -843,6 +1079,7 @@ bool BbsStore::getPost(uint8_t board_id, uint32_t seq, BoardPost& out)
 
 bool BbsStore::deletePost(uint8_t board_id, uint32_t seq)
 {
+	if (sharedBoardId(board_id)) return accessShared(board_id, seq, nullptr, nullptr);
 	int bidx = findBoardIndex(board_id);
 	if (bidx < 0 || !_backend) return false;
 	FileHeader hdr{};
@@ -870,6 +1107,7 @@ bool BbsStore::deletePost(uint8_t board_id, uint32_t seq)
 
 bool BbsStore::togglePin(uint8_t board_id, uint32_t seq, bool& pinned_out)
 {
+	if (sharedBoardId(board_id)) return accessShared(board_id, seq, nullptr, &pinned_out);
 	if (findBoardIndex(board_id) < 0 || !_backend) return false;
 	FileHeader hdr{};
 	if (!readBoardHeader(board_id, hdr)) return false;

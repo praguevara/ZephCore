@@ -825,6 +825,10 @@ void RepeaterMesh::logRx(mesh::Packet* pkt, int len, float score) {
 
 // ZEPHCORE: ours. Packet logging through helpers/PacketLog.h.
 void RepeaterMesh::logTx(mesh::Packet* pkt, int len) {
+// ZTC: charge originated BBS sync at TX time.
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  bbsSyncOnTx(pkt);
+#endif
   packet_log_tx(getLogDateTime(), pkt);
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
   _mtport.noteAirtime((uint32_t)_ms->getMillis());  // ZTC

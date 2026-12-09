@@ -167,6 +167,28 @@ struct BoardPost {
 	void clear() { memset(this, 0, sizeof(*this)); }
 };
 
+constexpr uint8_t SHARED_FIRST_ID = 128;
+constexpr size_t SHARED_ID_SIZE = 16;
+constexpr size_t SHARED_POSTS = 32;
+
+struct SharedKey {
+	uint64_t counter;
+	uint8_t origin[PUBKEY_LEN];
+};
+
+struct SharedPost {
+	SharedKey key;
+	uint32_t timestamp;
+	char author[HANDLE_MAX + 1];
+	char text[POST_TEXT_MAX + 1];
+};
+
+inline int compare(const SharedKey& a, const SharedKey& b)
+{
+	if (a.counter != b.counter) return a.counter < b.counter ? -1 : 1;
+	return memcmp(a.origin, b.origin, PUBKEY_LEN);
+}
+
 struct MailRecord {
 	uint8_t valid;
 	uint8_t unread;

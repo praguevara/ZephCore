@@ -374,6 +374,7 @@ void RepeaterMesh::onSecondaryAnonDataRecv(int slot, mesh::Packet *packet, const
 bool RepeaterMesh::bbsBegin()
 {
 	_bbs_running = false;
+	bbsSyncReset(false);
 	_bbs_id_loaded = false;
 	_bbs_dirty_expiry = 0;
 	_bbs_next_local_advert = 0;
@@ -404,6 +405,8 @@ bool RepeaterMesh::bbsBegin()
 	_bbs_engine.begin(&_bbs_store, &_prefs.bbs);
 	bbsSyncPeersFromStore();
 	_bbs_running = true;
+	_bbs_store.setSharedOrigin(_bbs_id.pub_key);
+	bbsSyncReset(true);
 	bbsKickBot();
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
 	bbsFeedsBegin();
@@ -570,12 +573,27 @@ int RepeaterMesh::bbsSearchPeersByHash(const uint8_t *hash)
 			_bbs_matching_peers[n++] = i;
 		}
 	}
+	if (_prefs.bbs.sync_enabled) {
+		for (unsigned i = 0; i < bbs::SYNC_LINKS; ++i) {
+			const auto& link = _bbs_sync.links[i];
+			if (!link.board || !link.id.isHashMatch(hash) || bbsFindPeer(link.id.pub_key) >= 0) continue;
+			bool duplicate = false;
+			for (unsigned j = 0; j < i; ++j) {
+				if (_bbs_sync.links[j].board && _bbs_sync.links[j].id.matches(link.id)) duplicate = true;
+			}
+			if (!duplicate) _bbs_matching_peers[n++] = bbs::MAX_USERS + i;
+		}
+	}
 	return n;
 }
 
 void RepeaterMesh::bbsGetPeerSharedSecret(uint8_t *dest_secret, int peer_idx)
 {
 	int i = _bbs_matching_peers[peer_idx];
+	if (i >= bbs::MAX_USERS) {
+		memcpy(dest_secret, _bbs_sync.links[i - bbs::MAX_USERS].secret, PUB_KEY_SIZE);
+		return;
+	}
 	if (i >= 0 && i < bbs::MAX_USERS && _bbs_peers[i].valid) {
 		memcpy(dest_secret, _bbs_peers[i].shared_secret, PUB_KEY_SIZE);
 	}
@@ -612,6 +630,15 @@ void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sen
 		return;
 	}
 	int i = _bbs_matching_peers[sender_idx];
+	if (type == PAYLOAD_TYPE_REQ || type == PAYLOAD_TYPE_RESPONSE) {
+		if (_prefs.bbs.sync_enabled && i >= 0) {
+			const mesh::Identity& id = i < bbs::MAX_USERS ? _bbs_peers[i].id :
+				_bbs_sync.links[i - bbs::MAX_USERS].id;
+			bbsSyncReceive(id, secret, packet, type, data, len);
+		}
+		return;
+	}
+
 	if (i < 0 || i >= bbs::MAX_USERS || !_bbs_peers[i].valid) {
 		return;
 	}
@@ -854,6 +881,7 @@ void RepeaterMesh::bbsLoop()
 		_bbs_dirty_expiry = 0;
 		_bbs_store.flush();
 	}
+	bbsSyncLoop();
 }
 
 void RepeaterMesh::bbsScheduleFlush()
@@ -875,7 +903,7 @@ uint32_t RepeaterMesh::bbsMsUntilNextMaintenance()
 		return mesh::MAINTENANCE_IDLE;
 	}
 	uint32_t now = (uint32_t)k_uptime_get();
-	uint32_t next = mesh::MAINTENANCE_IDLE;
+	uint32_t next = bbsSyncDeadline();
 	if (_bbs_next_flood_advert) {
 		next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, _bbs_next_flood_advert));
 	}
@@ -898,6 +926,7 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 	const char *sub = p.key + 4;
 	char name[24];
 	const char *val = zcmd::splitValue(sub, name, sizeof(name));
+	if (bbsSyncCommand(p.get, name, val, reply, cap)) return true;
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
 	if (bbsFeedsHandleCommand(p.get, name, val, reply, cap)) {
@@ -972,6 +1001,7 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			_bbs_store.flush();
 			_prefs.bbs.enabled = 0;
 			_bbs_running = false;
+			bbsSyncReset(false);
 			_bbs_dirty_expiry = 0;
 			_bbs_next_local_advert = 0;
 			_bbs_next_flood_advert = 0;

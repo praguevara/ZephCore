@@ -38,6 +38,7 @@
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
 #include <helpers/bbs/BbsStore.h>
 #include <helpers/bbs/BbsEngine.h>
+#include "../helpers/bbs/BbsSync.h"
 #endif
 
 struct RepeaterStats {
@@ -320,7 +321,66 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   bool _bbs_id_loaded;
   bool _bbs_running;  // identity loaded and store readable
   BbsPeer _bbs_peers[bbs::MAX_USERS];
-  int _bbs_matching_peers[bbs::MAX_USERS];
+  int _bbs_matching_peers[bbs::MAX_USERS + bbs::SYNC_LINKS];
+  struct BbsSyncLink {
+    mesh::Identity id;
+    uint8_t secret[PUB_KEY_SIZE];
+    uint8_t board;
+    uint8_t path[MAX_PATH_SIZE];
+    uint8_t path_len;
+    uint64_t next;
+    uint64_t discover_after;
+    uint64_t last_ok;
+  };
+  struct BbsSyncState {
+    BbsSyncLink links[bbs::SYNC_LINKS];
+    struct Pull {
+      int link;
+      bbs::sync::Op op;
+      uint64_t nonce;
+      uint64_t deadline;
+      bbs::SharedKey cursor;
+      bbs::SharedKey keys[bbs::sync::PAGE_KEYS];
+      unsigned count;
+      unsigned index;
+      unsigned wanted;
+      unsigned scanned;
+      bbs::sync::Fragments fragments;
+    } pulls[bbs::SYNC_LINKS];
+    int active;
+    struct {
+      int link;
+      bbs::sync::Op op;
+      uint64_t nonce;
+      size_t size;
+      uint8_t data[bbs::sync::MAX_BODY];
+    } reply;
+    uint64_t radio_due;
+    uint64_t last_rx_nonce[bbs::SYNC_LINKS];
+    uint32_t airtime;
+    uint32_t sent;
+    unsigned next_link;
+    const char* error;
+    mesh::Packet* queued;
+    uint8_t queued_hash[MAX_HASH_SIZE];
+  } _bbs_sync{};
+
+  bool bbsSyncIsQueued(const mesh::Packet* packet) const;
+  bool isAdminPacket(const mesh::Packet* packet) const override;  // ZTC
+  void bbsSyncOnTx(const mesh::Packet* packet);
+  void bbsSyncReset(bool load);
+  void bbsSyncLoop();
+  uint32_t bbsSyncDeadline() const;
+  bool bbsSyncCommand(bool get, const char* name, const char* value, char* reply, size_t cap);
+  void bbsSyncReceive(const mesh::Identity& id, const uint8_t* secret, mesh::Packet* packet,
+                      uint8_t type, const uint8_t* data, size_t length);
+  bool bbsSyncSend(int link, bbs::sync::Op op, bool response, uint64_t nonce,
+                   const uint8_t* data, size_t size);
+  void bbsSyncRequest(int link, mesh::Packet* packet, bbs::sync::Op op, uint64_t nonce,
+                      const uint8_t* data, size_t length);
+  void bbsSyncResponse(int link, bbs::sync::Op op, const uint8_t* data, size_t size);
+  void bbsSyncFinish(const char* error);
+  void bbsSyncNextPost();
   bbs::BbsStore _bbs_store;
   bbs::BbsEngine _bbs_engine;
   unsigned long _bbs_dirty_expiry;

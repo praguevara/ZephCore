@@ -390,8 +390,9 @@ void BbsEngine::renderBoards(Session& s, const UserRecord& u, char* reply, size_
 		const BoardMeta* b = _store->getBoard(i);
 		if (!b) continue;
 		char line[32];
-		int l = snprintf(line, sizeof(line), "%u.%s(%u) ",
-				 (unsigned)b->id, b->name, (unsigned)b->post_count);
+		int l = snprintf(line, sizeof(line), "%u.%s%s(%u) ",
+				 (unsigned)b->id, b->name, _store->sharedBoardId(b->id) ? "*" : "",
+				 (unsigned)b->post_count);
 		appendItem(reply, cap, used, line, l, sizeof(line));
 	}
 	finishReply(reply, cap, used);
@@ -418,13 +419,13 @@ void BbsEngine::renderBoardPosts(Session& s, const UserRecord& u, uint8_t board_
 	s.page = page;
 
 	if (got == 0) {
-		int n = snprintf(reply, cap, "[%s] %s", b->name, tr(u.lang, STR_EMPTY));
+		int n = snprintf(reply, cap, "[%s%s] %s", b->name, _store->sharedBoardId(board_id) ? " *" : "", tr(u.lang, STR_EMPTY));
 		finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 		return;
 	}
 
 	size_t used = 0;
-	int n = snprintf(reply, cap, "[%s %d/%d]\n", b->name, (int)page, total_pages);
+	int n = snprintf(reply, cap, "[%s%s %d/%d]\n", b->name, _store->sharedBoardId(board_id) ? " *" : "", (int)page, total_pages);
 	used = n < 0 ? 0 : (size_t)n;
 
 	for (int i = 0; i < got; i++) {
@@ -1440,8 +1441,9 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 				char name[HANDLE_MAX + 1];
 				copyField(b->name, name, sizeof(name));
 				char item[32];
-				int l = snprintf(item, sizeof(item), "%s%u:%s:%u",
+				int l = snprintf(item, sizeof(item), "%s%u:%s%s:%u",
 						 used ? "|" : "", (unsigned)b->id, name,
+						 _store->sharedBoardId(b->id) ? "*" : "",
 						 (unsigned)b->post_count);
 				appendItem(payload, sizeof(payload), used, item, l, sizeof(item));
 			}

@@ -830,6 +830,8 @@ Autonomous operation features:
 - **Temporary radio params**: `tempradio` command applies freq/bw/sf/cr via `LoRaRadio::setRadioOverride()` (does not mutate `_prefs`); auto-revert timer calls `clearRadioOverride()` to fall back to saved prefs
 - **WiFi+MQTT uplink** (ESP32, `CONFIG_ZEPHCORE_REPEATER_UPLINK`): `RepeaterUplink.cpp` reports packets observer-style while still repeating; configured via `set uplink.*` CLI
 
+The ZephtaCore native repeater BBS also supports opt-in, multi-writer [shared boards over MeshCore](zephtacore/BBS_DESIGN.md#shared-boards-over-lora). Each repeater keeps a bounded local copy and authorizes peers per board.
+
 ### 6.3.1 ForwarderMesh
 
 Two radios, one node (ADR 0015). `app/ForwarderMesh.cpp` builds two `ForwarderSide`s, each a `RepeaterMesh` on its

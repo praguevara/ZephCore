@@ -25,3 +25,4 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0031](0031-upstream-sync-and-fork-seams.md) | Upstream sync workflow, Thin-Seam & Sidecar architecture, and Upstream-First policy |
 | [0032](0032-contacts-in-chunk-files.md) | Companion contacts in one-block chunk files; a save rewrites only what changed |
 | [0033](0033-repeater-native-bbs.md) | Repeater-native BBS on a virtual chat identity with a dedicated `/bbs` partition |
+| [0034](0034-bbs-shared-boards.md) | Opt-in, multi-writer BBS boards over MeshCore LoRa |

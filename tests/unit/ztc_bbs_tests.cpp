@@ -11,6 +11,7 @@
 #include "bbs/BbsModemFraming.h"
 #include "bbs/BbsLocation.h"
 #include "bbs/BbsText.h"
+#include "bbs/BbsSync.h"
 #include "PrefsJson.h"
 #include "ZCommand.h"
 #include <mesh/Mesh.h>
@@ -528,7 +529,7 @@ TEST(bbs_engine_client_b1_and_notify, "ZTC-BBS-005", "BbsEngine @B1: client prot
 	CHECK(std::string(reply) == "@B1:ERR:16:0/0:UNKNOWN_CMD");
 }
 
-TEST(bbs_failed_replace, "ZTC-BBS-021", "Failed BBS writes report errors and preserve records and IDs")
+TEST(bbs_failed_replace, "ZTC-BBS-PERSIST-001", "Failed BBS writes report errors and preserve records and IDs")
 {
 	MemBackend backend;
 	bbs::BbsStore store;
@@ -582,6 +583,9 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	NodePrefs src;
 	initNodePrefs(&src);
 	src.bbs.enabled = 1;
+	CHECK(src.bbs.sync_enabled == 0);
+	src.bbs.sync_enabled = 1;
+	memset(src.bbs.sync_links[0], 'b', bbs::SYNC_LINK_HEX);
 	src.bbs.access = bbs::ACCESS_PRIVATE;
 	src.bbs.default_lang = bbs::LANG_EN;
 	strcpy(src.bbs.password, "bbspw");
@@ -594,6 +598,9 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	initNodePrefs(&dst);
 	CHECK(serverPrefsFromJson(dst, ms));
 	CHECK(dst.bbs.enabled == 1);
+	CHECK(dst.bbs.sync_enabled == 1);
+	CHECK(strlen(dst.bbs.sync_links[0]) == bbs::SYNC_LINK_HEX);
+	CHECK(strcmp(dst.bbs.sync_links[0], src.bbs.sync_links[0]) == 0);
 	CHECK(dst.bbs.access == bbs::ACCESS_PRIVATE);
 	CHECK(dst.bbs.default_lang == bbs::LANG_EN);
 	CHECK(std::string(dst.bbs.password) == "bbspw");
@@ -608,6 +615,8 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	CHECK(std::string(routed) == "set z.bbs.on on");
 	CHECK(zcmd::route("mc.bbs.stats", true, false, true, routed, sizeof(routed)) == zcmd::Route::Ready);
 	CHECK(std::string(routed) == "get z.bbs.stats");
+	CHECK(zcmd::route("mc.bbs.sync.board 128", true, false, true, routed, sizeof(routed)) == zcmd::Route::Ready);
+	CHECK(std::string(routed) == "get z.bbs.sync.board 128");
 
 	for (const zcmd::Help &h : zcmd::kHelp) {
 		if (strncmp(h.key, "mc.bbs.", 7) != 0) continue;
@@ -2736,4 +2745,140 @@ TEST(bbs_media_quota, "ZTC-BBS-064", "Uploads evict only the uploader's own item
 	bbs::NotifyEvent nev{};
 	eng.handleMessage(admin2, "admin2", t, "@B1:MEDIA_PUT_START:1:img:8:0000:X", sampleNode(), false, reply, sizeof(reply), nev);
 	CHECK(std::string(reply) == "@B1:ERR:1:0/0:FULL");
+}
+
+TEST(bbs_sync_converges, "ZTC-BBS-SYNC-001", "Offline writes converge through two trusted links and discard only old posts")
+{
+	MemBackend backends[3];
+	bbs::BbsStore stores[3];
+	const uint8_t id[bbs::SHARED_ID_SIZE] = {19};
+	const uint8_t author[bbs::PUBKEY_LEN] = {5};
+	uint8_t boards[3]{};
+	for (unsigned i = 0; i < 3; ++i) {
+		uint8_t origin[bbs::PUBKEY_LEN] = {static_cast<uint8_t>(i + 1)};
+		stores[i].setSharedOrigin(origin);
+		CHECK(stores[i].begin(&backends[i], bbs::LANG_EN));
+		if (i == 1) {
+			const uint8_t other[bbs::SHARED_ID_SIZE] = {11};
+			CHECK(stores[i].addSharedBoard(other, "Other") >= bbs::SHARED_FIRST_ID);
+		}
+		boards[i] = stores[i].addSharedBoard(id, "Shared");
+		CHECK(boards[i] >= bbs::SHARED_FIRST_ID);
+		for (unsigned n = 0; n < 20; ++n) {
+			CHECK(stores[i].addPost(boards[i], author, "ana", "hello", i * 40 + n) == n + 1);
+		}
+	}
+	CHECK(boards[0] != boards[1]);
+	auto transfer = [&](unsigned from, unsigned to) {
+		bbs::SharedKey keys[bbs::SHARED_POSTS];
+		bbs::SharedKey local[bbs::SHARED_POSTS];
+		int count = stores[from].sharedKeys(boards[from], keys);
+		int local_count = stores[to].sharedKeys(boards[to], local);
+		CHECK(count > 0 && local_count > 0);
+		unsigned applied = 0;
+		for (int i = 0; i < count; ++i) {
+			if (!bbs::sync::wants(local, local_count, keys[i])) continue;
+			bbs::SharedPost post{};
+			CHECK(stores[from].sharedGet(boards[from], keys[i], post));
+			using I = bbs::BbsStore::Import;
+			const auto result = stores[to].sharedImport(boards[to], post);
+			CHECK(result == I::Stored || result == I::Unchanged);
+			CHECK(stores[to].sharedImport(boards[to], post) == I::Unchanged);
+			if (result == I::Stored) ++applied;
+		}
+		return applied;
+	};
+	CHECK(transfer(0, 1) > 0);
+	CHECK(transfer(1, 2) > 0);
+	CHECK(transfer(2, 1) > 0);
+	CHECK(transfer(1, 0) > 0);
+	CHECK(transfer(0, 2) == 0);
+	CHECK(transfer(1, 0) == 0);
+	bbs::SharedKey keys[bbs::SHARED_POSTS];
+	CHECK(stores[0].sharedKeys(boards[0], keys) == bbs::SHARED_POSTS);
+	CHECK(keys[0].counter == 20 && keys[0].origin[0] == 3);
+	CHECK(keys[31].counter == 10 && keys[31].origin[0] == 2);
+}
+
+TEST(bbs_sync_durable, "ZTC-BBS-SYNC-002", "Shared records and local moderation survive reboot with stable numbers")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	const uint8_t id[bbs::SHARED_ID_SIZE] = {8};
+	const uint8_t origin[bbs::PUBKEY_LEN] = {17};
+	store.setSharedOrigin(origin);
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	int board = store.addSharedBoard(id, "Shared");
+	CHECK(board == bbs::SHARED_FIRST_ID);
+	CHECK(store.addPost(board, origin, "ana", "first", 40) == 1);
+	CHECK(store.addPost(board, origin, "ana", "second", 50) == 2);
+	bool pin = false;
+	CHECK(store.togglePin(board, 2, pin) && pin);
+	CHECK(store.deletePost(board, 1));
+	backend.fail_path = "boards/s128.dat";
+	CHECK(store.addPost(board, origin, "ana", "failed", 55) == 0);
+	CHECK(!store.deletePost(board, 2));
+	CHECK(store.addBoard("A local board") > 0);
+	backend.fail_path.clear();
+
+	bbs::BbsStore restored;
+	restored.setSharedOrigin(origin);
+	CHECK(restored.begin(&backend, bbs::LANG_EN));
+	CHECK(restored.findSharedBoard(id) == board);
+	bbs::BoardPost visible{};
+	CHECK(!restored.getPost(board, 1, visible));
+	CHECK(restored.getPost(board, 2, visible) && visible.pinned);
+	bbs::SharedKey keys[bbs::SHARED_POSTS];
+	CHECK(restored.sharedKeys(board, keys) == 2);
+	bbs::SharedPost retained{};
+	CHECK(restored.sharedGet(board, keys[1], retained));
+	CHECK(strcmp(retained.text, "first") == 0);
+	CHECK(restored.addPost(board, origin, "ana", "third", 12) == 3);
+	CHECK(restored.sharedKeys(board, keys) == 3 && keys[0].counter == 3);
+
+	backend.files["boards/s128.dat"][0] ^= 0x80;
+	CHECK(restored.begin(&backend, bbs::LANG_EN));
+	CHECK(restored.sharedFaults() == 1 && !restored.findSharedBoard(id));
+	CHECK(restored.findBoardIndex(1) >= 0);
+}
+
+TEST(bbs_sync_codec, "ZTC-BBS-SYNC-003", "Bounded wire envelopes and fragments reject partial or malformed records")
+{
+	using namespace bbs::sync;
+	uint8_t frame[FRAME + 16]{};
+	const uint8_t board[bbs::SHARED_ID_SIZE] = {8};
+	header(frame, Page, KEY, 0x01020304050607ULL, board);
+	CHECK(validHeader(frame, HEADER + KEY + TAG));
+	CHECK(get(frame + 5, 7) == 0x01020304050607ULL);
+	CHECK(!validHeader(frame, HEADER + KEY + TAG - 1));
+	CHECK(!validHeader(frame, HEADER + KEY + TAG + 16));
+	frame[2] = 2;
+	CHECK(!validHeader(frame, HEADER + KEY + TAG));
+	frame[2] = 1;
+	frame[HEADER + KEY + TAG] = 1;
+	CHECK(!validHeader(frame, HEADER + KEY + TAG + 1));
+
+	bbs::SharedPost post{};
+	post.timestamp = 0xABCD1234;
+	memset(post.author, 'n', bbs::HANDLE_MAX);
+	memset(post.text, 't', bbs::POST_TEXT_MAX);
+	uint8_t encoded[POST];
+	CHECK(encodePost(encoded, post) == POST);
+	uint8_t first[MAX_BODY] = {POST};
+	uint8_t next[MAX_BODY] = {POST};
+	memcpy(first + 1, encoded, MAX_BODY - 1);
+	memcpy(next + 1, encoded + MAX_BODY - 1, POST - MAX_BODY + 1);
+	Fragments fragments{};
+	CHECK(fragments.append(next, POST - MAX_BODY + 2) == Part::Invalid);
+	CHECK(fragments.append(first, sizeof(first)) == Part::More);
+	CHECK(fragments.append(first, sizeof(first)) == Part::Invalid);
+	CHECK(fragments.append(next, POST - MAX_BODY + 1) == Part::Invalid);
+	CHECK(fragments.append(next, POST - MAX_BODY + 2) == Part::Complete);
+	bbs::SharedPost decoded{};
+	CHECK(decodePost(decoded, fragments.post, fragments.total));
+	CHECK(decoded.timestamp == post.timestamp);
+	CHECK(strcmp(decoded.author, post.author) == 0);
+	CHECK(strcmp(decoded.text, post.text) == 0);
+	fragments.post[6] = 0;
+	CHECK(!decodePost(decoded, fragments.post, fragments.total));
 }

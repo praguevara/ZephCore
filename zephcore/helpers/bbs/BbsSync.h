@@ -1,0 +1,128 @@
+/* SPDX-License-Identifier: MIT */
+#pragma once
+
+#include <stdint.h>
+#include <string.h>
+
+#include "BbsTypes.h"
+#include "../UTF8Helpers.h"
+
+namespace bbs::sync {
+
+constexpr size_t HEADER = 28;
+constexpr size_t TAG = 16;
+constexpr size_t MAX_BODY = 96;
+constexpr size_t FRAME = HEADER + MAX_BODY + TAG;
+constexpr size_t KEY = 8 + PUBKEY_LEN;
+constexpr size_t POST = 6 + HANDLE_MAX + POST_TEXT_MAX;
+constexpr unsigned PAGE_KEYS = 2;
+
+enum Op : uint8_t { Discover = 1, Route, Summary, Page, Post };
+
+inline void put(uint8_t* out, uint64_t value, size_t size)
+{
+	for (size_t i = 0; i < size; ++i) {
+		out[i] = static_cast<uint8_t>(value);
+		value >>= 8;
+	}
+}
+
+inline uint64_t get(const uint8_t* in, size_t size)
+{
+	uint64_t value = 0;
+	while (size) value = (value << 8) | in[--size];
+	return value;
+}
+
+inline void putKey(uint8_t* out, const SharedKey& key)
+{
+	put(out, key.counter, 8);
+	memcpy(out + 8, key.origin, PUBKEY_LEN);
+}
+
+inline SharedKey getKey(const uint8_t* in)
+{
+	SharedKey key{};
+	key.counter = get(in, 8);
+	memcpy(key.origin, in + 8, PUBKEY_LEN);
+	return key;
+}
+
+inline void header(uint8_t* data, Op op, size_t length, uint64_t nonce, const uint8_t* board)
+{
+	data[0] = 'Z';
+	data[1] = 'S';
+	data[2] = 1;
+	data[3] = op;
+	data[4] = length;
+	put(data + 5, nonce, 7);
+	memcpy(data + 12, board, SHARED_ID_SIZE);
+}
+
+inline bool validHeader(const uint8_t* data, size_t len)
+{
+	if (len < HEADER + TAG || data[0] != 'Z' || data[1] != 'S' || data[2] != 1 ||
+	    data[3] < Discover || data[3] > Post || data[4] > MAX_BODY ||
+	    len < HEADER + data[4] + TAG || len >= HEADER + data[4] + TAG + 16) return false;
+	for (size_t i = HEADER + data[4] + TAG; i < len; ++i) {
+		if (data[i]) return false;
+	}
+	return get(data + 5, 7) != 0;
+}
+
+inline size_t encodePost(uint8_t* out, const SharedPost& post)
+{
+	size_t author = strlen(post.author);
+	size_t text = strlen(post.text);
+	put(out, post.timestamp, 4);
+	out[4] = author;
+	out[5] = text;
+	memcpy(out + 6, post.author, author);
+	memcpy(out + 6 + author, post.text, text);
+	return 6 + author + text;
+}
+
+inline bool decodePost(SharedPost& post, const uint8_t* in, size_t size)
+{
+	if (size < 6 || in[4] > HANDLE_MAX || !in[5] || in[5] > POST_TEXT_MAX ||
+	    size != 6U + in[4] + in[5] || memchr(in + 6, 0, size - 6)) return false;
+	post.timestamp = get(in, 4);
+	memset(post.author, 0, sizeof(post.author));
+	memset(post.text, 0, sizeof(post.text));
+	memcpy(post.author, in + 6, in[4]);
+	memcpy(post.text, in + 6 + in[4], in[5]);
+	return mesh::validUtf8PrefixLength(post.author, sizeof(post.author)) == in[4] &&
+	       mesh::validUtf8PrefixLength(post.text, sizeof(post.text)) == in[5];
+}
+
+enum class Part { Invalid, More, Complete };
+
+struct Fragments {
+	uint8_t post[POST];
+	size_t received;
+	size_t total;
+
+	Part append(const uint8_t* in, size_t size)
+	{
+		if (!size || in[0] > POST || in[0] <= received ||
+		    (received && total != in[0])) return Part::Invalid;
+		const size_t remaining = in[0] - received;
+		const size_t part = remaining < MAX_BODY - 1 ? remaining : MAX_BODY - 1;
+		if (size != 1 + part) return Part::Invalid;
+		memcpy(post + received, in + 1, part);
+		total = in[0];
+		received += part;
+		return received == total ? Part::Complete : Part::More;
+	}
+};
+
+inline bool wants(const SharedKey* local, int count, const SharedKey& candidate)
+{
+	if (count == SHARED_POSTS && compare(local[count - 1], candidate) >= 0) return false;
+	for (int i = 0; i < count; ++i) {
+		if (compare(local[i], candidate) == 0) return false;
+	}
+	return true;
+}
+
+} // namespace bbs::sync
