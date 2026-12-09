@@ -13,6 +13,10 @@
 void ble_gatt_layout_check_after_settings_load(void);
 void ble_gatt_layout_security_ready(struct bt_conn *conn);
 void ble_gatt_layout_disconnected(void);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+/* Clears the Service Changed state only when it belongs to conn. */
+void ble_gatt_layout_link_disconnected(struct bt_conn *conn);
+#endif
 void ble_gatt_layout_paired(const bt_addr_le_t *addr);
 void ble_gatt_layout_bond_deleted(const bt_addr_le_t *addr);
 

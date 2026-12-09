@@ -714,6 +714,11 @@ bool RepeaterMesh::filterRecvFloodPacket(mesh::Packet* packet) {
   if (_prefs.vroom.enabled && _room_id_loaded &&
       FwdFilter::isAddressedTo(packet, _room_id.pub_key[0])) return false;
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  // ZTC: nor one addressed to the BBS identity.
+  if (_bbs_running && _bbs_id_loaded &&
+      FwdFilter::isAddressedTo(packet, _bbs_id.pub_key[0])) return false;
+#endif
   if (_filter.matches(packet)) return true;
   // ZTC: mc.fw.* receive limits (off by default).
   const uint32_t hash = fw::verdictKey(*packet);
@@ -1007,6 +1012,11 @@ void RepeaterMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   if (ping::learnsName(repeater, parser.hasName() ? parser.getName() : nullptr)) {  // ZTC
     _mc_names.note(id.pub_key, parser.getName(), timestamp);
   }
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  if (parser.isValid() && parser.getType() == ADV_TYPE_CHAT) {  // ZTC: BBS peers
+    bbsOnChatAdvert(id, parser.hasName() ? parser.getName() : nullptr);
+  }
+#endif
 }
 
 void RepeaterMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
@@ -1199,6 +1209,23 @@ void RepeaterMesh::onControlDataRecv(mesh::Packet* packet) {
       }
     }
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+    // ZTC: BBS discovery response, staggered behind the virtual room's
+    if (_bbs_running &&
+        (filter & (1 << ADV_TYPE_CHAT)) != 0 && _prefs.discovery_mod_timestamp >= since) {
+      bool prefix_only = packet->payload[0] & 1;
+      uint8_t data[6 + PUB_KEY_SIZE];
+      data[0] = CTL_TYPE_NODE_DISCOVER_RESP | ADV_TYPE_CHAT;
+      data[1] = packet->_snr;
+      memcpy(&data[2], &tag, 4);
+      memcpy(&data[6], _bbs_id.pub_key, PUB_KEY_SIZE);
+      auto resp = createControlData(data, prefix_only ? 6 + 8 : 6 + PUB_KEY_SIZE);
+      if (resp) {
+        uint32_t air = _radio->getEstAirtimeFor(resp->getRawLength());
+        sendZeroHop(resp, 4 * getRNG()->nextInt(0, 5 * air / 2 + 1) + 500);
+      }
+    }
+#endif
   } else if (type == CTL_TYPE_NODE_DISCOVER_RESP && packet->payload_len >= 6) {
     uint8_t node_type = packet->payload[0] & 0x0F;
     if (node_type != ADV_TYPE_REPEATER) {
@@ -1316,6 +1343,14 @@ RepeaterMesh::RepeaterMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Mil
   _room_num_posted = 0;
   _room_num_post_pushes = 0;
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  // ZTC: BBS state init
+  _bbs_id_loaded = false;
+  _bbs_running = false;
+  _bbs_dirty_expiry = 0;
+  _bbs_next_local_advert = 0;
+  _bbs_next_flood_advert = 0;
+#endif
 }
 
 // ZEPHCORE: ours. Zephyr storage and radio setup.
@@ -1369,6 +1404,9 @@ void RepeaterMesh::begin(RepeaterDataStore* store) {
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
   roomBegin();  // ZTC
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  bbsBegin();  // ZTC
 #endif
 
   LOG_INF("RepeaterMesh started: %s (freq=%.2f bw=%.0f sf=%d cr=%d)",
@@ -1788,12 +1826,18 @@ void RepeaterMesh::loop() {
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
     roomScheduleStaggeredAdvert(true);  // ZTC
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+    bbsScheduleStaggeredAdvert(true);  // ZTC
+#endif
   } else if (next_local_advert && millisHasNowPassed(next_local_advert)) {
     mesh::Packet* pkt = createSelfAdvert();
     if (pkt) sendZeroHop(pkt);
     updateAdvertTimer();
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
     roomScheduleStaggeredAdvert(false);  // ZTC
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+    bbsScheduleStaggeredAdvert(false);  // ZTC
 #endif
   }
 
@@ -1835,6 +1879,9 @@ void RepeaterMesh::loop() {
 #endif
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
   roomLoop();  // ZTC
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  bbsLoop();  // ZTC
 #endif
   timeSyncTick();
 
@@ -1973,6 +2020,9 @@ uint32_t RepeaterMesh::msUntilNextMaintenance() {
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
   next = mesh::maintenanceSooner(next, roomMsUntilNextMaintenance());  // ZTC
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  next = mesh::maintenanceSooner(next, bbsMsUntilNextMaintenance());  // ZTC
 #endif
 
   return next;

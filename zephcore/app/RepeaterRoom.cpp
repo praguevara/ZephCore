@@ -122,8 +122,17 @@ bool RepeaterMesh::roomEnsureIdentity()
 		_room_id_loaded = true;
 		return true;
 	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+	mesh::LocalIdentity bbs_id;
+	const bool have_bbs = _store && _store->loadBbsIdentity(bbs_id);
+#endif
 	for (int attempt = 0; attempt < 64; attempt++) {
 		mesh::LocalIdentity candidate(getRNG());
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+		if (have_bbs && candidate.pub_key[0] == bbs_id.pub_key[0]) {
+			continue;
+		}
+#endif
 		if (vroom::isValidSecondaryHash(self_id.pub_key, candidate.pub_key)) {
 			_room_id = candidate;
 			_room_id_loaded = true;

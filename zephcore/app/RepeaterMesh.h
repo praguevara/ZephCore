@@ -34,6 +34,11 @@
 #include "MtRelayPort.h"
 #include <helpers/meshtastic/MtFirewall.h>
 #endif
+// ZTC: repeater-native BBS
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+#include <helpers/bbs/BbsStore.h>
+#include <helpers/bbs/BbsEngine.h>
+#endif
 
 struct RepeaterStats {
   uint16_t batt_milli_volts;
@@ -299,6 +304,58 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   int roomHandleRequest(ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
   bool roomHandleCommand(uint32_t sender_timestamp, const char* command, char* reply);
 #endif
+// ZTC: repeater-native BBS state (app/RepeaterBbs.cpp)
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  struct BbsPeer {
+    bool valid;
+    mesh::Identity id;
+    uint8_t shared_secret[PUB_KEY_SIZE];
+    uint8_t out_path[MAX_PATH_SIZE];
+    uint8_t out_path_len;
+    uint32_t last_timestamp;
+    uint32_t last_activity;
+    char name[bbs::HANDLE_MAX + 1];  // from its advert; the handle a new user starts with
+  };
+  mesh::LocalIdentity _bbs_id;
+  bool _bbs_id_loaded;
+  bool _bbs_running;  // identity loaded and store readable
+  BbsPeer _bbs_peers[bbs::MAX_USERS];
+  int _bbs_matching_peers[bbs::MAX_USERS];
+  bbs::BbsStore _bbs_store;
+  bbs::BbsEngine _bbs_engine;
+  unsigned long _bbs_dirty_expiry;
+  unsigned long _bbs_next_local_advert;
+  unsigned long _bbs_next_flood_advert;
+
+  bool bbsBegin();
+  bool bbsEnsureIdentity();
+  void bbsSyncPeersFromStore();
+  int bbsUpsertPeer(const mesh::Identity& id);
+  int bbsFindPeer(const uint8_t* pubkey) const;
+  void bbsLoop();
+  void bbsScheduleFlush();
+  void bbsSubmitBot(const bbs::PendingBotTask& task, uint8_t path_hash_size);
+  void bbsKickBot();
+  uint32_t bbsMsUntilNextMaintenance();
+  mesh::Packet* bbsCreateSelfAdvert();
+  void bbsSendSelfAdvert(int delay_millis, bool flood);
+  void bbsScheduleStaggeredAdvert(bool flood);
+  void bbsOnChatAdvert(const mesh::Identity& id, const char* name);
+  int bbsSearchPeersByHash(const uint8_t* hash);
+  void bbsGetPeerSharedSecret(uint8_t* dest_secret, int peer_idx);
+  void bbsOnPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len);
+  bool bbsOnPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len);
+  bool bbsHandleCommand(uint32_t sender_timestamp, const char* command, char* reply);
+  void bbsSendDirectNotify(const bbs::NotifyEvent& ev);
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+  void bbsFeedsBegin();
+  void bbsFeedsDrain();
+  bool bbsFeedsTriggerSync();
+  void bbsFeedsFormatStatus(char* out, size_t cap) const;
+  bool bbsFeedsWifiShared() const;
+  bool bbsFeedsHandleCommand(bool get, const char* name, const char* val, char* reply, size_t cap);
+#endif
+#endif
 
   void putNeighbour(const mesh::Identity& id, uint32_t timestamp, float snr);
   uint8_t handleLoginReq(const mesh::Identity& sender, const uint8_t* secret, uint32_t sender_timestamp, const uint8_t* data, bool is_flood);
@@ -417,6 +474,17 @@ protected:
   void onSecondaryAnonDataRecv(mesh::Packet* packet, const uint8_t* secret, const mesh::Identity& sender, uint8_t* data, size_t len) override;
   void onAckRecv(mesh::Packet* packet, uint32_t ack_crc) override;
 #endif
+// ZTC: secondary identity slots (virtual room in slot 0 when built, BBS after it; app/RepeaterBbs.cpp)
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  static constexpr int BBS_SEC_SLOT = IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM) ? 1 : 0;
+  int getSecondaryIdentityCount() const override { return BBS_SEC_SLOT + 1; }
+  const mesh::LocalIdentity* getSecondaryIdentity(int slot) const override;
+  int searchSecondaryPeersByHash(int slot, const uint8_t* hash) override;
+  void getSecondaryPeerSharedSecret(int slot, uint8_t* dest_secret, int peer_idx) override;
+  void onSecondaryPeerDataRecv(int slot, mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len) override;
+  bool onSecondaryPeerPathRecv(int slot, mesh::Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
+  void onSecondaryAnonDataRecv(int slot, mesh::Packet* packet, const uint8_t* secret, const mesh::Identity& sender, uint8_t* data, size_t len) override;
+#endif
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
 
@@ -466,10 +534,24 @@ public:
   bool handleVRoomCommand(uint32_t sender_timestamp, const char* command, char* reply) override {  // ZTC
     return roomHandleCommand(sender_timestamp, command, reply);
   }
-  void onNodeNameChanged() override {  // ZTC
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  bool handleBbsCommand(uint32_t sender_timestamp, const char* command, char* reply) override {  // ZTC
+    return bbsHandleCommand(sender_timestamp, command, reply);
+  }
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM) || IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  void onNodeNameChanged() override {  // ZTC: re-advertise the derived names
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
     if (_prefs.vroom.enabled && _room_id_loaded) {
       roomSendSelfAdvert(2000, true);
     }
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+    if (_bbs_running) {
+      bbsSendSelfAdvert(4000, true);
+    }
+#endif
   }
 #endif
   void sendSelfAdvertisement(int delay_millis, bool flood) override;

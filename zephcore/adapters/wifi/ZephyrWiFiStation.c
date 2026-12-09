@@ -218,6 +218,11 @@ static void connect_work_fn(struct k_work *work)
 void zc_wifi_station_start(const char *ssid, const char *psk,
 			void (*time_sync_cb)(uint32_t unix_ts), bool power_save)
 {
+	/* ZTC: the first caller owns the station; a second start would add the
+	 * net_mgmt callbacks to their lists again. */
+	if (s_started) {
+		return;
+	}
 	s_ssid         = ssid;
 	s_psk          = psk;
 	s_time_sync_cb = time_sync_cb;
@@ -267,6 +272,12 @@ void zc_wifi_station_session_up(bool up)
 {
 	s_session_up = up;
 	sleep_block_update();
+}
+
+/* ZTC: BBS feeds share the station */
+bool zc_wifi_station_is_started(void)
+{
+	return s_started;
 }
 
 bool zc_wifi_station_is_connected(void)

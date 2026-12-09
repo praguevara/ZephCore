@@ -172,6 +172,7 @@
 
 /* LittleFS auto-mount — standard /lfs mount point */
 #include "../../common/filesystem.dtsi"
+#include "../../common/bbs_filesystem.dtsi"  /* ZTC: dedicated /bbs volume */
 /* USB CDC-ACM — companion USB transport, auto-enabled for companion builds via
  * boards/common/esp32s3_usb.conf (see the auto-include block in CMakeLists.txt).
  * The chosen console above is usb_serial, i.e. the same D+/D- pins, so the conf's

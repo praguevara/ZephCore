@@ -108,6 +108,8 @@ jobs:
           gps_debug; do
           west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/${conf}.conf"
         done
+        # ZTC: companion BBS modem fragment (ztc ADR 0032)
+        west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/bbs_modem.conf"
 
     - name: ccache stats
       if: always()
@@ -256,6 +258,9 @@ jobs:
         west build -b xiao_esp32s3/esp32s3/procpu zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/observer.conf"
         west build -b heltec_wifi_lora32_v3/esp32s3/procpu zephcore --pristine \
           -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/repeater_uplink.conf"
+        # ZTC: repeater BBS WiFi feeds fragment (ztc ADR 0032)
+        west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild \
+          -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/bbs_feeds.conf"
 
     - name: ccache stats
       if: always()

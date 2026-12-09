@@ -196,6 +196,12 @@ bool CommonCLI::handleZCmd(uint32_t sender_timestamp, const char* command, char*
 		}
 		return true;
 	}
+	if (strncmp(command, "get z.bbs.", 10) == 0 || strncmp(command, "set z.bbs.", 10) == 0) {
+		if (!_callbacks->handleBbsCommand(sender_timestamp, command, reply)) {
+			snprintf(reply, replyCap(sender_timestamp), "Error: not available in this role");
+		}
+		return true;
+	}
 	if (ping::isCommand(command)) {
 		ping::Stats* stats = _callbacks->pingStats();
 #if !IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)

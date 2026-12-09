@@ -1,0 +1,9 @@
+{
+  "name": "ZephCore Retro BBS Terminal",
+  "short_name": "ZephBBS",
+  "description": "Retro CRT LoRa BBS client for ZephCore Companion (Dual-BLE Modem, USB Serial, Offline Demo)",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#050a05",
+  "theme_color": "#18ff62"
+}

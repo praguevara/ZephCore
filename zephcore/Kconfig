@@ -6,10 +6,14 @@
 # driver's own ESP_WIFI_HEAP default is unconditional.
 choice ESP_WIFI_HEAP
 	default ESP_WIFI_HEAP_SPIRAM if ZEPHCORE_COMPANION_WIFI && SOC_FAMILY_ESPRESSIF_SPIRAM
+	# ZTC: and the repeater BBS's WiFi feeds (ztc ADR 0032)
+	default ESP_WIFI_HEAP_SPIRAM if ZEPHCORE_REPEATER_BBS_FEEDS && SOC_FAMILY_ESPRESSIF_SPIRAM
 endchoice
 
 config ESP32_WIFI_NET_ALLOC_SPIRAM
 	default y if ZEPHCORE_COMPANION_WIFI && SOC_FAMILY_ESPRESSIF_SPIRAM
+	# ZTC: and the repeater BBS's WiFi feeds (ztc ADR 0032)
+	default y if ZEPHCORE_REPEATER_BBS_FEEDS && SOC_FAMILY_ESPRESSIF_SPIRAM
 
 # WiFi companion on an ESP32-S3 without PSRAM: the WiFi heap is the system heap,
 # and Espressif's ADD_SIZE reservation (51 KB for WiFi alone) is sized for its

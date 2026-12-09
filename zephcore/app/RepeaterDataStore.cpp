@@ -142,6 +142,20 @@ bool RepeaterDataStore::saveRoomIdentity(const mesh::LocalIdentity& id) {  /* ZT
 	return zephcore_identity_save(path, id);
 }
 
+bool RepeaterDataStore::loadBbsIdentity(mesh::LocalIdentity& id) {  /* ZTC */
+	char path[48];
+	snprintf(path, sizeof(path), "%s/bbs.id", BASE_PATH);
+	return zephcore_identity_load(path, id);
+}
+
+bool RepeaterDataStore::saveBbsIdentity(const mesh::LocalIdentity& id) {  /* ZTC */
+	if (!_initialized) begin();
+
+	char path[48];
+	snprintf(path, sizeof(path), "%s/bbs.id", BASE_PATH);
+	return zephcore_identity_save(path, id);
+}
+
 bool RepeaterDataStore::loadPrefs(NodePrefs& prefs) {
 	char path[48];
 	snprintf(path, sizeof(path), "%s/prefs.json", BASE_PATH);

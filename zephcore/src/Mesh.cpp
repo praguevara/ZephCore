@@ -299,15 +299,18 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
             mac_failed = num > 0;  // ZTC
           }
         }
-        // ZTC: secondary virtual identity dispatch (inherits MacFailThrottle and extra_type check).
-        const LocalIdentity* sec = getSecondaryIdentity();
-        if (!handled && sec && sec->isHashMatch(&dest_hash)) {
-          bool blocked = !mac_failed && macFails().blocked(src_hash, (uint32_t)_ms->getMillis());
-          int num = blocked ? 0 : searchSecondaryPeersByHash(&src_hash);
+        // ZTC: secondary virtual identities by slot (inherit MacFailThrottle and extra_type check);
+        // a packet no identity opens counts one MAC failure.
+        const bool sec_blocked = !handled && !mac_failed && macFails().blocked(src_hash, (uint32_t)_ms->getMillis());
+        bool sec_failed = false;
+        for (int slot = 0; slot < getSecondaryIdentityCount() && !handled; slot++) {
+          const LocalIdentity* sec = getSecondaryIdentity(slot);
+          if (!sec || !sec->isHashMatch(&dest_hash)) continue;
+          int num = sec_blocked ? 0 : searchSecondaryPeersByHash(slot, &src_hash);
           bool found = false;
           for (int j = 0; j < num; j++) {
             uint8_t secret[PUB_KEY_SIZE];
-            getSecondaryPeerSharedSecret(secret, j);
+            getSecondaryPeerSharedSecret(slot, secret, j);
 
             uint8_t data[MAX_PACKET_PAYLOAD];
             int len = Utils::MACThenDecrypt(secret, data, macAndData, pkt->payload_len - i);
@@ -333,14 +336,14 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
                 }
                 uint8_t* extra = &data[k];
                 uint8_t extra_len = len - k;
-                if (onSecondaryPeerPathRecv(pkt, j, secret, path, path_len, extra_type, extra, extra_len)) {
+                if (onSecondaryPeerPathRecv(slot, pkt, j, secret, path, path_len, extra_type, extra, extra_len)) {
                   if (pkt->isRouteFlood()) {
                     mesh::Packet* rpath = createPathReturnFrom(*sec, &src_hash, secret, pkt->path, pkt->path_len, 0, NULL, 0);
                     if (rpath) sendDirect(rpath, path, path_len, 500);
                   }
                 }
               } else {
-                onSecondaryPeerDataRecv(pkt, pkt->getPayloadType(), j, secret, data, len);
+                onSecondaryPeerDataRecv(slot, pkt, pkt->getPayloadType(), j, secret, data, len);
               }
               found = true;
               break;
@@ -348,9 +351,13 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
           }
           if (found) {
             pkt->markDoNotRetransmit();
-          } else if (num > 0 && !mac_failed) {
-            macFails().fail(src_hash, (uint32_t)_ms->getMillis());
+            handled = true;
+          } else if (num > 0) {
+            sec_failed = true;
           }
+        }
+        if (!handled && sec_failed && !mac_failed) {
+          macFails().fail(src_hash, (uint32_t)_ms->getMillis());
         }
         action = routeRecvPacket(pkt);
       }
@@ -383,9 +390,11 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
             handled = true;  // ZTC
           }
         }
-        // ZTC: secondary virtual identity anonymous request (inherits isSmallOrder check).
-        const LocalIdentity* sec = getSecondaryIdentity();
-        if (!handled && sec && sec->isHashMatch(&dest_hash) && !Identity::isSmallOrder(sender_pub_key)) {
+        // ZTC: secondary virtual identities' anonymous requests by slot (inherit isSmallOrder check).
+        const bool small_order = Identity::isSmallOrder(sender_pub_key);
+        for (int slot = 0; slot < getSecondaryIdentityCount() && !handled && !small_order; slot++) {
+          const LocalIdentity* sec = getSecondaryIdentity(slot);
+          if (!sec || !sec->isHashMatch(&dest_hash)) continue;
           Identity sender(sender_pub_key);
 
           uint8_t secret[PUB_KEY_SIZE];
@@ -394,8 +403,9 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
           uint8_t data[MAX_PACKET_PAYLOAD];
           int len = Utils::MACThenDecrypt(secret, data, macAndData, pkt->payload_len - i);
           if (len > 0) {
-            onSecondaryAnonDataRecv(pkt, secret, sender, data, len);
+            onSecondaryAnonDataRecv(slot, pkt, secret, sender, data, len);
             pkt->markDoNotRetransmit();
+            handled = true;
           }
         }
         action = routeRecvPacket(pkt);
@@ -438,10 +448,14 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
       memcpy(&timestamp, &pkt->payload[i], 4); i += 4;
       const uint8_t* signature = &pkt->payload[i]; i += SIGNATURE_SIZE;
 
+      bool is_self = self_id.matches(id.pub_key);  // ZTC: skip every secondary identity's own advert
+      for (int slot = 0; !is_self && slot < getSecondaryIdentityCount(); slot++) {
+        const LocalIdentity* sec = getSecondaryIdentity(slot);
+        is_self = sec && sec->matches(id.pub_key);
+      }
       if (i > pkt->payload_len) {
         MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): incomplete advertisement packet", getLogDateTime());
-      } else if (self_id.matches(id.pub_key) ||
-                 (getSecondaryIdentity() && getSecondaryIdentity()->matches(id.pub_key))) {  // ZTC: skip secondary self advert
+      } else if (is_self) {
         MESH_DEBUG_PRINTLN("%s Mesh::onRecvPacket(): receiving SELF advert packet", getLogDateTime());
       } else if (!_tables->wasSeen(pkt)) {
         _tables->markSeen(pkt);

@@ -1,0 +1,1158 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * RepeaterBbs - Native BBS running inside RepeaterMesh on a secondary
+ * virtual ADV_TYPE_CHAT identity (_bbs_id).
+ */
+
+#include "RepeaterMesh.h"
+
+#include <adapters/datastore/ZephyrFsUtil.h>
+#include <adapters/gps/ZephyrGPSManager.h>
+#include <adapters/sensors/ZephyrEnvSensors.h>
+#include <adapters/sensors/ZephyrSensorManager.h>
+#include <helpers/AdvertDataHelpers.h>
+#include <helpers/TxtDataHelpers.h>
+#include <helpers/bbs/BbsLocation.h>
+#include <helpers/bbs/BbsText.h>
+#include <math.h>
+#include <mesh/Utils.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/fs/fs.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
+
+LOG_MODULE_REGISTER(zephcore_bbs, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
+
+#define BBS_DIRTY_FLUSH_MS       5000
+#define BBS_SEEN_FLUSH_MS        (10 * 60 * 1000)
+#define BBS_RESPONSE_DELAY_MS    300
+#define BBS_TXT_ACK_DELAY_MS     200
+#define BBS_ADVERT_STAGGER_MS    (IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM) ? 60000 : 30000)
+
+static constexpr const char *BBS_MOUNT_POINT = "/bbs";
+static constexpr const char *BBS_ROOT = "/bbs";
+
+namespace {
+
+class ZephyrBbsBackend : public bbs::Backend {
+public:
+	bool ensureDir(const char *rel_dir) override
+	{
+		if (!zephcore_fs_is_mounted(BBS_MOUNT_POINT)) {
+			return false;
+		}
+		if (!zephcore_fs_exists(BBS_ROOT)) {
+			fs_mkdir(BBS_ROOT);
+		}
+		if (!rel_dir || !rel_dir[0]) {
+			return true;
+		}
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_dir);
+		if (!zephcore_fs_exists(full)) {
+			return fs_mkdir(full) == 0;
+		}
+		return true;
+	}
+
+	bool exists(const char *rel_path) override
+	{
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		return zephcore_fs_exists(full);
+	}
+
+	bool readFile(const char *rel_path, uint32_t offset, void *out, size_t len,
+		      size_t *actual_read) override
+	{
+		if (actual_read) *actual_read = 0;
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		if (!zephcore_fs_exists(full)) {
+			return false;
+		}
+		struct fs_file_t f;
+		fs_file_t_init(&f);
+		if (fs_open(&f, full, FS_O_READ) < 0) {
+			return false;
+		}
+		bool ok = true;
+		if (offset > 0 && fs_seek(&f, (off_t)offset, FS_SEEK_SET) < 0) {
+			ok = false;
+		}
+		size_t total = 0;
+		while (ok && total < len) {
+			ssize_t r = fs_read(&f, (uint8_t *)out + total, len - total);
+			if (r < 0) {
+				ok = false;
+				break;
+			}
+			if (r == 0) {
+				break;
+			}
+			total += (size_t)r;
+		}
+		fs_close(&f);
+		if (actual_read) *actual_read = total;
+		return ok;
+	}
+
+	bool replaceFile(const char *rel_path, const void *head, size_t head_len,
+			 const void *body, size_t body_len) override
+	{
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		Parts parts = {{head, body}, {head_len, body_len}};
+		return zephcore_fs_atomic_write(full, writeParts, &parts, "bbs");
+	}
+
+	bool writeFileAt(const char *rel_path, uint32_t offset, const void *data, size_t len) override
+	{
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		struct fs_file_t f;
+		fs_file_t_init(&f);
+		if (fs_open(&f, full, FS_O_CREATE | FS_O_RDWR) < 0) {
+			return false;
+		}
+		bool ok = true;
+		if (fs_seek(&f, (off_t)offset, FS_SEEK_SET) < 0) {
+			ok = false;
+		}
+		size_t written = 0;
+		while (ok && written < len) {
+			ssize_t w = fs_write(&f, (const uint8_t *)data + written, len - written);
+			if (w <= 0) {
+				ok = false;
+				break;
+			}
+			written += (size_t)w;
+		}
+		if (ok && fs_sync(&f) < 0) {
+			ok = false;
+		}
+		fs_close(&f);
+		return ok;
+	}
+
+	bool removeFile(const char *rel_path) override
+	{
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		return zephcore_fs_remove(full);
+	}
+
+	bool renameFile(const char *from, const char *to) override
+	{
+		char full_from[96];
+		char full_to[96];
+		snprintf(full_from, sizeof(full_from), "%s/%s", BBS_ROOT, from);
+		snprintf(full_to, sizeof(full_to), "%s/%s", BBS_ROOT, to);
+		return fs_rename(full_from, full_to) == 0;
+	}
+
+	uint32_t fileSize(const char *rel_path) override
+	{
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		if (!zephcore_fs_exists(full)) {
+			return 0;
+		}
+		struct fs_dirent ent;
+		if (fs_stat(full, &ent) != 0) {
+			return 0;
+		}
+		return (uint32_t)ent.size;
+	}
+
+	void getUsage(uint32_t &used_bytes, uint32_t &total_bytes) override
+	{
+		used_bytes = 0;
+		total_bytes = 0;
+		if (!zephcore_fs_is_mounted(BBS_MOUNT_POINT)) {
+			return;
+		}
+		struct fs_statvfs sbuf;
+		if (fs_statvfs(BBS_MOUNT_POINT, &sbuf) == 0) {
+			total_bytes = (uint32_t)(sbuf.f_blocks * sbuf.f_frsize);
+			uint32_t free_bytes = (uint32_t)(sbuf.f_bfree * sbuf.f_frsize);
+			used_bytes = (total_bytes >= free_bytes) ? (total_bytes - free_bytes) : 0;
+		}
+	}
+
+private:
+	struct Parts {
+		const void *data[2];
+		size_t len[2];
+	};
+
+	static bool writeParts(struct fs_file_t *file, void *ctx)
+	{
+		const Parts *parts = (const Parts *)ctx;
+
+		for (int i = 0; i < 2; i++) {
+			if (parts->len[i] > 0 &&
+			    fs_write(file, parts->data[i], parts->len[i]) != (ssize_t)parts->len[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
+ZephyrBbsBackend s_bbs_backend;
+
+void formatMediaList(const bbs::BbsStore &store, char *reply, size_t cap)
+{
+	bbs::MediaRecord items[4];
+	int pg = 1, tot = 0, tot_pg = 1;
+	const int got = store.listMediaPage(pg, 4, items, tot, tot_pg);
+	if (got == 0) {
+		snprintf(reply, cap, "> (none)");
+		return;
+	}
+	size_t used = 0;
+	for (int i = 0; i < got; i++) {
+		int n = snprintf(reply + used, cap - used, "%s#%u[%s:%uB]", i ? " " : "> ",
+				 (unsigned)items[i].id, bbs::mediaKindName(items[i].kind),
+				 (unsigned)items[i].size_bytes);
+		if (n < 0 || used + (size_t)n >= cap) break;
+		used += (size_t)n;
+	}
+}
+
+struct BotJob {
+	bbs::PendingBotTask task;
+	bbs::ChessMatch chess;
+	bbs::CheckersMatch checkers;
+	RepeaterMesh *mesh;
+	uint8_t reply_path_hash_size;
+};
+
+static BotJob s_bot_job;
+static char s_bot_result_move[24];
+static bool s_bot_result_ok;
+static atomic_t s_bot_busy;
+static atomic_t s_bot_result_ready;
+
+static void bbs_bot_work_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	s_bot_result_move[0] = '\0';
+	s_bot_result_ok = false;
+	if (s_bot_job.task.game_kind == bbs::GAME_KIND_CHESS) {
+		s_bot_result_ok = bbs::chessComputeBotMove(
+			s_bot_job.chess, s_bot_result_move, sizeof(s_bot_result_move));
+	} else if (s_bot_job.task.game_kind == bbs::GAME_KIND_CHECKERS) {
+		s_bot_result_ok = bbs::checkersComputeBotMove(
+			s_bot_job.checkers, s_bot_result_move, sizeof(s_bot_result_move));
+	}
+	atomic_set(&s_bot_result_ready, 1);
+	if (s_bot_job.mesh) {
+		s_bot_job.mesh->notifyWake();
+	}
+}
+
+K_WORK_DEFINE(s_bbs_bot_work, bbs_bot_work_fn);
+
+/* The search peaks near 2.3 KB (chess: three alphabeta frames with a board
+ * copy each, under chessGenerateLegalMoves' pseudo-move array). It runs at
+ * the lowest preemptible priority so the main loop and the BLE/system work
+ * items always preempt it. */
+static constexpr size_t BBS_BOT_STACK_SIZE = 3072;
+K_THREAD_STACK_DEFINE(s_bbs_bot_stack, BBS_BOT_STACK_SIZE);
+static struct k_work_q s_bbs_bot_wq;
+static bool s_bbs_bot_wq_started;
+
+static void bbsBotQueueStart()
+{
+	if (s_bbs_bot_wq_started) {
+		return;
+	}
+	const struct k_work_queue_config cfg = { .name = "bbs_bot", .no_yield = false };
+	k_work_queue_start(&s_bbs_bot_wq, s_bbs_bot_stack, K_THREAD_STACK_SIZEOF(s_bbs_bot_stack),
+			   K_LOWEST_APPLICATION_THREAD_PRIO, &cfg);
+	s_bbs_bot_wq_started = true;
+}
+
+static inline unsigned long bbsFutureMillis(uint32_t delta_ms)
+{
+	return (unsigned long)(k_uptime_get() + delta_ms);
+}
+
+static inline bool bbsMillisPassed(unsigned long target)
+{
+	return (int64_t)k_uptime_get() >= (int64_t)target;
+}
+
+}  // namespace
+
+const mesh::LocalIdentity *RepeaterMesh::getSecondaryIdentity(int slot) const
+{
+	if (slot == BBS_SEC_SLOT) {
+		return _bbs_running ? &_bbs_id : nullptr;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (slot == 0) {
+		return getSecondaryIdentity();
+	}
+#endif
+	return nullptr;
+}
+
+int RepeaterMesh::searchSecondaryPeersByHash(int slot, const uint8_t *hash)
+{
+	if (slot == BBS_SEC_SLOT) {
+		return bbsSearchPeersByHash(hash);
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (slot == 0) {
+		return searchSecondaryPeersByHash(hash);
+	}
+#endif
+	return 0;
+}
+
+void RepeaterMesh::getSecondaryPeerSharedSecret(int slot, uint8_t *dest_secret, int peer_idx)
+{
+	if (slot == BBS_SEC_SLOT) {
+		bbsGetPeerSharedSecret(dest_secret, peer_idx);
+		return;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (slot == 0) {
+		getSecondaryPeerSharedSecret(dest_secret, peer_idx);
+	}
+#endif
+}
+
+void RepeaterMesh::onSecondaryPeerDataRecv(int slot, mesh::Packet *packet, uint8_t type, int sender_idx,
+					   const uint8_t *secret, uint8_t *data, size_t len)
+{
+	if (slot == BBS_SEC_SLOT) {
+		bbsOnPeerDataRecv(packet, type, sender_idx, secret, data, len);
+		return;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (slot == 0) {
+		onSecondaryPeerDataRecv(packet, type, sender_idx, secret, data, len);
+	}
+#endif
+}
+
+bool RepeaterMesh::onSecondaryPeerPathRecv(int slot, mesh::Packet *packet, int sender_idx, const uint8_t *secret,
+					   uint8_t *path, uint8_t path_len, uint8_t extra_type, uint8_t *extra,
+					   uint8_t extra_len)
+{
+	if (slot == BBS_SEC_SLOT) {
+		return bbsOnPeerPathRecv(packet, sender_idx, secret, path, path_len, extra_type, extra, extra_len);
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (slot == 0) {
+		return onSecondaryPeerPathRecv(packet, sender_idx, secret, path, path_len, extra_type, extra, extra_len);
+	}
+#endif
+	return false;
+}
+
+void RepeaterMesh::onSecondaryAnonDataRecv(int slot, mesh::Packet *packet, const uint8_t *secret,
+					   const mesh::Identity &sender, uint8_t *data, size_t len)
+{
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (slot == 0) {
+		onSecondaryAnonDataRecv(packet, secret, sender, data, len);
+	}
+#else
+	(void)slot; (void)packet; (void)secret; (void)sender; (void)data; (void)len;
+#endif
+}
+
+bool RepeaterMesh::bbsBegin()
+{
+	_bbs_running = false;
+	_bbs_id_loaded = false;
+	_bbs_dirty_expiry = 0;
+	_bbs_next_local_advert = 0;
+	_bbs_next_flood_advert = 0;
+	for (int i = 0; i < bbs::MAX_USERS; i++) {
+		_bbs_peers[i].valid = false;
+		_bbs_peers[i].out_path_len = OUT_PATH_UNKNOWN;
+		_bbs_peers[i].last_timestamp = 0;
+		_bbs_peers[i].last_activity = 0;
+	}
+
+	if (!_prefs.bbs.enabled || !_store) {
+		return false;
+	}
+	if (!bbsEnsureIdentity()) {
+		LOG_ERR("BBS: failed to initialize secondary identity");
+		return false;
+	}
+	if (!_bbs_store.begin(&s_bbs_backend, _prefs.bbs.default_lang)) {
+		const char *bad = _bbs_store.failedFile();
+		if (bad) {
+			LOG_ERR("BBS: not started, %s/%s cannot be read back and is left as it is", BBS_ROOT, bad);
+		} else {
+			LOG_ERR("BBS: not started, %s is not mounted", BBS_ROOT);
+		}
+		return false;
+	}
+	_bbs_engine.begin(&_bbs_store, &_prefs.bbs);
+	bbsSyncPeersFromStore();
+	_bbs_running = true;
+	bbsKickBot();
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+	bbsFeedsBegin();
+#endif
+	LOG_INF("Repeater BBS active on %s (%s, lang=%s)",
+		BBS_ROOT, bbs::accessName(_prefs.bbs.access),
+		bbs::langName(_prefs.bbs.default_lang));
+	return true;
+}
+
+bool RepeaterMesh::bbsEnsureIdentity()
+{
+	if (_bbs_id_loaded) {
+		return true;
+	}
+	const uint8_t *room_pub = nullptr;
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (_room_id_loaded) {
+		room_pub = _room_id.pub_key;
+	}
+#endif
+	const bbs::IdSource src = bbs::resolveIdentity(
+		_bbs_id, [this](mesh::LocalIdentity &id) { return _store->loadBbsIdentity(id); },
+		[this](mesh::LocalIdentity &id) { return _store->saveBbsIdentity(id); },
+		[this]() { return mesh::LocalIdentity(getRNG()); }, self_id.pub_key, room_pub);
+	if (src == bbs::IdSource::Failed) {
+		LOG_ERR("BBS: no usable bbs.id (none could be saved)");
+		return false;
+	}
+	_bbs_id_loaded = true;
+	return true;
+}
+
+int RepeaterMesh::bbsFindPeer(const uint8_t *pubkey) const
+{
+	if (!pubkey) return -1;
+	for (int i = 0; i < bbs::MAX_USERS; i++) {
+		if (_bbs_peers[i].valid &&
+		    memcmp(_bbs_peers[i].id.pub_key, pubkey, PUB_KEY_SIZE) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+int RepeaterMesh::bbsUpsertPeer(const mesh::Identity &id)
+{
+	if (!_bbs_id_loaded) return -1;
+	int idx = bbsFindPeer(id.pub_key);
+	if (idx >= 0) {
+		return idx;
+	}
+	int slot = -1;
+	int oldest = 0;
+	uint32_t oldest_act = 0xFFFFFFFFu;
+	for (int i = 0; i < bbs::MAX_USERS; i++) {
+		if (!_bbs_peers[i].valid) {
+			slot = i;
+			break;
+		}
+		if (_bbs_peers[i].last_activity <= oldest_act) {
+			oldest_act = _bbs_peers[i].last_activity;
+			oldest = i;
+		}
+	}
+	if (slot < 0) slot = oldest;
+
+	BbsPeer &p = _bbs_peers[slot];
+	p.valid = true;
+	p.id = id;
+	_bbs_id.calcSharedSecret(p.shared_secret, id);
+	p.out_path_len = OUT_PATH_UNKNOWN;
+	p.last_timestamp = _replay_floor;
+	p.last_activity = 0;
+	p.name[0] = '\0';
+	return slot;
+}
+
+void RepeaterMesh::bbsSyncPeersFromStore()
+{
+	if (!_bbs_id_loaded) return;
+	for (int i = 0; i < bbs::MAX_USERS; i++) {
+		const bbs::UserRecord *u = _bbs_store.getUser(i);
+		if (u) {
+			mesh::Identity id(u->pubkey);
+			bbsUpsertPeer(id);
+		}
+	}
+}
+
+void RepeaterMesh::bbsOnChatAdvert(const mesh::Identity &id, const char *name)
+{
+	if (!_bbs_running) {
+		return;
+	}
+	if (id.matches(self_id) || id.matches(_bbs_id)) {
+		return;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (_room_id_loaded && id.matches(_room_id)) {
+		return;
+	}
+#endif
+	const int idx = bbsUpsertPeer(id);
+	if (idx >= 0 && name) {
+		const size_t n = zcmd::utf8Cut(name, bbs::HANDLE_MAX);
+		memcpy(_bbs_peers[idx].name, name, n);
+		_bbs_peers[idx].name[n] = '\0';
+	}
+}
+
+mesh::Packet *RepeaterMesh::bbsCreateSelfAdvert()
+{
+	char bbs_name[32];
+	bbs::formatBbsName(_prefs.node_name, _prefs.bbs.access, bbs_name, sizeof(bbs_name));
+
+	uint8_t app_data[MAX_ADVERT_DATA_SIZE];
+	uint8_t app_data_len;
+	if (_prefs.advert_loc_policy == ADVERT_LOC_NONE) {
+		AdvertDataBuilder builder(ADV_TYPE_CHAT, bbs_name);
+		app_data_len = builder.encodeTo(app_data);
+	} else if (_prefs.advert_loc_policy == ADVERT_LOC_SHARE) {
+		AdvertDataBuilder builder(ADV_TYPE_CHAT, bbs_name, sensors.node_lat, sensors.node_lon);
+		app_data_len = builder.encodeTo(app_data);
+	} else {
+		AdvertDataBuilder builder(ADV_TYPE_CHAT, bbs_name, _prefs.node_lat, _prefs.node_lon);
+		app_data_len = builder.encodeTo(app_data);
+	}
+	return createAdvert(_bbs_id, app_data, app_data_len);
+}
+
+void RepeaterMesh::bbsSendSelfAdvert(int delay_millis, bool flood)
+{
+	if (!_bbs_running) {
+		return;
+	}
+	mesh::Packet *pkt = bbsCreateSelfAdvert();
+	if (pkt) {
+		if (flood) {
+			sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+		} else {
+			sendZeroHop(pkt, delay_millis);
+		}
+	}
+}
+
+void RepeaterMesh::bbsScheduleStaggeredAdvert(bool flood)
+{
+	if (!_bbs_running) {
+		return;
+	}
+	if (flood) {
+		_bbs_next_flood_advert = bbsFutureMillis(BBS_ADVERT_STAGGER_MS);
+	} else {
+		_bbs_next_local_advert = bbsFutureMillis(BBS_ADVERT_STAGGER_MS);
+	}
+}
+
+int RepeaterMesh::bbsSearchPeersByHash(const uint8_t *hash)
+{
+	int n = 0;
+	for (int i = 0; i < bbs::MAX_USERS; i++) {
+		if (_bbs_peers[i].valid && _bbs_peers[i].id.isHashMatch(hash)) {
+			_bbs_matching_peers[n++] = i;
+		}
+	}
+	return n;
+}
+
+void RepeaterMesh::bbsGetPeerSharedSecret(uint8_t *dest_secret, int peer_idx)
+{
+	int i = _bbs_matching_peers[peer_idx];
+	if (i >= 0 && i < bbs::MAX_USERS && _bbs_peers[i].valid) {
+		memcpy(dest_secret, _bbs_peers[i].shared_secret, PUB_KEY_SIZE);
+	}
+}
+
+void RepeaterMesh::bbsSendDirectNotify(const bbs::NotifyEvent &ev)
+{
+	if (!ev.valid || !_bbs_running) {
+		return;
+	}
+	int pidx = bbsFindPeer(ev.to_pub);
+	if (pidx < 0 || _bbs_peers[pidx].out_path_len == OUT_PATH_UNKNOWN) {
+		/* Pull-by-default & airtime etiquette: push notifications only over known direct routes. */
+		return;
+	}
+	BbsPeer &peer = _bbs_peers[pidx];
+	uint8_t buf[5 + 128];
+	uint32_t ts = getRTCClock()->getCurrentTimeUnique();
+	memcpy(buf, &ts, 4);
+	buf[4] = (TXT_TYPE_PLAIN << 2);
+	size_t n = strnlen(ev.text, sizeof(buf) - 6);
+	memcpy(&buf[5], ev.text, n);
+	mesh::Packet *pkt = createDatagramFrom(_bbs_id, PAYLOAD_TYPE_TXT_MSG,
+					       peer.id, peer.shared_secret, buf, 5 + n);
+	if (pkt) {
+		sendDirect(pkt, peer.out_path, peer.out_path_len, BBS_RESPONSE_DELAY_MS + 400);
+	}
+}
+
+void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx,
+				     const uint8_t *secret, uint8_t *data, size_t len)
+{
+	if (!_bbs_running) {
+		return;
+	}
+	int i = _bbs_matching_peers[sender_idx];
+	if (i < 0 || i >= bbs::MAX_USERS || !_bbs_peers[i].valid) {
+		return;
+	}
+	BbsPeer &peer = _bbs_peers[i];
+
+	if (type != PAYLOAD_TYPE_TXT_MSG || len <= 5) {
+		return;
+	}
+
+	uint32_t sender_timestamp;
+	memcpy(&sender_timestamp, data, 4);
+	uint8_t flags = (data[4] >> 2);
+	if (flags != TXT_TYPE_PLAIN) {
+		return;
+	}
+	if (sender_timestamp < peer.last_timestamp) {
+		LOG_DBG("BBS: possible replay attack");
+		return;
+	}
+
+	ClientInfo *admin_ci = acl.getClient(peer.id.pub_key, PUB_KEY_SIZE);
+	const bool is_admin = admin_ci && admin_ci->isAdmin();
+	uint32_t rtc_now = getRTCClock()->getCurrentTime();
+	if (!is_admin && !_bbs_engine.admitMessage(rtc_now)) {
+		LOG_DBG("BBS: global reply budget spent, message left unanswered");
+		return;
+	}
+
+	bool is_retry = (sender_timestamp == peer.last_timestamp);
+	peer.last_timestamp = sender_timestamp;
+	peer.last_activity = rtc_now;
+
+	data[len] = 0;
+
+	/* ACK every admitted message so the sender app stops retrying. */
+	uint32_t ack_hash;
+	mesh::Utils::sha256((uint8_t *)&ack_hash, 4, data, 5 + strlen((char *)&data[5]),
+			    peer.id.pub_key, PUB_KEY_SIZE);
+
+	uint32_t reply_delay = BBS_TXT_ACK_DELAY_MS + BBS_RESPONSE_DELAY_MS;
+	if (peer.out_path_len == OUT_PATH_UNKNOWN) {
+		mesh::Packet *ack = createAck(ack_hash);
+		if (ack) {
+			sendFloodReply(ack, BBS_TXT_ACK_DELAY_MS, packet->getPathHashSize());
+		}
+	} else {
+		uint32_t d = BBS_TXT_ACK_DELAY_MS;
+		if (getExtraAckTransmitCount() > 0) {
+			mesh::Packet *a1 = createMultiAck(ack_hash, 1);
+			if (a1) {
+				sendDirect(a1, peer.out_path, peer.out_path_len, d);
+			}
+			d += 300;
+		}
+		mesh::Packet *a2 = createAck(ack_hash);
+		if (a2) {
+			sendDirect(a2, peer.out_path, peer.out_path_len, d);
+		}
+		reply_delay = d + BBS_RESPONSE_DELAY_MS;
+	}
+
+	if (is_retry) {
+		return;
+	}
+
+	bbs::NodeSnapshot snap;
+	snap.clear();
+	strncpy(snap.node_name, _prefs.node_name, sizeof(snap.node_name) - 1);
+	snap.uptime_secs = (uint32_t)(uptime_millis / 1000);
+	snap.batt_mv = _board.getBattMilliVolts();
+	float mcu_t = _board.getMCUTemperature();
+	if (!isnan(mcu_t)) {
+		snap.has_mcu_temp = true;
+		snap.mcu_temp_x10 = (int16_t)(mcu_t * 10.0f);
+	}
+	struct env_data env{};
+	if (env_sensors_available() && env_sensors_read(&env) == 0) {
+		if (env.has_temperature) {
+			snap.has_env_temp = true;
+			snap.env_temp_x10 = (int16_t)(env.temperature_c * 10.0f);
+		}
+		if (env.has_humidity) {
+			snap.has_humidity = true;
+			snap.humidity_x10 = (uint16_t)(env.humidity_pct * 10.0f);
+		}
+		if (env.has_pressure) {
+			snap.has_pressure = true;
+			snap.pressure_hpa = (uint16_t)env.pressure_hpa;
+		}
+	}
+	bbs::setSnapshotLocation(snap, _prefs.advert_loc_policy, _prefs.node_lat, _prefs.node_lon,
+				 sensors.node_lat, sensors.node_lon);
+	int nb = 0;
+	for (int k = 0; k < MAX_NEIGHBOURS; k++) {
+		if (neighbours[k].heard_timestamp != 0) nb++;
+	}
+	snap.neighbors_count = (uint16_t)nb;
+	snap.caller_snr_x4 = packet->_snr;
+	snap.caller_rssi = (int16_t)_radio->getLastRSSI();
+	snap.caller_hops = packet->getPathHashCount();
+
+	uint8_t temp[5 + bbs::MAX_REPLY_BYTES + 1];
+	char *reply_text = (char *)&temp[5];
+	bbs::NotifyEvent notify_ev;
+	bbs::PendingBotTask bot_task;
+	_bbs_engine.handleMessage(peer.id.pub_key, peer.name, rtc_now,
+				  (const char *)&data[5], snap, is_admin,
+				  reply_text, bbs::MAX_REPLY_BYTES + 1, notify_ev, &bot_task);
+	bbsScheduleFlush();
+
+	size_t text_len = strlen(reply_text);
+	if (text_len > 0) {
+		uint32_t ts = getRTCClock()->getCurrentTimeUnique();
+		if (ts == sender_timestamp) ts++;
+		memcpy(temp, &ts, 4);
+		temp[4] = (TXT_TYPE_PLAIN << 2);
+		mesh::Packet *reply = createDatagramFrom(_bbs_id, PAYLOAD_TYPE_TXT_MSG,
+							 peer.id, secret, temp, 5 + text_len);
+		if (reply) {
+			if (peer.out_path_len == OUT_PATH_UNKNOWN) {
+				sendFloodReply(reply, reply_delay, packet->getPathHashSize());
+			} else {
+				sendDirect(reply, peer.out_path, peer.out_path_len, reply_delay);
+			}
+		}
+	}
+
+	if (notify_ev.valid) {
+		bbsSendDirectNotify(notify_ev);
+	}
+
+	if (bot_task.valid) {
+		bbsSubmitBot(bot_task, packet->getPathHashSize());
+	}
+}
+
+/* A task met while the bot is busy is dropped: the bot's turn stays in the
+ * match file, and bbsKickBot() or the player's next GAME_STATE/GAME_MOVE
+ * brings it back. */
+void RepeaterMesh::bbsSubmitBot(const bbs::PendingBotTask &task, uint8_t path_hash_size)
+{
+	if (!atomic_cas(&s_bot_busy, 0, 1)) {
+		return;
+	}
+	bool loaded = false;
+	if (task.game_kind == bbs::GAME_KIND_CHESS) {
+		loaded = _bbs_store.getChessMatch(task.match_id, s_bot_job.chess) &&
+			 bbs::botToMove(s_bot_job.chess);
+	} else if (task.game_kind == bbs::GAME_KIND_CHECKERS) {
+		loaded = _bbs_store.getCheckersMatch(task.match_id, s_bot_job.checkers) &&
+			 bbs::botToMove(s_bot_job.checkers);
+	}
+	if (!loaded) {
+		atomic_set(&s_bot_busy, 0);
+		return;
+	}
+	s_bot_job.task = task;
+	s_bot_job.mesh = this;
+	s_bot_job.reply_path_hash_size = path_hash_size;
+	bbsBotQueueStart();
+	k_work_submit_to_queue(&s_bbs_bot_wq, &s_bbs_bot_work);
+}
+
+void RepeaterMesh::bbsKickBot()
+{
+	bbs::PendingBotTask task;
+	if (_bbs_store.findBotTurn(task)) {
+		bbsSubmitBot(task, 1);
+	}
+}
+
+bool RepeaterMesh::bbsOnPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t *secret,
+				     uint8_t *path, uint8_t path_len, uint8_t extra_type,
+				     uint8_t *extra, uint8_t extra_len)
+{
+	(void)secret;
+	(void)extra_type;
+	(void)extra;
+	(void)extra_len;
+	int i = _bbs_matching_peers[sender_idx];
+	if (i >= 0 && i < bbs::MAX_USERS && _bbs_peers[i].valid) {
+		_bbs_peers[i].out_path_len = mesh::Packet::copyPath(_bbs_peers[i].out_path, path, path_len);
+		_bbs_peers[i].last_activity = getRTCClock()->getCurrentTime();
+	}
+	return packet->isRouteFlood();
+}
+
+void RepeaterMesh::bbsLoop()
+{
+	if (!_bbs_running) {
+		return;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+	bbsFeedsDrain();
+#endif
+	if (atomic_cas(&s_bot_result_ready, 1, 0)) {
+		bool moved = false;
+		if (s_bot_result_ok) {
+			uint8_t temp[5 + bbs::MAX_REPLY_BYTES + 1];
+			char *reply_text = (char *)&temp[5];
+			uint32_t rtc_now = getRTCClock()->getCurrentTime();
+			moved = _bbs_engine.applyBotMove(s_bot_job.task, s_bot_result_move, rtc_now,
+							 reply_text, bbs::MAX_REPLY_BYTES + 1);
+			if (moved) {
+				int pidx = bbsFindPeer(s_bot_job.task.reply_to_pub);
+				size_t tlen = strlen(reply_text);
+				if (pidx >= 0 && tlen > 0) {
+					BbsPeer &peer = _bbs_peers[pidx];
+					uint32_t ts = getRTCClock()->getCurrentTimeUnique();
+					memcpy(temp, &ts, 4);
+					temp[4] = (TXT_TYPE_PLAIN << 2);
+					mesh::Packet *pkt = createDatagramFrom(
+						_bbs_id, PAYLOAD_TYPE_TXT_MSG, peer.id,
+						peer.shared_secret, temp, 5 + tlen);
+					if (pkt) {
+						if (peer.out_path_len != OUT_PATH_UNKNOWN) {
+							sendDirect(pkt, peer.out_path, peer.out_path_len,
+								   BBS_RESPONSE_DELAY_MS + 300);
+						} else {
+							sendFloodReply(pkt, BBS_RESPONSE_DELAY_MS + 300,
+								       s_bot_job.reply_path_hash_size);
+						}
+					}
+				}
+			}
+		}
+		atomic_set(&s_bot_busy, 0);
+		if (moved) {
+			bbsKickBot();
+		}
+	}
+	if (_bbs_next_flood_advert && bbsMillisPassed(_bbs_next_flood_advert)) {
+		_bbs_next_flood_advert = 0;
+		bbsSendSelfAdvert(0, true);
+	} else if (_bbs_next_local_advert && bbsMillisPassed(_bbs_next_local_advert)) {
+		_bbs_next_local_advert = 0;
+		bbsSendSelfAdvert(0, false);
+	}
+	if (_bbs_dirty_expiry && bbsMillisPassed(_bbs_dirty_expiry)) {
+		_bbs_dirty_expiry = 0;
+		_bbs_store.flush();
+	}
+}
+
+void RepeaterMesh::bbsScheduleFlush()
+{
+	const unsigned long dirty_by = bbsFutureMillis(BBS_DIRTY_FLUSH_MS);
+
+	if (_bbs_store.usersDirty()) {
+		if (!_bbs_dirty_expiry || (long)(_bbs_dirty_expiry - dirty_by) > 0) {
+			_bbs_dirty_expiry = dirty_by;
+		}
+	} else if (_bbs_store.usersTouched() && !_bbs_dirty_expiry) {
+		_bbs_dirty_expiry = bbsFutureMillis(BBS_SEEN_FLUSH_MS);
+	}
+}
+
+uint32_t RepeaterMesh::bbsMsUntilNextMaintenance()
+{
+	if (!_bbs_running) {
+		return mesh::MAINTENANCE_IDLE;
+	}
+	uint32_t now = (uint32_t)k_uptime_get();
+	uint32_t next = mesh::MAINTENANCE_IDLE;
+	if (_bbs_next_flood_advert) {
+		next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, _bbs_next_flood_advert));
+	}
+	if (_bbs_next_local_advert) {
+		next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, _bbs_next_local_advert));
+	}
+	if (_bbs_dirty_expiry) {
+		next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, _bbs_dirty_expiry));
+	}
+	return next;
+}
+
+bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *command, char *reply)
+{
+	const zcmd::Parsed p = zcmd::parse(command);
+	if (!p.ok || p.proto != 0 || strncmp(p.key, "bbs.", 4) != 0) {
+		return false;
+	}
+	const size_t cap = _cli.replyCap(sender_timestamp);
+	const char *sub = p.key + 4;
+	char name[24];
+	const char *val = zcmd::splitValue(sub, name, sizeof(name));
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+	if (bbsFeedsHandleCommand(p.get, name, val, reply, cap)) {
+		return true;
+	}
+#endif
+	if (p.get) {
+		if (strcmp(name, "on") == 0 && *val == '\0') {
+			snprintf(reply, cap, "> %s", _prefs.bbs.enabled ? "on" : "off");
+		} else if (strcmp(name, "access") == 0 && *val == '\0') {
+			snprintf(reply, cap, "> %s", bbs::accessName(_prefs.bbs.access));
+		} else if (strcmp(name, "password") == 0 && *val == '\0') {
+			snprintf(reply, cap, "> %s",
+				 _prefs.bbs.password[0] ? _prefs.bbs.password : "(none)");
+		} else if (strcmp(name, "motd") == 0 && *val == '\0') {
+			snprintf(reply, cap, "> %s", _prefs.bbs.motd[0] ? _prefs.bbs.motd : "(none)");
+		} else if (strcmp(name, "lang") == 0 && *val == '\0') {
+			snprintf(reply, cap, "> %s", bbs::langName(_prefs.bbs.default_lang));
+		} else if (strcmp(name, "boards") == 0 && *val == '\0') {
+			size_t used = 0;
+			int cnt = 0;
+			for (int i = 0; i < bbs::MAX_BOARDS; i++) {
+				const bbs::BoardMeta *b = _bbs_store.getBoard(i);
+				if (!b) continue;
+				int n = snprintf(reply + used, cap - used, "%s%u:%s(%u)",
+						 cnt ? " " : "> ", (unsigned)b->id, b->name,
+						 (unsigned)b->post_count);
+				if (n < 0 || used + (size_t)n >= cap) break;
+				used += (size_t)n;
+				cnt++;
+			}
+			if (cnt == 0) snprintf(reply, cap, "> (none)");
+		} else if (strcmp(name, "stats") == 0 && *val == '\0') {
+			bbs::BbsStats st;
+			_bbs_store.getStats(st);
+			snprintf(reply, cap, "> u=%u b=%u p=%u m=%u w=%u sess=%u fs=%u/%uK",
+				 (unsigned)st.users, (unsigned)st.boards, (unsigned)st.posts,
+				 (unsigned)st.mail, (unsigned)st.wall,
+				 (unsigned)_bbs_engine.activeSessionCount(),
+				 (unsigned)(st.fs_used_bytes / 1024),
+				 (unsigned)(st.fs_total_bytes / 1024));
+		} else if (strcmp(name, "media") == 0 && *val == '\0') {
+			formatMediaList(_bbs_store, reply, cap);
+		} else {
+			snprintf(reply, cap, "Error: unknown command %s", command);
+		}
+		return true;
+	}
+
+	if (strcmp(name, "on") == 0) {
+		uint8_t en = 0;
+		if (!zcmd::parseOnOff(val, en)) {
+			snprintf(reply, cap, "Error: expected on|off|1|0");
+			return true;
+		}
+		if (en) {
+			_prefs.bbs.enabled = 1;
+			if (!bbsBegin()) {
+				_prefs.bbs.enabled = 0;
+				snprintf(reply, cap, "Error: BBS store unavailable, see the log");
+				return true;
+			}
+			if (!savePrefs()) {
+				snprintf(reply, cap, "Error: failed to save prefs");
+				return true;
+			}
+			bbsSendSelfAdvert(2000, true);
+			snprintf(reply, cap, "OK - bbs ON (%s, %s)",
+				 bbs::accessName(_prefs.bbs.access),
+				 bbs::langName(_prefs.bbs.default_lang));
+		} else {
+			_bbs_store.flush();
+			_prefs.bbs.enabled = 0;
+			_bbs_running = false;
+			_bbs_dirty_expiry = 0;
+			_bbs_next_local_advert = 0;
+			_bbs_next_flood_advert = 0;
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+			bbsFeedsBegin();
+#endif
+			if (!savePrefs()) {
+				snprintf(reply, cap, "Error: failed to save prefs");
+				return true;
+			}
+			snprintf(reply, cap, "OK - bbs OFF");
+		}
+		return true;
+	}
+
+	if (strcmp(name, "access") == 0) {
+		uint8_t mode = 0;
+		if (!bbs::parseAccess(val, mode)) {
+			snprintf(reply, cap, "Error: expected open|readonly|private");
+			return true;
+		}
+		_prefs.bbs.access = mode;
+		if (!savePrefs()) {
+			snprintf(reply, cap, "Error: failed to save prefs");
+			return true;
+		}
+		if (_bbs_running) {
+			bbsSendSelfAdvert(2000, true);
+		}
+		snprintf(reply, cap, "OK - bbs access=%s", bbs::accessName(_prefs.bbs.access));
+		return true;
+	}
+
+	if (strcmp(name, "password") == 0) {
+		if (*val == '\0') {
+			snprintf(reply, cap, "Error: expected password or clear");
+			return true;
+		}
+		if (strcmp(val, "clear") == 0) {
+			_prefs.bbs.password[0] = '\0';
+		} else if (strlen(val) >= sizeof(_prefs.bbs.password)) {
+			snprintf(reply, cap, "Error: password max %u chars",
+				 (unsigned)(sizeof(_prefs.bbs.password) - 1));
+			return true;
+		} else {
+			StrHelper::strncpy(_prefs.bbs.password, val, sizeof(_prefs.bbs.password));
+		}
+		if (!savePrefs()) {
+			snprintf(reply, cap, "Error: failed to save prefs");
+			return true;
+		}
+		snprintf(reply, cap, _prefs.bbs.password[0] ? "OK - bbs password set"
+							    : "OK - bbs password cleared");
+		return true;
+	}
+
+	if (strcmp(name, "motd") == 0) {
+		if (strcmp(val, "clear") == 0) {
+			_prefs.bbs.motd[0] = '\0';
+		} else {
+			StrHelper::strncpy(_prefs.bbs.motd, val, sizeof(_prefs.bbs.motd));
+		}
+		if (!savePrefs()) {
+			snprintf(reply, cap, "Error: failed to save prefs");
+			return true;
+		}
+		snprintf(reply, cap, "OK - bbs motd updated");
+		return true;
+	}
+
+	if (strcmp(name, "lang") == 0) {
+		uint8_t lang = bbs::LANG_ES;
+		if (!bbs::parseLang(val, lang)) {
+			snprintf(reply, cap, "Error: expected es|en");
+			return true;
+		}
+		_prefs.bbs.default_lang = lang;
+		if (!savePrefs()) {
+			snprintf(reply, cap, "Error: failed to save prefs");
+			return true;
+		}
+		snprintf(reply, cap, "OK - bbs lang=%s", bbs::langName(lang));
+		return true;
+	}
+
+	if (strcmp(name, "board.add") == 0) {
+		if (!_bbs_running) {
+			snprintf(reply, cap, "Error: bbs is off");
+			return true;
+		}
+		int bid = _bbs_store.addBoard(val);
+		snprintf(reply, cap, bid > 0 ? "OK - board #%d" : "Error: cannot add board", bid);
+		return true;
+	}
+
+	if (strcmp(name, "post") == 0) {
+		if (!_bbs_running) {
+			snprintf(reply, cap, "Error: bbs is off");
+			return true;
+		}
+		char btok[12];
+		const char *txt = zcmd::splitValue(val, btok, sizeof(btok));
+		uint8_t bid = 0;
+		if (!bbs::parseId8(btok, bid)) {
+			snprintf(reply, cap, "Error: board id is 1-255");
+			return true;
+		}
+		bool ok = false;
+		uint32_t seq = _bbs_store.addPost(bid, _bbs_id.pub_key, bbs::SYSOP_AUTHOR,
+						  txt, getRTCClock()->getCurrentTime(), &ok);
+		snprintf(reply, cap, ok ? "OK - post #%u" : "Error: cannot post", (unsigned)seq);
+		return true;
+	}
+
+	if (strcmp(name, "ban") == 0 || strcmp(name, "unban") == 0) {
+		if (!_bbs_running) {
+			snprintf(reply, cap, "Error: bbs is off");
+			return true;
+		}
+		int idx = _bbs_store.findUserByHandle(val);
+		if (idx < 0) idx = _bbs_store.findUserByHexPrefix(val);
+		const bbs::UserRecord *u = _bbs_store.getUser(idx);
+		if (!u) {
+			snprintf(reply, cap, "Error: user not found");
+			return true;
+		}
+		_bbs_store.setBanned(u->pubkey, bbs::PUBKEY_LEN, strcmp(name, "ban") == 0);
+		snprintf(reply, cap, "OK - %s @%s", name, u->handle);
+		return true;
+	}
+
+	if (strcmp(name, "del") == 0) {
+		if (!_bbs_running) {
+			snprintf(reply, cap, "Error: bbs is off");
+			return true;
+		}
+		char btok[12];
+		const char *stok = zcmd::splitValue(val, btok, sizeof(btok));
+		uint8_t bid = 0;
+		uint32_t seq = 0;
+		if (!bbs::parseId8(btok, bid) || !bbs::parseU32(stok, seq)) {
+			snprintf(reply, cap, "Error: usage <board 1-255> <seq>");
+			return true;
+		}
+		bool ok = _bbs_store.deletePost(bid, seq);
+		snprintf(reply, cap, ok ? "OK - deleted" : "Error: post not found");
+		return true;
+	}
+
+	if (strcmp(name, "advert") == 0) {
+		if (!_bbs_running) {
+			snprintf(reply, cap, "Error: bbs is off");
+		} else if (*val == '\0') {
+			bbsSendSelfAdvert(500, false);
+			snprintf(reply, cap, "OK - bbs advert sent");
+		} else if (strcmp(val, "flood") == 0) {
+			bbsSendSelfAdvert(500, true);
+			snprintf(reply, cap, "OK - bbs flood advert sent");
+		} else {
+			snprintf(reply, cap, "Error: expected flood or empty");
+		}
+		return true;
+	}
+
+	if (strcmp(name, "media.del") == 0) {
+		uint32_t id = 0;
+		bbs::MediaRecord rec;
+		if (!_bbs_running) {
+			snprintf(reply, cap, "Error: bbs is off");
+		} else if (!bbs::parseU32(val, id)) {
+			snprintf(reply, cap, "Error: expected <id>");
+		} else if (!_bbs_store.getMedia(id, rec)) {
+			snprintf(reply, cap, "Error: media not found");
+		} else if (!_bbs_store.deleteMedia(id)) {
+			snprintf(reply, cap, "Error: failed to save media index");
+		} else {
+			snprintf(reply, cap, "OK - media deleted");
+		}
+		return true;
+	}
+
+	snprintf(reply, cap, "Error: unknown command %s", command);
+	return true;
+}

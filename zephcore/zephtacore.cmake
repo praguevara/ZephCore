@@ -49,6 +49,34 @@ if(CONFIG_ZEPHCORE_REPEATER_ROOM AND CONFIG_ZEPHCORE_ROLE_REPEATER)
   )
 endif()
 
+if(CONFIG_ZEPHCORE_REPEATER_BBS AND CONFIG_ZEPHCORE_ROLE_REPEATER)
+  target_sources(app PRIVATE
+    app/RepeaterBbs.cpp
+    helpers/bbs/BbsStore.cpp
+    helpers/bbs/BbsEngine.cpp
+    helpers/bbs/BbsChess.cpp
+    helpers/bbs/BbsCheckers.cpp
+    helpers/bbs/BbsDoors.cpp
+    helpers/bbs/BbsMedia.cpp
+  )
+  if(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+    target_sources(app PRIVATE
+      app/RepeaterBbsFeeds.cpp
+      helpers/bbs/BbsFeeds.cpp
+    )
+    target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters/wifi)
+    if(NOT (CONFIG_ZEPHCORE_REPEATER_UPLINK AND CONFIG_MQTT_LIB))
+      target_sources(app PRIVATE adapters/wifi/ZephyrWiFiStation.c)
+    endif()
+  endif()
+endif()
+
+if(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)
+  target_sources(app PRIVATE
+    app/CompanionBbsModem.cpp
+  )
+endif()
+
 if(CONFIG_ZEPHTACORE_MESHTASTIC AND CONFIG_ZEPHCORE_ROLE_COMPANION)
   target_sources(app PRIVATE
     app/CompanionMeshtastic.cpp

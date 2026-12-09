@@ -25,12 +25,20 @@ target_sources(zephcore_unit PRIVATE
   unit/ztc_prefs_json_tests.cpp
   unit/ztc_radio_tests.cpp
   unit/ztc_timesync_tests.cpp
+  unit/ztc_bbs_tests.cpp
   ${PRODUCTION}/helpers/cli_parse.cpp
   ${PRODUCTION}/helpers/meshtastic/MtWire.cpp
   ${PRODUCTION}/helpers/meshtastic/MtBridge.cpp
   ${PRODUCTION}/helpers/meshtastic/MtTrace.cpp
   ${PRODUCTION}/helpers/meshtastic/MtPki.cpp
   ${PRODUCTION}/helpers/meshtastic/MtConfig.cpp
+  ${PRODUCTION}/helpers/bbs/BbsStore.cpp
+  ${PRODUCTION}/helpers/bbs/BbsEngine.cpp
+  ${PRODUCTION}/helpers/bbs/BbsChess.cpp
+  ${PRODUCTION}/helpers/bbs/BbsCheckers.cpp
+  ${PRODUCTION}/helpers/bbs/BbsDoors.cpp
+  ${PRODUCTION}/helpers/bbs/BbsFeeds.cpp
+  ${PRODUCTION}/helpers/bbs/BbsMedia.cpp
 )
 
 target_compile_definitions(zephcore_unit PRIVATE
@@ -38,6 +46,8 @@ target_compile_definitions(zephcore_unit PRIVATE
   CONFIG_ZEPHTACORE_FOREIGN_TAIL_SLOTS=4
   CONFIG_ZEPHCORE_AUTO_SHUTDOWN_MILLIVOLTS=3200
   CONFIG_ZEPHCORE_REPEATER_ROOM=1
+  CONFIG_ZEPHCORE_REPEATER_BBS=1
+  CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS=1
 )
 
 target_include_directories(zephcore_unit PRIVATE

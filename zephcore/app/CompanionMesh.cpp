@@ -910,6 +910,13 @@ void CompanionMesh::onMessageRecv(const ContactInfo &contact, mesh::Packet *pkt,
 	LOG_INF("onMessageRecv: from '%s' timestamp=%u text='%s'",
 		contact.name, sender_timestamp, text);
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: @B1: DMs go to the BBS modem link */
+	if (bbsModemTakeMessage(contact, pkt, sender_timestamp, text)) {
+		markConnectionActive(contact);
+		return;
+	}
+#endif
+
 	markConnectionActive(contact);
 	queueMessage(contact, TXT_TYPE_PLAIN, pkt, sender_timestamp, nullptr, 0, text);
 	pushMsgWaiting();
@@ -3723,3 +3730,4 @@ bool CompanionMesh::handleCmdSendRawPacket(const uint8_t *data, size_t len)
 	}
 	return true;
 }
+

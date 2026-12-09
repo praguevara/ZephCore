@@ -27,6 +27,10 @@ struct ble_callbacks {
 	/* Buttonless DFU control-point write — defer reboot into the
 	 * bootloader's BLE OTA mode. May be NULL (feature disabled). */
 	void (*on_dfu_request)(void);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+	/* BBS modem: a frame waits in zephcore_ble_bbs_recv() or a sent one left room. */
+	void (*on_bbs_event)(void);
+#endif
 };
 
 /** Register callbacks and auth handlers. Call before bt_enable(). */
@@ -97,6 +101,17 @@ void zephcore_ble_conn_params_ready(void);
  * Call from CMD_SET_ADVERT_NAME handler after persisting prefs.
  */
 void zephcore_ble_update_name(const char *new_name);
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+/** True when a secured BLE client is subscribed to the BBS modem service. */
+bool zephcore_ble_bbs_is_active(void);
+
+/** Queue a binary modem event frame for the BBS GATT client. */
+bool zephcore_ble_bbs_send(const uint8_t *data, size_t len);
+
+/** Take the next inbound BBS modem command frame into dest (MAX_FRAME_SIZE). */
+size_t zephcore_ble_bbs_recv(uint8_t *dest);
+#endif
 
 #ifdef __cplusplus
 }

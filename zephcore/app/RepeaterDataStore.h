@@ -49,6 +49,8 @@ public:
 	bool saveIdentity(const mesh::LocalIdentity& id);
 	bool loadRoomIdentity(mesh::LocalIdentity& id);        /* ZTC */
 	bool saveRoomIdentity(const mesh::LocalIdentity& id);  /* ZTC */
+	bool loadBbsIdentity(mesh::LocalIdentity& id);         /* ZTC */
+	bool saveBbsIdentity(const mesh::LocalIdentity& id);   /* ZTC */
 
 	/* Prefs management */
 	bool loadPrefs(NodePrefs& prefs);

@@ -17,6 +17,7 @@ LOG_MODULE_REGISTER(zephcore_fs_format, CONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL);
 
 #define LFS_MNT_POINT "/lfs"
 #define EXT_MNT_POINT "/ext"
+#define BBS_MNT_POINT "/bbs"  /* ZTC */
 
 /* fs_mount() can return 0 having mounted nothing useful, and a remount that
  * silently failed would leave the caller reporting a healthy store over an
@@ -150,8 +151,17 @@ static bool format_storage(bool *out_ext_mounted, bool erase_settings)
 	fs_unmount(&FS_FSTAB_ENTRY(DT_NODELABEL(qspi_lfs)));
 #endif
 
+#if DT_NODE_EXISTS(DT_NODELABEL(bbs))  /* ZTC: BBS volume */
+	FS_FSTAB_DECLARE_ENTRY(DT_NODELABEL(bbs));
+	fs_unmount(&FS_FSTAB_ENTRY(DT_NODELABEL(bbs)));
+#endif
+
 #if PARTITION_EXISTS(lfs_partition)
 	flatten(PARTITION_ID(lfs_partition), "lfs_partition");
+#endif
+
+#if PARTITION_EXISTS(bbs_partition)  /* ZTC */
+	flatten(PARTITION_ID(bbs_partition), "bbs_partition");
 #endif
 
 	if (erase_settings) {
@@ -184,6 +194,18 @@ static bool format_storage(bool *out_ext_mounted, bool erase_settings)
 
 		if (out_ext_mounted) {
 			*out_ext_mounted = ext_mounted;
+		}
+	}
+#endif
+
+#if DT_NODE_EXISTS(DT_NODELABEL(bbs))  /* ZTC */
+	{
+		int bbs_rc = fs_mount(&FS_FSTAB_ENTRY(DT_NODELABEL(bbs)));
+
+		if (zephcore_fs_is_mounted(BBS_MNT_POINT)) {
+			LOG_INF("format: %s remounted (rc=%d)", BBS_MNT_POINT, bbs_rc);
+		} else {
+			LOG_ERR("format: %s remount FAILED (rc=%d)", BBS_MNT_POINT, bbs_rc);
 		}
 	}
 #endif

@@ -105,3 +105,29 @@ protected:
 public:
 	explicit VRoomJson(NodePrefs *p) : _p(p) {}
 };
+
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS
+class BbsJson : public ConfigSerializer {
+	NodePrefs *_p;
+
+protected:
+	void structure() override
+	{
+		def("enabled", _p->bbs.enabled);
+		def("access", _p->bbs.access);
+		def("lang", _p->bbs.default_lang);
+		def("pass", _p->bbs.password, sizeof(_p->bbs.password));
+		def("motd", _p->bbs.motd, sizeof(_p->bbs.motd));
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
+		def("feeds", _p->bbs.feeds_enabled);
+		def("feed_min", _p->bbs.feed_interval_min);
+		def("feed_ssid", _p->bbs.feed_wifi_ssid, sizeof(_p->bbs.feed_wifi_ssid));
+		def("feed_psk", _p->bbs.feed_wifi_psk, sizeof(_p->bbs.feed_wifi_psk));
+		def("feed_rss", _p->bbs.feed_rss_url, sizeof(_p->bbs.feed_rss_url));
+#endif
+	}
+
+public:
+	explicit BbsJson(NodePrefs *p) : _p(p) {}
+};
+#endif

@@ -92,6 +92,10 @@ public:
 	virtual bool handleVRoomCommand(uint32_t sender_timestamp, const char* command, char* reply) {
 		(void)sender_timestamp; (void)command; (void)reply; return false;
 	}
+	/* ZTC: repeater-native BBS ("z.bbs.*"). */
+	virtual bool handleBbsCommand(uint32_t sender_timestamp, const char* command, char* reply) {
+		(void)sender_timestamp; (void)command; (void)reply; return false;
+	}
 	virtual void onNodeNameChanged() {}
 	virtual void formatMcNeighbours(char* reply, size_t cap, size_t page, bool recent) { (void)cap; (void)page; (void)recent; strcpy(reply, "not available"); }
 	virtual void formatMtNeighbours(char* reply, size_t cap, size_t page, bool recent) { (void)cap; (void)page; (void)recent; strcpy(reply, "not available"); }

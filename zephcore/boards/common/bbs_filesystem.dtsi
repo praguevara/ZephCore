@@ -1,0 +1,23 @@
+/*
+ * Dedicated OTA-safe LittleFS mount (/bbs) for boards that define &bbs_partition.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+/ {
+	fstab {
+		compatible = "zephyr,fstab";
+
+		bbs: bbs {
+			compatible = "zephyr,fstab,littlefs";
+			mount-point = "/bbs";
+			partition = <&bbs_partition>;
+			automount;
+			read-size = <16>;
+			prog-size = <16>;
+			cache-size = <64>;
+			lookahead-size = <32>;
+			block-cycles = <512>;
+		};
+	};
+};

@@ -103,16 +103,26 @@ extern "C" void bt_ctlr_assert_handle(char *file, uint32_t line)
 #define MESH_EVENT_CONTACT_ITER  BIT(MESH_EVENT_ROLE_BASE + 3)  /* Continue contact-dump iteration on main thread */
 #define MESH_EVENT_LINK          BIT(MESH_EVENT_ROLE_BASE + 4)  /* A transport connected or disconnected */
 #define MESH_EVENT_PERSIST       BIT(MESH_EVENT_ROLE_BASE + 5)  /* Flush deferred writes: a reboot/power-off waits on it */
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+#define MESH_EVENT_BBS        BIT(MESH_EVENT_ROLE_BASE + 6)  /* BBS modem frame in, or room to send */
+#endif
 
 #ifdef ZEPHCORE_LORA
 static void save_prefs_to_flash(void);
 static void power_policy_tick(void);
 #endif
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+#define MESH_EVENT_BBS_BIT       MESH_EVENT_BBS
+#else
+#define MESH_EVENT_BBS_BIT       0
+#endif
+
 #define MESH_EVENT_BASE          (MESH_EVENT_LORA_RX | MESH_EVENT_LORA_TX_DONE | \
 	MESH_EVENT_BLE_RX | MESH_EVENT_HOUSEKEEPING | MESH_EVENT_UI_ACTION |  \
 	MESH_EVENT_GPS_ACTION | MESH_EVENT_TX_DRAIN | MESH_EVENT_PREFS_DIRTY | \
-	MESH_EVENT_CONTACT_ITER | MESH_EVENT_LINK | MESH_EVENT_PERSIST)
+	MESH_EVENT_CONTACT_ITER | MESH_EVENT_LINK | MESH_EVENT_PERSIST | \
+	MESH_EVENT_BBS_BIT)  /* ZTC */
 #if IS_ENABLED(CONFIG_ZEPHCORE_UI_DESIGN_JOYSTICK)
 #define MESH_EVENT_ALL           (MESH_EVENT_BASE | MESH_EVENT_JOYSTICK_LOOP)
 #else
@@ -265,10 +275,20 @@ static void ble_on_dfu_request(void)
 }
 #endif
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+static void ble_on_bbs_event(void)
+{
+	k_event_post(&mesh_events, MESH_EVENT_BBS);
+}
+#endif
+
 static const struct ble_callbacks ble_cbs = {
 	.link = link_cbs,
 #if IS_ENABLED(CONFIG_ZEPHCORE_BLE_DFU)
 	.on_dfu_request = ble_on_dfu_request,
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+	.on_bbs_event = ble_on_bbs_event,
 #endif
 };
 #endif
@@ -446,13 +466,24 @@ static void mesh_event_loop(void)
 			run_contact_iteration();
 		}
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+		if ((events & MESH_EVENT_BBS) && companion_mesh_ptr) {
+			uint8_t buf[MAX_FRAME_SIZE];
+			size_t len;
+			while ((len = zephcore_ble_bbs_recv(buf)) > 0) {
+				companion_mesh_ptr->handleBbsModemFrame(buf, len);
+			}
+			companion_mesh_ptr->bbsModemPump();
+		}
+#endif
+
 		/* Radio/transport/TX events, and housekeeping for loop()'s own
 		 * deadlines (lazy contact/channel flush, send timeout, keep-alive),
 		 * which would otherwise wait for unrelated traffic. */
 		if (companion_mesh_ptr &&
 		    (events & (MESH_EVENT_LORA_RX | MESH_EVENT_LORA_TX_DONE |
 			       MESH_EVENT_BLE_RX | MESH_EVENT_TX_DRAIN |
-			       MESH_EVENT_HOUSEKEEPING))) {
+			       MESH_EVENT_HOUSEKEEPING | MESH_EVENT_BBS_BIT))) {  /* ZTC */
 			companion_mesh_ptr->loop();
 		}
 

@@ -38,6 +38,7 @@ extern struct k_event g_wifi_events;
  *                   beacons). false: request power save off at every link-up.
  *
  * Must be called once from main() before any other wifi_station_* calls.
+ * ZTC: a later call is ignored, so the first caller keeps the station.
  *
  * ESP32 light-sleep builds: the station blocks SoC light sleep until the link
  * is ready and a client has reported its session up, and again whenever either
@@ -57,6 +58,9 @@ void zc_wifi_station_session_up(bool up);
  * Safe to call from any thread.
  */
 void zc_wifi_station_reconnect(void);
+
+/* ZTC: Returns true when WiFi STA has been started. */
+bool zc_wifi_station_is_started(void);
 
 /* Returns true when WiFi is connected AND DHCP+SNTP have completed. */
 bool zc_wifi_station_is_connected(void);

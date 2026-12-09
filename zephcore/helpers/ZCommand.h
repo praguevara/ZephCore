@@ -153,6 +153,33 @@ inline constexpr Help kHelp[] = {
 	{"mc.room.advert.zerohop", "Send a direct advert for the virtual room.", Mode::Action, "room.advert"},
 	{"mc.room.acl", "virtual room access list.", Mode::Report},
 #endif
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS
+	{"mc.bbs.enable", "on|off. Enable the native repeater BBS.", Mode::Setting, "bbs.on"},
+	{"mc.bbs.access", "open|readonly|private.", Mode::Setting},
+	{"mc.bbs.password", "<pass>|clear (1-15 chars).", Mode::Setting},
+	{"mc.bbs.motd", "<text>|clear. Welcome message.", Mode::Setting},
+	{"mc.bbs.lang", "es|en. Default BBS language.", Mode::Setting},
+	{"mc.bbs.boards", "List BBS forum boards.", Mode::Report},
+	{"mc.bbs.board.add", "Add board <name>.", Mode::Required},
+	{"mc.bbs.post", "Post <board_id> <text> as SysOp.", Mode::Required},
+	{"mc.bbs.ban", "Ban <pubkey_prefix|@nick>.", Mode::Required},
+	{"mc.bbs.unban", "Unban <pubkey_prefix|@nick>.", Mode::Required},
+	{"mc.bbs.del", "Delete <board_id> <seq>.", Mode::Required},
+	{"mc.bbs.advert", "Send a flood advert for the BBS.", Mode::Action, "bbs.advert", "flood"},
+	{"mc.bbs.advert.zerohop", "Send a direct advert for the BBS.", Mode::Action, "bbs.advert"},
+	{"mc.bbs.stats", "BBS storage and usage statistics.", Mode::Report},
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
+	{"mc.bbs.feeds", "on|off. WiFi feeds; HTTPS server not verified.", Mode::Setting},
+	{"mc.bbs.feed.interval", "<10-1440> min. Feed poll interval.", Mode::Setting},
+	{"mc.bbs.feed.ssid", "<ssid>|clear. WiFi SSID for BBS feeds.", Mode::Setting},
+	{"mc.bbs.feed.psk", "<psk>|clear. WiFi PSK for BBS feeds.", Mode::Setting},
+	{"mc.bbs.feed.rss", "<url>|clear. RSS/Atom feed URL.", Mode::Setting},
+	{"mc.bbs.feed.sync", "Trigger WiFi feed refresh.", Mode::Action},
+	{"mc.bbs.feed.status", "Show WiFi feed cache status.", Mode::Report},
+#endif
+	{"mc.bbs.media", "List BBS media items.", Mode::Report},
+	{"mc.bbs.media.del", "Delete media item <id>.", Mode::Required},
+#endif
 };
 
 inline constexpr size_t kHelpCount = sizeof(kHelp) / sizeof(kHelp[0]);
@@ -300,7 +327,8 @@ inline Route route(const char *command, bool meshtastic, bool vroom, bool standa
 	const char *verb = action || (h->mode == Mode::Setting && has_arg) ? "set " : "get ";
 	const char *key = h->route ? h->route : h->key;
 
-	if (!h->route && (strncmp(key, "zc.", 3) == 0 || strncmp(key, "mc.room.", 8) == 0)) {
+	if (!h->route && (strncmp(key, "zc.", 3) == 0 || strncmp(key, "mc.room.", 8) == 0 ||
+			  strncmp(key, "mc.bbs.", 7) == 0)) {
 		key += 3;
 	}
 	if (!standalone && !has_arg && strcmp(key, "mt.channel") == 0) {
