@@ -74,7 +74,8 @@ Ruta: `inline` = padre; `writer` = subagente con superficies disjuntas. Commit e
 | T23 | PERS-5 RTC de hardware atrasa el reloj · PERS-6 SNTP mueve el reloj en ambos sentidos · PERS-7 `meshtimesync` a futuro arbitrario · PERS-22 consenso de malla retrocede el reloj | semántica del invariante «el reloj solo avanza» |
 | T24 | PERS-8 un fallo de montaje/`fs_stat` formatea particiones sanas · PERS-23 cada advert reescribe un registro de `adv_blobs` | política de datos ante fallo de montaje; coste de la mejora |
 | T25 | RADIO-2 CAD_LBT deja la trama en la FIFO de TX · RADIO-3 RX_DONE rearma RX sin lock · RADIO-11 ningún driver identifica el chip antes de escribir | requiere datasheet/prueba en hardware o un rediseño del driver |
-| T26 | BOARD-1/QA-4 la matriz de CI no compila seis placas ni ningún build sin Zephtacore · CONN-10 observer y uplink sin compilar · QA-3 la batería de host no llega a `app/` · QA-2 la release sale con notas de upstream · QA-6 Pages despliega firmware viejo | coste y alcance de CI, release y arnés de tests |
+| T26 | BOARD-1/QA-4 la matriz de CI no compila seis placas ni ningún build sin Zephtacore · QA-3 la batería de host no llega a `app/` | coste y alcance de CI y arnés de tests |
+| T31 | CONN-10 observer y uplink sin compilar · QA-2 la release sale con notas de upstream · QA-6 Pages despliega firmware viejo | resuelta: ADR 0020 y cambios en `build.yml` y `pages.yml` |
 
 ## Log
 

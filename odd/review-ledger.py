@@ -44,13 +44,14 @@ TASKS = {
     "T19": ("hecho", "panel y sensores alcanzados por su nodo del devicetree, sin escribir a un chip sin identificar", "9d433583"),
     "T30": ("hecho", "solo el `HAPTICS_DRV2605` redundante: la retirada del tamaño de flash se revirtió al comprobar que el MMU del C6 depende de él", "ce1d9275"),
     "T29": ("hecho", "abort del TX y redondeo del SNR en el parche `0003`, regenerado y verificado sin el fallback", "3ad30ab4"),
+    "T31": ("hecho", "observer y uplink en el paso compile-only, versión `-ztc` con sus notas (ADR 0020) y Pages solo tras un build correcto; verificado en GitHub Actions", "6aa9b9d7, 9407adc9, a4839e8e, e090e3e1, f80206c0"),
     "T20": ("bloqueado", "ola C: decide política de seguridad y compatibilidad de BLE, USB, TCP y MQTT; hay que elegir entre seguir a MeshCore y cerrar la puerta", ""),
     "T21": ("bloqueado", "ola C: decide política de malla (fail-closed de la semilla de identidad, exención admin del duty cycle) y el futuro de `z.mc.fw.gap`", ""),
     "T22": ("bloqueado", "ola C: decide cuánto se acepta de la capa Meshtastic; cada arreglo cambia compatibilidad con nodos Meshtastic", ""),
     "T23": ("bloqueado", "ola C: decide qué significa «el reloj solo avanza» cuando la fuente es SNTP o el consenso de malla", ""),
     "T24": ("bloqueado", "ola C: decide qué hacer ante un fallo de montaje (PERS-8) y si se paga el coste de `adv_blobs` (PERS-23)", ""),
     "T25": ("bloqueado", "ola C: hace falta datasheet o hardware para el CAD_LBT, y rediseñar el driver para identificar el chip (RADIO-11)", ""),
-    "T26": ("bloqueado", "ola C: decide el alcance de CI, release y arnés de tests, que es lo que hoy limita la verificación de toda la ola B", ""),
+    "T26": ("bloqueado", "ola C: decide si CI compila C6, STM32WL y Linux o se documenta su exclusión, y si el arnés de host llega a `app/`", ""),
 }
 
 
@@ -151,12 +152,10 @@ no está asignado a una tarea, así que nada puede quedar fuera del balance. Las
     footer = """
 ## Qué no entró, y por qué
 
-- **Ola C (decisión humana).** 31 fichas esperan una decisión de producto, seguridad o alcance: BLE/USB/TCP/MQTT
+- **Ola C (decisión humana).** {blocked} fichas esperan una decisión de producto, seguridad o alcance: BLE/USB/TCP/MQTT
   (T20), política de malla y fail-closed (T21), cuánto se acepta de la capa Meshtastic (T22), semántica del reloj
-  (T23), datos ante fallo de montaje (T24), datasheet o rediseño del driver (T25) y alcance de CI, release y arnés
-  (T26). No se tocaron a propósito: elegir por mi cuenta sería decidir producto o compatibilidad sin el dueño.
-- **Ola B (pendiente).** 53 fichas con causa demostrada y arreglo inequívoco. Están aceptadas y con tarea asignada;
-  lo que falta es el trabajo, no el criterio.
+  (T23), datos ante fallo de montaje (T24), datasheet o rediseño del driver (T25) y alcance de CI y arnés (T26).
+  No se tocaron a propósito: elegir por mi cuenta sería decidir producto o compatibilidad sin el dueño.
 
 ## Límites de verificación (afectan a lo que valen los «hecho»)
 
@@ -167,6 +166,7 @@ no está asignado a una tarea, así que nada puede quedar fuera del balance. Las
 - Los datos de compilación y qué se compiló de verdad están en el `## Log` de `odd/tasks/review-fixes.md`, no en este
   balance: un hallazgo marcado `hecho` no afirma verificación en hardware.
 """
+    footer = footer.replace("{blocked}", str(by_state.get("bloqueado", 0)))
     OUT.write_text(header + "\n".join(rows) + "\n" + footer, encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)}: {len(findings)} findings, states {by_state}")
 
