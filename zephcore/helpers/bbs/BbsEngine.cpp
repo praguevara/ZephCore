@@ -126,6 +126,55 @@ bool BbsEngine::admitMessage(uint32_t now_secs)
 	return true;
 }
 
+bool BbsEngine::nextPart(char* reply_out, size_t reply_cap)
+{
+	const size_t cap = clampCap(reply_cap);
+	return reply_out && cap > 0 && _burst.next(reply_out, cap);
+}
+
+void BbsEngine::sendInParts(const char* seq, uint32_t now_secs, char* reply, size_t cap)
+{
+	const unsigned parts = _burst.start(seq);
+	/* The first one was paid for when the request was admitted. */
+	for (unsigned i = 1; i < parts; i++) {
+		if (!admitMessage(now_secs)) {
+			_burst.clear();
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "RATE_LIMIT");
+			return;
+		}
+	}
+	_burst.next(reply, cap);
+}
+
+void BbsEngine::sendBoardPage(const char* seq, uint8_t board, int page, uint32_t now_secs,
+			      char* reply, size_t cap)
+{
+	/* One post at a time, so only one record sits on the stack. */
+	BoardPost post;
+	int total = 0, unused = 0;
+	_store->listPostsPage(board, 1, 1, &post, total, unused);
+	const int total_pages = total > 0 ? (total + FULL_POSTS_PER_PAGE - 1) / FULL_POSTS_PER_PAGE : 1;
+	if (page < 1) page = 1;
+	if (page > total_pages) page = total_pages;
+
+	char* body = _burst.body();
+	const size_t head = (size_t)snprintf(body, ReplyBurst::BODY_CAP, "%d/%d:", page, total_pages);
+	size_t used = head;
+	const int first = (page - 1) * FULL_POSTS_PER_PAGE;
+	for (int i = first; i < total && i < first + FULL_POSTS_PER_PAGE; i++) {
+		int count = 0;
+		if (_store->listPostsPage(board, i + 1, 1, &post, count, unused) != 1) break;
+		char txt[POST_TEXT_MAX + 1];
+		copyField(post.text, txt, sizeof(txt));
+		char item[sizeof(txt) + HANDLE_MAX + 16];
+		const int l = snprintf(item, sizeof(item), "%s%u%s@%s:%s", used > head ? "|" : "",
+				       (unsigned)post.seq, post.pinned ? "*" : "", post.author_name, txt);
+		appendItem(body, ReplyBurst::BODY_CAP, used, item, l, sizeof(item));
+	}
+	body[used] = '\0';
+	sendInParts(seq, now_secs, reply, cap);
+}
+
 BbsEngine::Pass BbsEngine::tryPassword(Session& s, const char* pw, uint32_t now_secs)
 {
 	if (now_secs < s.fail_window_start || (now_secs - s.fail_window_start) >= FAIL_WINDOW_SECS) {
@@ -303,6 +352,7 @@ void BbsEngine::handleMessage(const uint8_t* sender_pub, const char* sender_name
 	size_t cap = clampCap(reply_cap);
 	if (!reply_out || cap == 0) return;
 	reply_out[0] = '\0';
+	_burst.clear();
 	if (!_store || !_cfg || !sender_pub) return;
 
 	int user_idx = _store->upsertUser(sender_pub, sender_name_hint, _cfg->default_lang, now_secs);
@@ -1641,10 +1691,13 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 	}
 
 	if (strcmp(cmd, "READ") == 0) {
-		char what[16], id_tok[16], sub_tok[12];
+		char what[16], id_tok[16], sub_tok[12], size_tok[8];
 		p = nextColonField(p, what, sizeof(what));
 		p = nextColonField(p, id_tok, sizeof(id_tok));
-		nextColonField(p, sub_tok, sizeof(sub_tok));
+		p = nextColonField(p, sub_tok, sizeof(sub_tok));
+		nextColonField(p, size_tok, sizeof(size_tok));
+		/* "full": whole texts, in as many PART messages as they need. */
+		const bool full = strcmp(size_tok, "full") == 0;
 		uint32_t id = 0, sub = 1;
 		if (!parseU32(id_tok, id)) {
 			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_ARG");
@@ -1658,6 +1711,10 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			uint8_t board = 0;
 			if (!toId8(id, board)) {
 				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_ARG");
+				return;
+			}
+			if (full) {
+				sendBoardPage(seq, board, (int)sub, now_secs, reply, cap);
 				return;
 			}
 			int got = _store->listPostsPage(board, (int)sub, 2, posts, total, total_pages);
@@ -1683,10 +1740,16 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "NOT_FOUND");
 				return;
 			}
-			char txt[108];
-			copyField(m.text, txt, sizeof(txt));
+			char txt[POST_TEXT_MAX + 1];
+			copyField(m.text, txt, full ? sizeof(txt) : 108);
+			if (full) {
+				snprintf(_burst.body(), ReplyBurst::BODY_CAP, "1/1:%u@%s:%s",
+					 (unsigned)m.id, m.from_name, txt);
+				sendInParts(seq, now_secs, reply, cap);
+				return;
+			}
 			char payload[136];
-			snprintf(payload, sizeof(payload), "%u@%s:%s", (unsigned)m.id, m.from_name, txt);
+			snprintf(payload, sizeof(payload), "%u@%s:%.107s", (unsigned)m.id, m.from_name, txt);
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 			return;
 		}
@@ -1697,11 +1760,16 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 				formatB1Reply(reply, cap, "ERR", seq, 0, 0, "NOT_FOUND");
 				return;
 			}
-			char title[BULLETIN_TITLE_MAX + 1], body[108];
+			char title[BULLETIN_TITLE_MAX + 1], body[BULLETIN_BODY_MAX + 1];
 			copyField(bul->title, title, sizeof(title));
-			copyField(bul->body, body, sizeof(body));
+			copyField(bul->body, body, full ? sizeof(body) : 108);
+			if (full) {
+				snprintf(_burst.body(), ReplyBurst::BODY_CAP, "1/1:%s:%s", title, body);
+				sendInParts(seq, now_secs, reply, cap);
+				return;
+			}
 			char payload[136];
-			snprintf(payload, sizeof(payload), "%s:%s", title, body);
+			snprintf(payload, sizeof(payload), "%s:%.107s", title, body);
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 			return;
 		}

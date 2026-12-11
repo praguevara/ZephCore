@@ -5,6 +5,9 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "../../app/CompanionProtocol.h"
+#include "../TxtDataHelpers.h"
+
 namespace bbs {
 
 /* Companion BLE #2 BBS modem binary opcodes (transported over GATT RX/TX). */
@@ -12,12 +15,19 @@ enum ModemOpcode : uint8_t {
 	MODEM_CMD_LIST_CONTACTS = 0x01,
 	MODEM_CMD_SEND_DM       = 0x02,
 	MODEM_CMD_SELF_INFO     = 0x03,
+	MODEM_CMD_COMPANION     = 0x04, /* [0x04][companion command frame] */
 
 	MODEM_EVT_CONTACTS      = 0x81,
 	MODEM_EVT_SEND_ACK      = 0x82,
 	MODEM_EVT_RX_DM         = 0x83,
 	MODEM_EVT_SELF_INFO     = 0x84,
+	MODEM_EVT_COMPANION     = 0x85, /* [0x85][companion reply or push frame] */
 };
+
+/* Last byte of MODEM_EVT_SELF_INFO: the modem takes MODEM_CMD_COMPANION. */
+static constexpr uint8_t MODEM_CAP_COMPANION = 0x01;
+/* Second byte of MODEM_CMD_LIST_CONTACTS: each contact as a full record in MODEM_EVT_COMPANION. */
+static constexpr uint8_t MODEM_CONTACTS_FULL = 0x01;
 
 inline bool isBbsClientFrame(const char *text)
 {
@@ -73,17 +83,17 @@ inline uint32_t getLe32(const uint8_t *src)
 	       ((uint32_t)src[3] << 24);
 }
 
-/* [0x84][pubkey6(6)][name_len(1)][name...] */
+/* [0x84][pubkey6(6)][name_len(1)][name...][capabilities(1)] */
 inline size_t encodeSelfInfo(uint8_t *out, size_t cap,
 			     const uint8_t pubkey6[6], const char *node_name)
 {
-	if (!out || !pubkey6 || cap < 8) {
+	if (!out || !pubkey6 || cap < 9) {
 		return 0;
 	}
 	const char *name = node_name ? node_name : "";
 	size_t nlen = strlen(name);
-	if (nlen > cap - 8) {
-		nlen = cap - 8;
+	if (nlen > cap - 9) {
+		nlen = cap - 9;
 	}
 	if (nlen > 255) {
 		nlen = 255;
@@ -94,7 +104,8 @@ inline size_t encodeSelfInfo(uint8_t *out, size_t cap,
 	if (nlen > 0) {
 		memcpy(out + 8, name, nlen);
 	}
-	return 8 + nlen;
+	out[8 + nlen] = MODEM_CAP_COMPANION;
+	return 9 + nlen;
 }
 
 /* [0x82][status(1)][ack_le4][timeout_le4] */
@@ -196,6 +207,93 @@ inline bool appendContactEntry(uint8_t *buf, size_t cap, size_t &used,
 	used += entry_len;
 	buf[2]++;
 	return true;
+}
+
+/* The companion commands a modem client may send: those of a repeater session. */
+inline bool isTunnelAllowed(const uint8_t *frame, size_t len)
+{
+	if (!frame || len == 0) {
+		return false;
+	}
+	switch (frame[0]) {
+	case CMD_SEND_TXT_MSG:
+		return len > 1 && frame[1] == TXT_TYPE_CLI_DATA;
+	case CMD_SEND_SELF_ADVERT:
+	case CMD_SEND_LOGIN:
+	case CMD_SEND_STATUS_REQ:
+	case CMD_SEND_TRACE_PATH:
+	case CMD_SEND_BINARY_REQ:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* [0x85][companion frame...], the frame clipped to what fits. */
+inline size_t encodeCompanion(uint8_t *out, size_t cap, const uint8_t *frame, size_t len)
+{
+	if (!out || !frame || cap < 2 || len == 0) {
+		return 0;
+	}
+	if (len > cap - 1) {
+		len = cap - 1;
+	}
+	out[0] = MODEM_EVT_COMPANION;
+	memcpy(out + 1, frame, len);
+	return 1 + len;
+}
+
+/* A CLI reply as the app's V2 message frame:
+ * [0x07][pubkey6][path_len=0xFF][txt_type][ts_le4][text...] */
+inline size_t encodeCliReply(uint8_t *out, size_t cap, const uint8_t pubkey6[6],
+			     uint32_t timestamp, const char *text)
+{
+	if (!out || !pubkey6 || !text || cap < 13) {
+		return 0;
+	}
+	out[0] = PACKET_CONTACT_MSG_RECV;
+	memcpy(out + 1, pubkey6, 6);
+	out[7] = 0xff;
+	out[8] = TXT_TYPE_CLI_DATA;
+	putLe32(out + 9, timestamp);
+	size_t tlen = strlen(text);
+	if (tlen > cap - 13) {
+		tlen = cap - 13;
+	}
+	memcpy(out + 13, text, tlen);
+	return 13 + tlen;
+}
+
+/* The modem's own copy of CompanionMesh's pending request slots. */
+struct ModemPending {
+	uint32_t login;
+	uint32_t status;
+	uint32_t telemetry;
+	uint32_t discovery;
+	uint32_t req;
+};
+
+/* True when a response from sender_key answers a modem request. One tagged for
+ * a request of the app is left to the app. */
+inline bool answersModem(const ModemPending &modem, uint32_t app_req, uint32_t app_telemetry,
+			 const uint8_t *sender_key, const uint8_t *data, size_t len)
+{
+	if (len < 4) {
+		return false;
+	}
+	uint32_t tag;
+	memcpy(&tag, data, 4);
+	if ((app_req && tag == app_req) || (app_telemetry && tag == app_telemetry)) {
+		return false;
+	}
+	if (modem.login && memcmp(&modem.login, sender_key, 4) == 0) {
+		return true;
+	}
+	if (len == 4) {
+		return false;
+	}
+	return (modem.req && tag == modem.req) ||
+	       (modem.status && memcmp(&modem.status, sender_key, 4) == 0);
 }
 
 static constexpr size_t CONTACT_NAME_MAX = 31;

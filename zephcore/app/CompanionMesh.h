@@ -20,6 +20,9 @@
 #include <helpers/OffgridPolicy.h>
 #include <helpers/RouteHold.h>
 #include <zephyr/kernel.h>
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC */
+#include <helpers/bbs/BbsModemFraming.h>
+#endif
 
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 #include <helpers/meshtastic/MtBridge.h>
@@ -521,6 +524,29 @@ private:
 	uint32_t _bbs_wire_seq = 0;
 	unsigned _bbs_request_next = 0;
 	int _bbs_contacts_next = 0;
+	bool _bbs_contacts_full = false;
+	/* Companion commands from the modem (CompanionBbsModem.cpp) */
+	bbs::ModemPending _bbs_pending{};
+	uint32_t _bbs_owner = 0;  /* the session that awaits responses */
+	uint32_t _bbs_reply = 0;  /* non-zero: writeFrame() answers this session */
+	int64_t _bbs_answer_by = 0;
+	uint32_t _bbs_trace_tag = 0;
+	uint8_t _bbs_cli_peer[6]{};
+	bool _bbs_cli_waiting = false;
+	bool bbsReplying() const { return _bbs_reply != 0; }
+	bool bbsModemSend(uint32_t session, const uint8_t *data, size_t len);
+	void bbsModemCommand(uint32_t session, const uint8_t *data, size_t len);
+	void bbsModemEnter(uint32_t session);
+	void bbsModemLeave();
+	void bbsModemSwapPending();
+	bool bbsModemAwaiting() const;
+	bool bbsModemTakeResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len);
+	bool bbsModemTakeTrace(uint32_t tag, const uint8_t *frame, size_t len);
+	bool bbsModemTakeCliReply(const ContactInfo &contact, uint32_t sender_timestamp,
+				  const char *text);
+	size_t bbsModemContactRecord(uint8_t *out, size_t cap, int &next);
+#else
+	static constexpr bool bbsReplying() { return false; }  /* ZTC */
 #endif
 	int _contact_iter_num;
 	bool _contact_iter_vc;

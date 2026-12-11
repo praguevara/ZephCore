@@ -1313,8 +1313,9 @@ TEST(bbs_modem_framing, "ZTC-BBS-026", "BbsModemFraming detects @B1: frames and 
 	uint8_t buf[200];
 
 	size_t n = bbs::encodeSelfInfo(buf, sizeof(buf), pk, "V43-Comp");
-	CHECK(n == 8 + 8 && buf[0] == bbs::MODEM_EVT_SELF_INFO && buf[7] == 8);
+	CHECK(n == 9 + 8 && buf[0] == bbs::MODEM_EVT_SELF_INFO && buf[7] == 8);
 	CHECK(memcmp(buf + 1, pk, 6) == 0);
+	CHECK(buf[16] == bbs::MODEM_CAP_COMPANION);
 
 	n = bbs::encodeSendAck(buf, sizeof(buf), 0, 0x12345678U, 2500U);
 	CHECK(n == 10 && buf[0] == bbs::MODEM_EVT_SEND_ACK && buf[1] == 0);
@@ -3053,3 +3054,142 @@ TEST(bbs_modem_reply_tag, "ZTC-BBS-MODEM-001", "A modem sequence survives the re
 	CHECK(!bbs::isModemSequence(bbs::b1Sequence(tm)));
 	CHECK(!bbs::isModemSequence(bbs::b1Sequence("@B1:OK:Mabcabcaz:1/1:X")));
 }
+
+TEST(bbs_b1_full_read, "ZTC-BBS-070", "READ ...:full sends whole texts as PART frames paid from the global reply bucket")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.enabled = 1;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	uint8_t alice[32];
+	makePub(0xA1, alice);
+	// Two bytes per letter, so a careless cut would split one.
+	std::string accents;
+	while (accents.size() + 2 <= bbs::POST_TEXT_MAX) accents += "\xc3\xb1";
+	const std::string plain(bbs::POST_TEXT_MAX, 'x');
+	bool ok = false;
+	store.addPost(1, alice, "alice", accents.c_str(), 900, &ok);
+	CHECK(ok);
+	store.addPost(1, alice, "alice", plain.c_str(), 901, &ok);
+	CHECK(ok);
+
+	char reply[256];
+	bbs::NotifyEvent nev;
+	std::vector<std::string> frames;
+	auto ask = [&](const char *msg) {
+		eng.handleMessage(alice, "alice", 1000, msg, sampleNode(), true, reply, sizeof(reply), nev);
+		frames.assign(1, reply);
+		while (eng.nextPart(reply, sizeof(reply))) frames.push_back(reply);
+	};
+
+	ask("@B1:READ:7:board:1:1:full");
+	CHECK(frames.size() > 1);
+	std::string body;
+	for (size_t i = 0; i < frames.size(); i++) {
+		char head[32];
+		snprintf(head, sizeof(head), "@B1:PART:7:%u/%u:", (unsigned)(i + 1), (unsigned)frames.size());
+		CHECK(frames[i].size() <= bbs::MAX_REPLY_BYTES);
+		CHECK(frames[i].rfind(head, 0) == 0);
+		const std::string chunk = frames[i].substr(strlen(head));
+		CHECK(!chunk.empty() && ((uint8_t)chunk[0] & 0xC0) != 0x80);
+		body += chunk;
+	}
+	CHECK(body.rfind("1/", 0) == 0);
+	CHECK(body.find(accents) != std::string::npos);
+	CHECK(body.find(plain) != std::string::npos);
+
+	// Without "full" the answer is the single short frame older clients expect.
+	ask("@B1:READ:8:board:1:1");
+	CHECK(frames.size() == 1);
+	CHECK(frames[0].rfind("@B1:OK:8:", 0) == 0);
+	CHECK(frames[0].find(plain) == std::string::npos);
+
+	// Every part costs a reply, so asking again and again runs the bucket dry.
+	bool limited = false;
+	for (int i = 0; i < 16 && !limited; i++) {
+		ask("@B1:READ:9:board:1:1:full");
+		limited = frames.size() == 1 && frames[0].find("RATE_LIMIT") != std::string::npos;
+	}
+	CHECK(limited);
+}
+
+TEST(bbs_modem_tunnel_allow, "ZTC-BBS-071", "The modem tunnel takes only the commands of a repeater session")
+{
+	const uint8_t allowed[] = { CMD_SEND_SELF_ADVERT, CMD_SEND_LOGIN, CMD_SEND_STATUS_REQ,
+				    CMD_SEND_TRACE_PATH, CMD_SEND_BINARY_REQ };
+	for (uint8_t cmd : allowed) {
+		CHECK(bbs::isTunnelAllowed(&cmd, 1));
+	}
+
+	const uint8_t cli[] = { CMD_SEND_TXT_MSG, TXT_TYPE_CLI_DATA };
+	CHECK(bbs::isTunnelAllowed(cli, sizeof(cli)));
+	CHECK(!bbs::isTunnelAllowed(cli, 1));
+	const uint8_t plain[] = { CMD_SEND_TXT_MSG, TXT_TYPE_PLAIN };
+	CHECK(!bbs::isTunnelAllowed(plain, sizeof(plain)));
+
+	const uint8_t refused[] = { CMD_EXPORT_PRIVATE_KEY, CMD_IMPORT_PRIVATE_KEY, CMD_FACTORY_RESET,
+				    CMD_REBOOT, CMD_SET_DEVICE_PIN, CMD_SYNC_NEXT_MESSAGE };
+	for (uint8_t cmd : refused) {
+		CHECK(!bbs::isTunnelAllowed(&cmd, 1));
+	}
+	CHECK(!bbs::isTunnelAllowed(cli, 0));
+	CHECK(!bbs::isTunnelAllowed(nullptr, 4));
+}
+
+TEST(bbs_modem_tunnel_frames, "ZTC-BBS-072", "The modem tunnel clips frames to one notification and formats CLI replies")
+{
+	uint8_t out[176];
+	uint8_t frame[176];
+	memset(frame, 0xAB, sizeof(frame));
+
+	CHECK(bbs::encodeCompanion(out, sizeof(out), frame, 10) == 11);
+	CHECK(out[0] == bbs::MODEM_EVT_COMPANION && out[1] == 0xAB);
+	CHECK(bbs::encodeCompanion(out, sizeof(out), frame, 175) == 176);
+	CHECK(bbs::encodeCompanion(out, sizeof(out), frame, 176) == 176);
+	CHECK(bbs::encodeCompanion(out, sizeof(out), frame, 0) == 0);
+
+	const uint8_t pk[6] = { 1, 2, 3, 4, 5, 6 };
+	const std::string text(160, 'x');
+	const size_t n = bbs::encodeCliReply(frame, 175, pk, 0x12345678U, text.c_str());
+	CHECK(n == 13 + 160);
+	CHECK(frame[0] == PACKET_CONTACT_MSG_RECV && memcmp(frame + 1, pk, 6) == 0);
+	CHECK(frame[7] == 0xff && frame[8] == TXT_TYPE_CLI_DATA);
+	CHECK(bbs::getLe32(frame + 9) == 0x12345678U && frame[13] == 'x');
+}
+
+TEST(bbs_modem_tunnel_match, "ZTC-BBS-073", "A mesh response goes to the modem only when it answers a modem request")
+{
+	const uint8_t repeater[4] = { 0xAA, 0xBB, 0xCC, 0xDD };
+	const uint8_t other[4] = { 0x01, 0x02, 0x03, 0x04 };
+	const uint8_t data[8] = { 0x10, 0x20, 0x30, 0x40, 'd', 'a', 't', 'a' };
+	uint32_t tag, key;
+	memcpy(&tag, data, 4);
+	memcpy(&key, repeater, 4);
+
+	bbs::ModemPending none{};
+	CHECK(!bbs::answersModem(none, 0, 0, repeater, data, sizeof(data)));
+
+	bbs::ModemPending login{};
+	login.login = key;
+	CHECK(bbs::answersModem(login, 0, 0, repeater, data, sizeof(data)));
+	CHECK(!bbs::answersModem(login, 0, 0, other, data, sizeof(data)));
+
+	bbs::ModemPending status{};
+	status.status = key;
+	CHECK(bbs::answersModem(status, 0, 0, repeater, data, sizeof(data)));
+	CHECK(!bbs::answersModem(status, 0, 0, repeater, data, 4));
+	// The app's own tagged request is left to the app, even from the same node.
+	CHECK(!bbs::answersModem(status, tag, 0, repeater, data, sizeof(data)));
+	CHECK(!bbs::answersModem(status, 0, tag, repeater, data, sizeof(data)));
+
+	bbs::ModemPending binary{};
+	binary.req = tag;
+	CHECK(bbs::answersModem(binary, 0, 0, other, data, sizeof(data)));
+	CHECK(!bbs::answersModem(binary, 0, 0, other, data, 3));
+}
+

@@ -8,6 +8,7 @@
 #pragma once
 
 #include "BbsStore.h"
+#include "BbsBurst.h"
 #include "BbsI18n.h"
 #include "BbsDoors.h"
 
@@ -57,6 +58,7 @@ public:
 	static constexpr uint8_t GLOBAL_REPLY_BURST = 16;
 	static constexpr uint32_t GLOBAL_REPLY_REFILL_SECS = 4;
 	static constexpr uint8_t GLOBAL_FAIL_MAX = 16;
+	static constexpr int FULL_POSTS_PER_PAGE = 4;
 
 	BbsEngine();
 
@@ -79,6 +81,10 @@ public:
 	/* Takes one token of the global reply bucket; false when the BBS must not answer (not even an ACK). */
 	bool admitMessage(uint32_t now_secs);
 
+	/* Further messages of an answer that did not fit in the one handleMessage() wrote; false when
+	 * there are none left. */
+	bool nextPart(char* reply_out, size_t reply_cap);
+
 private:
 	BbsStore* _store;
 	const Config* _cfg;
@@ -92,6 +98,12 @@ private:
 	Pass tryPassword(Session& s, const char* pw, uint32_t now_secs);
 
 	BbsDoors _doors;
+	ReplyBurst _burst;
+
+	void sendBoardPage(const char* seq, uint8_t board, int page, uint32_t now_secs,
+			   char* reply, size_t cap);
+	/* Sends _burst.body() in parts, each one taken from the global reply bucket. */
+	void sendInParts(const char* seq, uint32_t now_secs, char* reply, size_t cap);
 
 	Session* getOrCreateSession(const uint8_t* pubkey, uint32_t now_secs);
 	bool checkRateLimit(Session& s, uint32_t now_secs);

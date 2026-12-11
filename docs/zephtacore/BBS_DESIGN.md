@@ -190,6 +190,11 @@ with explicit sequence numbers and pagination cursors so the client can render r
   - `@B1:LIST:<SEQ>:boards|mail|users|games|polls|wall:<PAGE>`. Board lists return up to four entries per page.
     The TEXT board list uses `n` and `p` for the same pages.
   - `@B1:READ:<SEQ>:board:<ID>:<MSG_ID>` / `@B1:POST:<SEQ>:board:<ID>:<TEXT>`
+  - `@B1:READ:<SEQ>:board|mail|bulletin:<ID>:<PAGE>:full` — whole texts; a board page holds four posts (without
+    `full`: two, cut to 39 B). The answer is `@B1:PART:<SEQ>:<I>/<N>:<CHUNK>` messages, sent two airtimes apart;
+    the chunks joined in order are `<PAGE>/<TOTAL>:<PAYLOAD>`. Each part after the first takes a token of the shared
+    reply bucket, and the answer is `ERR` `RATE_LIMIT` when there are too few. A lost part is not resent: the client
+    asks again. Firmware without it ignores `full` and sends one short reply.
   - `@B1:MAIL_SEND:<SEQ>:<PUBKEY_PREFIX|HANDLE>:<TEXT>`
   - `@B1:GAME_NEW:<SEQ>:chess|checkers:<OPPONENT|BOT>:<SIDE>`
   - `@B1:GAME_STATE:<SEQ>:<GAME_ID>` — returns compact FEN / packed Checkers board + legal/last move + turn + clocks.
@@ -284,6 +289,17 @@ Opt-in: a companion built with `boards/common/bbs_modem.conf` gets `CONFIG_ZEPHC
      past a chunk the 16-frame queue accepted and resumes when a notification completes. The last chunk, empty if
      need be, has `done=1`.
    - `MODEM_CMD_SEND_DM (0x02)` sends a direct message and records its expected ACK as `CMD_SEND_TXT_MSG` does.
+   - `MODEM_CMD_COMPANION (0x04)` carries one companion command frame, and `MODEM_EVT_COMPANION (0x85)` each reply
+     or push it causes, clipped to 175 bytes. Only a repeater session's commands are taken: login, status request,
+     binary request, trace, self advert and CLI text (`txt_type 1`); anything else answers `ERR_UNSUPPORTED`. A modem
+     that has it ends `MODEM_EVT_SELF_INFO` with capability byte `0x01`.
+   - The modem's requests keep their own pending slots, so neither link takes the other's responses; they lapse after
+     60 s or when the modem session changes. A CLI reply carries no tag: the next one from the commanded node goes to
+     the modem, in the V2 message format, and not to the app's queue. If both links ask one node at the same moment,
+     one of them can go unanswered. Both share one identity, so a login from either sets the permissions the node
+     holds for the companion.
+   - `MODEM_CMD_LIST_CONTACTS` followed by `0x01` streams each contact as a full contact record in
+     `MODEM_EVT_COMPANION`, ending with an empty `done=1` chunk.
    - An incoming `TXT_MSG` starting with `@B1:` goes to the modem (`MODEM_EVT_RX_DM`) when a client is subscribed
      and the text fits one frame whole; otherwise it takes the app's normal path.
    - Companions without the modem still reach the BBS through `CMD_SEND_TXT_MSG` over NUS or serial.

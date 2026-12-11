@@ -354,6 +354,9 @@ void CompanionMesh::startInterface(BaseSerialInterface &serial)
 bool CompanionMesh::writeFrame(const uint8_t *data, size_t len)
 {
 	LOG_DBG("RSP: 0x%02x len=%u", data[0], (unsigned)len);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: a BBS modem command is being answered */
+	if (bbsReplying()) return bbsModemSend(_bbs_reply, data, len);
+#endif
 	return _serial && _serial->writeFrame(data, len) == len;
 }
 
@@ -382,7 +385,7 @@ void CompanionMesh::sendPacketSent(uint8_t result, uint32_t tag, uint32_t est_ti
 /* [push_code][data...], only while an app is listening (pushes are lossy) */
 void CompanionMesh::sendPush(uint8_t code, const uint8_t *data, size_t len)
 {
-	if (!_serial || !_serial->isConnected()) {
+	if (!bbsReplying() && (!_serial || !_serial->isConnected())) {  /* ZTC */
 		return;
 	}
 
@@ -1078,6 +1081,9 @@ void CompanionMesh::onCommandDataRecv(const ContactInfo &contact, mesh::Packet *
 		contact.name, sender_timestamp, text);
 
 	markConnectionActive(contact);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: replies to the BBS modem's commands */
+	if (bbsModemTakeCliReply(contact, sender_timestamp, text)) return;
+#endif
 	queueMessage(contact, TXT_TYPE_CLI_DATA, pkt, sender_timestamp, nullptr, 0, text);
 	pushMsgWaiting();
 	{
@@ -1470,6 +1476,9 @@ void CompanionMesh::onContactResponse(const ContactInfo &contact, const uint8_t 
 {
 	LOG_DBG("onContactResponse: len=%d from contact", len);
 	if (len < 4) return;  // Need at least 4-byte tag
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: responses to the BBS modem's requests */
+	if (bbsModemTakeResponse(contact, data, len)) return;
+#endif
 
 	uint32_t tag;
 	memcpy(&tag, data, 4);
@@ -1492,7 +1501,7 @@ void CompanionMesh::onContactResponse(const ContactInfo &contact, const uint8_t 
 			// New login response format — start keepalive connection
 			if (len > 5) {
 				uint16_t keep_alive_secs = ((uint16_t)data[5]) * 16;
-				if (keep_alive_secs > 0) {
+				if (keep_alive_secs > 0 && !bbsReplying()) {  /* ZTC: the app's table */
 					startConnection(contact, keep_alive_secs);
 				}
 			}
@@ -1686,6 +1695,9 @@ void CompanionMesh::onTraceRecv(mesh::Packet *packet, uint32_t tag, uint32_t aut
 	memcpy(&buf[i], path_hashes, path_len); i += path_len;
 	memcpy(&buf[i], path_snrs, path_len >> path_sz); i += (path_len >> path_sz);
 	buf[i++] = (int8_t)(packet->getSNR() * 4);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: the BBS modem's trace */
+	if (bbsModemTakeTrace(tag, buf, i)) return;
+#endif
 
 	sendPush(buf[0], &buf[1], i - 1);
 }

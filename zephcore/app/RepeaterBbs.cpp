@@ -798,20 +798,27 @@ void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sen
 				  reply_text, bbs::MAX_REPLY_BYTES + 1, notify_ev, &bot_task);
 	bbsScheduleFlush();
 
-	size_t text_len = strlen(reply_text);
-	if (text_len > 0) {
+	/* A long answer comes as several messages, each one given time to be sent and
+	 * acknowledged before the next. */
+	for (uint32_t delay = reply_delay; reply_text[0] != '\0';) {
 		uint32_t ts = getRTCClock()->getCurrentTimeUnique();
 		if (ts == sender_timestamp) ts++;
 		memcpy(temp, &ts, 4);
 		temp[4] = (TXT_TYPE_PLAIN << 2);
 		mesh::Packet *reply = createDatagramFrom(_bbs_id, PAYLOAD_TYPE_TXT_MSG,
-							 peer.id, secret, temp, 5 + text_len);
-		if (reply) {
-			if (peer.out_path_len == OUT_PATH_UNKNOWN) {
-				sendFloodReply(reply, reply_delay, packet->getPathHashSize());
-			} else {
-				sendDirect(reply, peer.out_path, peer.out_path_len, reply_delay);
-			}
+							 peer.id, secret, temp, 5 + strlen(reply_text));
+		if (!reply) {
+			break;
+		}
+		const uint32_t airtime = _radio->getEstAirtimeFor(reply->getRawLength());
+		if (peer.out_path_len == OUT_PATH_UNKNOWN) {
+			sendFloodReply(reply, delay, packet->getPathHashSize());
+		} else {
+			sendDirect(reply, peer.out_path, peer.out_path_len, delay);
+		}
+		delay += 2 * airtime + BBS_RESPONSE_DELAY_MS;
+		if (!_bbs_engine.nextPart(reply_text, bbs::MAX_REPLY_BYTES + 1)) {
+			break;
 		}
 	}
 

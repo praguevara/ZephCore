@@ -1,7 +1,8 @@
 /*
  * SPDX-License-Identifier: MIT
  * Zephtacore: the companion's BBS modem, a second BLE GATT service that carries
- * @B1: direct messages for a BBS client (helpers/bbs/BbsModemFraming.h).
+ * @B1: direct messages and repeater commands for a BBS client
+ * (helpers/bbs/BbsModemFraming.h).
  */
 
 #include "CompanionMesh.h"
@@ -9,12 +10,14 @@
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)
 
 #include <adapters/ble/ZephyrBLE.h>
-#include <helpers/bbs/BbsModemFraming.h>
 #include <stdio.h>
 #include <string.h>
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_DECLARE(zephcore_companion, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
+
+/* How long the modem's commands can still claim a mesh response. */
+static constexpr int64_t BBS_ANSWER_WAIT_MS = 60000;
 
 bool CompanionMesh::bbsModemTakeMessage(const ContactInfo &contact, mesh::Packet *pkt,
 					uint32_t sender_timestamp, const char *text)
@@ -51,6 +54,149 @@ int CompanionMesh::contactIndexOf(const ContactInfo &contact)
 	return -1;
 }
 
+bool CompanionMesh::bbsModemSend(uint32_t session, const uint8_t *data, size_t len)
+{
+	uint8_t frame[MAX_FRAME_SIZE];
+	const size_t n = bbs::encodeCompanion(frame, sizeof(frame), data, len);
+	return n && zephcore_ble_bbs_send(session, frame, n);
+}
+
+/* Until bbsModemLeave(), the pending slots are the modem's and writeFrame()
+ * answers the modem, so neither link touches the other's requests. */
+void CompanionMesh::bbsModemEnter(uint32_t session)
+{
+	_bbs_reply = session;
+	bbsModemSwapPending();
+}
+
+void CompanionMesh::bbsModemLeave()
+{
+	bbsModemSwapPending();
+	_bbs_reply = 0;
+}
+
+void CompanionMesh::bbsModemSwapPending()
+{
+	auto swap = [](uint32_t &a, uint32_t &b) {
+		const uint32_t held = a;
+		a = b;
+		b = held;
+	};
+	swap(_pending_login, _bbs_pending.login);
+	swap(_pending_status, _bbs_pending.status);
+	swap(_pending_telemetry, _bbs_pending.telemetry);
+	swap(_pending_discovery, _bbs_pending.discovery);
+	swap(_pending_req, _bbs_pending.req);
+}
+
+bool CompanionMesh::bbsModemAwaiting() const
+{
+	return _bbs_owner && _bbs_owner == zephcore_ble_bbs_session() &&
+	       k_uptime_get() < _bbs_answer_by;
+}
+
+/* Calls the handlers directly: handleCmdFrame() would also reach the v-contact's
+ * local CLI. */
+void CompanionMesh::bbsModemCommand(uint32_t session, const uint8_t *data, size_t len)
+{
+	if (session != _bbs_owner) {
+		_bbs_owner = session;
+		_bbs_pending = {};
+		_bbs_trace_tag = 0;
+		_bbs_cli_waiting = false;
+	}
+	bbsModemEnter(session);
+	if (!bbs::isTunnelAllowed(data, len)) {
+		writeErrFrame(ERR_UNSUPPORTED);
+		bbsModemLeave();
+		return;
+	}
+	if (data[0] != CMD_SEND_SELF_ADVERT) {
+		_bbs_answer_by = k_uptime_get() + BBS_ANSWER_WAIT_MS;
+	}
+	switch (data[0]) {
+	case CMD_SEND_TXT_MSG:
+		if (len >= 13) {
+			memcpy(_bbs_cli_peer, &data[7], sizeof(_bbs_cli_peer));
+			_bbs_cli_waiting = true;
+		}
+		handleCmdSendTxtMsg(data, len);
+		break;
+	case CMD_SEND_TRACE_PATH:
+		if (len >= 5) {
+			memcpy(&_bbs_trace_tag, &data[1], sizeof(_bbs_trace_tag));
+		}
+		handleCmdSendTracePath(data, len);
+		break;
+	case CMD_SEND_SELF_ADVERT:
+		handleCmdSendSelfAdvert(data, len);
+		break;
+	case CMD_SEND_LOGIN:
+		handleCmdSendLogin(data, len);
+		break;
+	case CMD_SEND_STATUS_REQ:
+		handleCmdSendStatusReq(data, len);
+		break;
+	case CMD_SEND_BINARY_REQ:
+		handleCmdSendBinaryReq(data, len);
+		break;
+	}
+	bbsModemLeave();
+}
+
+bool CompanionMesh::bbsModemTakeResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len)
+{
+	if (bbsReplying() || !bbsModemAwaiting() ||
+	    !bbs::answersModem(_bbs_pending, _pending_req, _pending_telemetry, contact.id.pub_key,
+			       data, len)) {
+		return false;
+	}
+	bbsModemEnter(_bbs_owner);
+	onContactResponse(contact, data, len);
+	bbsModemLeave();
+	return true;
+}
+
+bool CompanionMesh::bbsModemTakeTrace(uint32_t tag, const uint8_t *frame, size_t len)
+{
+	if (!_bbs_trace_tag || tag != _bbs_trace_tag || !bbsModemAwaiting()) {
+		return false;
+	}
+	_bbs_trace_tag = 0;
+	bbsModemSend(_bbs_owner, frame, len);
+	return true;
+}
+
+/* A CLI reply has no tag: the next one from the node the modem commanded is its. */
+bool CompanionMesh::bbsModemTakeCliReply(const ContactInfo &contact, uint32_t sender_timestamp,
+					 const char *text)
+{
+	if (!_bbs_cli_waiting || !bbsModemAwaiting() ||
+	    memcmp(contact.id.pub_key, _bbs_cli_peer, sizeof(_bbs_cli_peer)) != 0) {
+		return false;
+	}
+	_bbs_cli_waiting = false;
+	uint8_t frame[MAX_FRAME_SIZE - 1];
+	const size_t len = bbs::encodeCliReply(frame, sizeof(frame), contact.id.pub_key,
+					       sender_timestamp, text);
+	bbsModemSend(_bbs_owner, frame, len);
+	return true;
+}
+
+/* The next contact as a full record, or the chunk that ends the listing. */
+size_t CompanionMesh::bbsModemContactRecord(uint8_t *out, size_t cap, int &next)
+{
+	ContactInfo ci;
+	while (next < getNumContacts()) {
+		if (getContactByIdx(next++, ci) && ci.type != ADV_TYPE_NONE) {
+			uint8_t record[CONTACT_FRAME_SIZE];
+			const size_t len = serializeContact(record, ci, PACKET_CONTACT);
+			return bbs::encodeCompanion(out, cap, record, len);
+		}
+	}
+	return bbs::encodeContactsChunkHeader(out, cap, true);
+}
+
 /* Queues contact chunks while the modem's TX queue takes them; the cursor
  * moves only past a chunk the queue accepted. A full queue resumes on the
  * next modem event (TX complete); a lost client ends the listing. */
@@ -63,7 +209,8 @@ void CompanionMesh::bbsModemPump()
 		}
 		uint8_t chunk[MAX_FRAME_SIZE];
 		int next = _bbs_contacts_next;
-		size_t n = bbs::buildContactsChunk(
+		size_t n = _bbs_contacts_full ? bbsModemContactRecord(chunk, sizeof(chunk), next)
+					      : bbs::buildContactsChunk(
 			chunk, sizeof(chunk), _bbs_contacts_next, getNumContacts(), 4,
 			[this](int i, uint8_t pk6[6], uint8_t &type, char *name) {
 				ContactInfo ci;
@@ -80,7 +227,7 @@ void CompanionMesh::bbsModemPump()
 			return;
 		}
 		_bbs_contacts_next = next;
-		if (chunk[1]) {
+		if (chunk[0] == bbs::MODEM_EVT_CONTACTS && chunk[1]) {
 			_bbs_contacts_session = 0;
 		}
 	}
@@ -104,8 +251,14 @@ void CompanionMesh::handleBbsModemFrame(uint32_t session, const uint8_t *data, s
 
 	if (op == bbs::MODEM_CMD_LIST_CONTACTS) {
 		_bbs_contacts_next = 0;
+		_bbs_contacts_full = len > 1 && data[1] == bbs::MODEM_CONTACTS_FULL;
 		_bbs_contacts_session = session;
 		bbsModemPump();
+		return;
+	}
+
+	if (op == bbs::MODEM_CMD_COMPANION) {
+		bbsModemCommand(session, data + 1, len - 1);
 		return;
 	}
 
