@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import sys
 import tempfile
 import time
 
@@ -61,17 +62,26 @@ def test_relay(case, monkeypatch, tmp_path):
 	candidate = Path(os.environ["ZTC_UF2"]).resolve()
 	official = lab / "official.uf2"
 	zephyr = case not in ("official", "isolated")
-	bin_dir = lab / "MeshBench.app/Contents/MacOS"
+	home = tmp_path / "home"
+	if sys.platform == "linux":
+		bin_dir = lab / "meshbench"
+		binary = bin_dir / "meshbench"
+		emulator, = bin_dir.glob("renode_*-portable/renode")
+		monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+		cache = home / ".cache/meshbench"
+	else:
+		bin_dir = lab / "MeshBench.app/Contents/MacOS"
+		binary = bin_dir / "meshbench-bin"
+		emulator = bin_dir / "renode"
+		cache = home / "Library/Caches/meshbench"
 	out = lab / "results" / case
 	out.mkdir(parents=True, exist_ok=True)
 	(out / "events.json").unlink(missing_ok=True)
-	home = tmp_path / "home"
-	cache = home / "Library/Caches/meshbench"
 	nodes = cache / "nodefs"
 	shutil.copytree(lab / "s140-6.1.1", cache / "softdevice/s140-6.1.1")
 	monkeypatch.setenv("HOME", str(home))
-	monkeypatch.setenv("RAK_RENODE", str(bin_dir / "renode"))
-	renode = Path(__file__).with_name("renode") if zephyr else bin_dir / "renode"
+	monkeypatch.setenv("RAK_RENODE", str(emulator))
+	renode = Path(__file__).with_name("renode") if zephyr else emulator
 	monkeypatch.setenv("MESHBENCH_RENODE", str(renode))
 	monkeypatch.setenv("MESHBENCH_RENODE_SUPPORT", str(lab / "support" if zephyr else bin_dir / "renode-support"))
 	images = {"Alice": official, "Bob": official, "Relay": candidate if zephyr else official}
@@ -80,7 +90,7 @@ def test_relay(case, monkeypatch, tmp_path):
 	}, indent=2))
 	try:
 		with tempfile.TemporaryDirectory(dir="/tmp") as sock, (out / "engine.log").open("w") as log:
-			with Workbench.headless(binary=str(bin_dir / "meshbench-bin"),
+			with Workbench.headless(binary=str(binary),
 					socket=f"{sock}/mb.sock", stderr=log) as wb:
 				run_mesh(wb, nodes, images, case, zephyr, out)
 	finally:

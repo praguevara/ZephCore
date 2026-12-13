@@ -2,16 +2,24 @@
 
 ## Phase 1 — run the checks
 
-[The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 for Apple
-silicon and Python 3.12. It runs three Renode processes per case. No board, flashing, system install
+[The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 on Linux x86_64 or
+Apple silicon with Python 3.12. It runs three Renode processes per case. No board, flashing, system install
 or GUI is needed. Use a short scratch path without spaces. The first run downloads MeshBench, the
 official MeshCore 1.14.1 RAK4631 repeater and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
 checks the SHA-256 of every download before use. The Nordic licence stays beside the extracted HEX.
+
+On Ubuntu 24.04 install the runtime dependencies before preparing the lab.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1 curl unzip patch libdigest-sha-perl
+```
 
 From the repository root, point ZTC_UF2 at the actual repeater artifact. The build recipe below uses
 the seeded Zephyr workspace. If you already have the UF2, skip the build and export its absolute path.
 
 ```bash
+# On the seeded macOS workspace only
 source "$HOME/zephyr-seed/env.sh"
 row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep '^rak4631|repeater|zephtacore|')
 IFS='|' read -r board role variant confs rest <<< "$row"
@@ -58,7 +66,8 @@ Python client, console provisioning and flash layout before trusting results.
 
 [Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
 to master and manual dispatch. The informational meshbench-build job builds the manifest row on Ubuntu.
-The meshbench-relay job downloads that UF2 on macOS and runs the same pytest command. Both use
+The meshbench-relay job downloads that UF2 on macOS by default. Select meshbench_linux on manual
+dispatch to run the same suite on Ubuntu 24.04 x64 with the Linux bundle instead. Both use
 continue-on-error. Existing host checks remain mandatory where previously required. Publication in
 build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
 published release bytes. Inspect individual steps and download meshbench-rak4631 and meshbench-results
