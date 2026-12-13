@@ -1,0 +1,193 @@
+# MeshBench relay tests and release testing spike
+
+## Phase 1 — run the checks
+
+[The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 for Apple
+silicon and Python 3.12. It runs three Renode processes per case. No board, flashing, system install
+or GUI is needed. Use a short scratch path without spaces. The first run downloads MeshBench, the
+official MeshCore 1.14.1 RAK4631 repeater and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
+checks the SHA-256 of every download before use. The Nordic licence stays beside the extracted HEX.
+
+From the repository root, point ZTC_UF2 at the actual repeater artifact. The build recipe below uses
+the seeded Zephyr workspace. If you already have the UF2, skip the build and export its absolute path.
+
+```bash
+source "$HOME/zephyr-seed/env.sh"
+row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep '^rak4631|repeater|zephtacore|')
+IFS='|' read -r board role variant confs rest <<< "$row"
+west build -b "$board" zephcore --pristine -d build-meshbench -- -DEXTRA_CONF_FILE="$confs"
+export ZTC_UF2="$PWD/build-meshbench/zephyr/zephyr.uf2"
+```
+
+```bash
+export ZTC_LAB=$(mktemp -d /tmp/ztc-meshbench.XXXXXX)
+python3.12 -m venv "$ZTC_LAB/venv"
+source "$ZTC_LAB/venv/bin/activate"
+python -m pip install -r tests/meshbench/requirements.txt
+bash tests/meshbench/prepare.sh "$ZTC_LAB"
+python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
+```
+
+Keep the two exported variables and virtual environment to rerun pytest. To focus on one case append
+`-k candidate`. Without ZTC_LAB the optional tests skip during ordinary collection. Every case gets a
+fresh HOME, flash and socket. Run sequentially. Results under `$ZTC_LAB/results/<case>/` include hashes,
+engine log, console and emulator logs, and the event window if reached. A new run reuses those output
+names. Keep the report and results together before repeating a failure.
+
+| Case | Expected observation |
+| --- | --- |
+| candidate, repeat | Two separate boots of the supplied UF2. One Alice flood reaches Bob through Relay per boot. |
+| off | Same image and links with forwarding disabled. Relay receives the flood, Bob does not. |
+| isolated | All official images with Alice cut off from both other nodes. Only Alice transmits the test message. |
+| official | All official images, wildcard floods permitted. The two-hop control must work. |
+
+The tests verify every UF2 payload against the emulator flash dump. Automatic provisioning is disabled.
+One loaded run of the spike client showed a peer boot banner without its provisioning commands. The suite
+waits for each banner and checks the replies to explicit name and clock commands on official nodes. It observes 35 seconds of engine time after Alice accepts the advert command.
+A new packet ID must carry the same message ID from Relay to Bob. The suite also checks firmware
+flood counters. A later retransmission by Bob can return to Relay. The count of deliveries to Bob
+is checked separately. Compare message IDs within one case only.
+
+[The Renode wrapper](../../tests/meshbench/renode) only changes the generated Relay platform in
+candidate runs. [The SAADC patch](../../tests/meshbench/saadc.patch) applies to a scratch copy of
+the emulator support files. Both all-official controls use the original emulator configuration.
+When upgrading MeshBench, recheck the platform template, INTEN implementation, pinned hashes,
+Python client, console provisioning and flash layout before trusting results.
+
+### GitHub Actions
+
+[Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
+to master and manual dispatch. The informational meshbench-build job builds the manifest row on Ubuntu.
+The meshbench-relay job downloads that UF2 on macOS and runs the same pytest command. Both use
+continue-on-error. Existing host checks remain mandatory where previously required. Publication in
+build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
+published release bytes. Inspect individual steps and download meshbench-rak4631 and meshbench-results
+within seven days. A green workflow alone does not establish that the simulation passed.
+
+## Original investigation and proposed coverage
+
+Use a virtual network for frequent integration checks and retain a small physical bench for release candidates.
+This is a proposal. No release gate should depend on an emulator until a known-good reference passes, a broken
+route fails and repeated runs produce reproducible evidence.
+
+## Coverage by layer
+
+| When | Runner | Evidence |
+| --- | --- | --- |
+| Every PR | Existing host suite, ASan/UBSan, Python harness and web tests | Protocol bytes, parsers, prefs, dispatcher and fake-bus driver tests. Add short parser fuzz runs. |
+| Relevant PRs | Manifest builds | Nordic, ESP32, STM32WL and Linux representatives. Compare RAM, flash and warnings per role. |
+| PRs and nightly | Zephyr native_sim and pytest | Start small networks, then increase load. The [Linux port](../LINUX_NATIVE.md) has TCP and file flash but currently needs physical SPI/GPIO. Investigate a virtual radio boundary and MeshBench radioserver compatibility. |
+| Nightly and release | MeshBench with Renode for nRF52840 and compatible QEMU for ESP32 | Exercise actual release images. Native MeshBench runs host MeshCore and is useful for peers. Validate each board separately. |
+| Release candidates and hardware changes | Dedicated Nordic and ESP32 nodes plus a stable MeshCore peer | Flash once per image. Verify boot, USB, BLE reconnect, RF, sleep, current, reset and persistent data. |
+
+[Renode directly](https://renode.readthedocs.io/en/latest/tutorials/zephyr-ptp-testing.html) offers ELF debugging
+and Robot Framework if the board model needs changes. [Twister](https://docs.zephyrproject.org/latest/develop/test/twister.html)
+can organize device tests. Evaluate BabbleSim separately for BLE. MeshCore-only simulators such as
+[meshcore_sim](https://github.com/matthewdgreen/meshcore_sim) and [mcsim](https://github.com/Brent-A/mcsim)
+cannot establish that a shipped Zephyr driver works.
+
+## Regression plan
+
+1. Make publication depend on host tests for the same SHA. Currently tests.yml runs on PRs and master pushes,
+   while build.yml also builds zephtacore and create-release depends on build jobs alone. Promote the exact
+   tested artifacts by SHA-256. Keep ELFs, configuration, simulator version, topology, seeds, traces and JUnit.
+2. Test direct delivery, relay chains, alternate paths, duplicate suppression, loss of a relay or ACK,
+   simultaneous TX, CAD/backoff, congestion, corrupt frames and RX after sleep. Cover private messages,
+   adverts and companion frames in both directions with official MeshCore, upstream ZephCore and the previous release.
+3. Exercise contact chunks, secret cache, message policy, offline queues, time sync, BBS where enabled,
+   full tables, interrupted writes, corrupt prefs, upgrades, reconnection, timer wrap and sustained traffic.
+4. Compare delivery, p95 latency, duplicates, ACK loss, retransmissions, crashes and resource usage against
+   stable using identical inputs. Block deterministic failures. Measure variance across seeds before setting
+   statistical thresholds or runtime budgets. Simulated RF does not certify receiver sensitivity or timing.
+
+## Phase 0 acceptance
+
+Use the RAK4631 repeater zephtacore manifest row. Import the UF2 without automatic provisioning
+([dialect none](https://meshbench.github.io/docs/firmware-integration.html)). Check boot address 0x26000,
+console (USB CDC ACM), SPI instance, SX1262 IRQs and matching RF settings. The
+[emulator](https://meshbench.github.io/docs/emulation.html) documents 28 KiB persistence at 0xED000.
+[Our layout](../../zephcore/boards/common/nrf52_partitions_sdv6.dtsi) needs 16 KiB NVS at 0xD0000 and
+128 KiB LittleFS at 0xD4000. Do not infer upgrade or persistence safety from this run.
+
+Isolate official MeshCore A and B. Verify no direct delivery, then a positive control with an official
+repeater. Substitute the candidate without changing the links. Require a fresh A packet, correlated RX and TX
+at the candidate and a single B delivery with the relay path. Disable the relay and repeat with a fresh packet.
+Archive traces and repeat via the [headless test interface](https://meshbench.github.io/docs/testing.html).
+
+## Phase 0 experiment (2026-12-13)
+
+On macOS arm64, use the [bundled v0.5.0 release](https://github.com/MeshBench/meshbench/releases/tag/v0.5.0)
+(dmg SHA-256 `e772c2832ab2bce72f1c59fe6e4713e1f8fb55142129b397b6a67502f744122a`).
+Run Contents/MacOS/meshbench-bin directly. The meshbench wrapper launches the GUI. Use the matching Python
+client (the v0.5.0 tag still needs the packaging workflow's version stamp). Use separate HOME directories
+for independent runs. Fetch Nordic s140 6.1.1 from MeshBench Resources. The official image downloaded with
+`meshbench-bin firmware -get RAK_4631/repeater` was repeater-v1.14.1-467959c,
+SHA-256 `cf3fafb6863e46b23b06eb2a37164903a1f9ae9b9dff008bf7e91d66f7026fe3`.
+
+Build from 0693a0e7 with Zephyr add26c03d61f469481fefca6256da82a3aff831a and SDK 1.0.1 in a seeded workspace.
+
+```sh
+source "$HOME/zephyr-seed/env.sh"
+python3 zephcore/scripts/board_manifest.py matrix nrf | grep 'rak4631|repeater'
+west build -b rak4631 zephcore --pristine -- \
+  '-DEXTRA_CONF_FILE=boards/common/repeater.conf;boards/common/zephtacore.conf'
+shasum -a 256 build/zephyr/zephyr.uf2
+```
+
+Measured 346032 B flash, 107748 B RAM. The 692224-byte UF2 began at 0x26000 and had SHA-256
+`d34f0ed3299b88266ad6de1e77e1667b28bf69a2c5d00ad6d4e28fbe0b2ef12c`.
+All candidate runs used this image unchanged. No physical board was flashed.
+
+### Emulator findings
+
+* Stock profile reached the Zephyr banner. In the generated zephyr.dts the SX1262 uses legacy SPI1 at
+  0x40004000, IRQ 4, NSS P1.10 and DIO1 P1.15. MeshBench attached it to SPIM3 at 0x4002F000 and logged
+  the application's SPI accesses as unhandled twi1 operations. For Relay only, unregister twi1 after
+  twim.repl, change radiospi in node.repl to 0x40004000 with easyDMA false and route its interrupt to nvic@4.
+* With SPI fixed, Renode logged an unhandled SAADC write of 0x23 at offset 0x300 followed by TASKS_START
+  and no sample. CPU samples resolved to the Zephyr idle loop. The bundled NRF52840_SAADC.cs implements
+  INTENSET/CLR only. In an isolated support directory, implement INTEN at 0x300 as read/write of the same
+  interrupt mask with UpdateInterrupt on write. The same image then reached the repeater CLI.
+* DWT CYCCNT reads at 0xE0001004 are unmodelled. The stage 4 and 6 timing health checks reported constant
+  deltas. The firmware continued with mixed sources. Never reuse simulated identities in production.
+* Pin all three imported builds via set_firmware(..., apply=False) before starting. Confirm node.resc and
+  the flash image for every node. In an earlier run asynchronous pinning left native processes running
+  despite the reported firmware labels. Discard that run. An engine RX event alone does not prove that the
+  Zephyr driver consumed a packet.
+* Default ZephtaCore was SF7 CR4/6, official peers SF8 CR4/5. Use the local CLI command
+  `tempradio 869.618,62.5,8,5,10`. The console reports the saved parameters on get radio. The SPI trace
+  shows SetModulationParams changing from 8B 07 03 02 00 to 8B 08 03 01 00.
+
+### Isolated relay result
+
+**Phase 0 passed with two emulator adaptations.** Three Renode RAK_4631 nodes, Alice and Bob on the
+official UF2 above. Use Workbench.headless with a blank project. Place simple repeaters at latitude 56.19
+and longitudes -3.18, -3.17 and -3.16 (Alice, Relay, Bob). Before sim.start use
+`wb.call("link.pin", {"a":"Alice","b":"Bob","loss_db":200})` and pin both relay legs at 95 dB.
+Send `advert` once through Alice's USB console after provisioning. All times below are engine milliseconds.
+The repeated identity and timestamp in separate fresh environments produced the same message ID
+4343985557155318990. Correlate within one run only. The relay's own startup advert is a different message.
+
+| Run | Alice TX | Relay RX | Relay TX | Bob RX from Relay |
+| --- | ---: | ---: | ---: | ---: |
+| Candidate 1 | 38880 | 40044 | 40140 | 41304 |
+| Candidate 2 | 43100 | 44264 | 44410 | 45574 |
+| Candidate with set repeat off, confirmed by get repeat | 39740 | 40904 | none | none |
+| Official peers with Alice to Relay also at 200 dB | 37840 | none | none | none |
+| Official repeater with forwarding explicitly enabled | 45370 | 46534 | 53940 | 55104 |
+
+The first run carried 116 bytes in packet 2 and 117 in packet 3. In the second run, packets 3 and 4
+carried the same message. Bob later forwarded it as packet 5. There was exactly one delivery to Bob in
+each enabled run and none directly from Alice. The second candidate's stats-packets reported flood_rx=1
+and flood_tx=1. Bob reported flood_rx=1. With repeat off those three counters were 1, 0 and 0 respectively.
+For each of the five checks, compare every 256-byte UF2 payload against each node's flash_00026000.bin
+at the UF2 target address minus 0x26000. The comparisons passed for all 15 loads.
+
+An initial all-official run saw Relay RX only. The positive control above used `set repeat on`,
+`region allowf *`, `region save` and a longer observation window. Those changes were combined, so the
+first miss cannot be attributed to one of them. Version 1.14.1 rejected the automatic flood.max.advert
+setting. Do not rely on that setting. The timings are observations, not comparative performance figures.
+
+The phase 0 scripts used wall-clock observation windows and checked recorded events after the runs.
+Phase 1 above supersedes that procedure. Private messages, persistence, BLE, real RF and other boards
+remain untested by this suite.

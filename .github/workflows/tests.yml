@@ -25,3 +25,69 @@ jobs:
       - run: python3 tests/run.py run --sanitize
       - run: python3 -m unittest discover -s tests/harness_tests -v
       - run: node --test tests/web/*.test.*
+
+  # ZTC: Informational RAK4631 checks, independent of release publication.
+  meshbench-build:
+    continue-on-error: true
+    outputs:
+      artifact: ${{ steps.uf2.outputs.artifact-id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a
+        with:
+          app-path: zephcore
+          toolchains: arm-zephyr-eabi
+          sdk-version: 1.0.1
+          enable-ccache: 'false'
+      - name: Build the RAK4631 repeater manifest row
+        run: |
+          row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep '^rak4631|repeater|zephtacore|')
+          IFS='|' read -r board role variant confs rest <<< "$row"
+          west build -b "$board" zephcore --pristine -- -DEXTRA_CONF_FILE="$confs"
+          sha256sum build/zephyr/zephyr.uf2
+      - id: uf2
+        uses: actions/upload-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: build/zephyr/zephyr.uf2
+          if-no-files-found: error
+          retention-days: 7
+
+  meshbench-relay:
+    needs: meshbench-build
+    if: needs.meshbench-build.outputs.artifact != ''
+    continue-on-error: true
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - name: Run three-node relay tests
+        env:
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_UF2: ${{ github.workspace }}/firmware/zephyr.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+  # End ZTC
