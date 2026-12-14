@@ -9,7 +9,7 @@ de los roles. La revisión de la BBS no actualiza la pila de radio.
 
 Solo los repetidores con partición `bbs` habilitada pueden alojar la BBS.
 `ZEPHCORE_REPEATER_BBS` exige ambas condiciones en `Kconfig.zephtacore`.
-La evaluación de una BBS reducida en nRF se refiere al RAK4631 repetidor.
+La evaluación de una BBS reducida en nRF se limita a imágenes de repetidor.
 Las medidas de Companion solo sirven para evaluar el cliente.
 
 ## Compilaciones de manifiesto
@@ -31,6 +31,29 @@ de 0x7c6000 llegan hasta NVS en 0xf9c000. El mapa de la V4.3 usa dos de 0x5c0000
 y dedica el intervalo 0xb90000–0xf9c000 a la BBS. Adoptarlo exige actualizar
 MCUboot por USB y verificar el cambio de mapa en todos los roles. El firmware
 actual conserva el mapa de la V4.
+
+## Experimento de compilación con BBS reducida para repetidores nRF52840
+
+Se usaron fragmentos temporales fuera del manifiesto. El mapa de producción no
+cambia. Se reservan los últimos 160 KiB de la aplicación para un volumen LittleFS
+independiente en `[0xa8000, 0xd0000)` con `bbs_filesystem.dtsi`. Se mantienen
+NVS, /lfs, UF2 y el inicio de programa de cada SoftDevice. El perfil usa los mínimos
+de Kconfig, con 8 usuarios, 4 sesiones, 2 tablones locales de 8 mensajes, 8 correos,
+8 entradas de muro, 2 encuestas y 2 boletines. Sin multimedia ni feeds. La ventana
+de sincronización sigue siendo de 32 entradas por tablón compartido.
+
+| Repetidor | Aplicación | Flash sin / con BBS (bytes) | RAM sin / con BBS (bytes) |
+|---|---|---:|---:|
+| T1000-E SD v7 | 0x27000, 516 KiB | 315744 / 385140 | 109476 / 135204 |
+| RAK4631 SD v6 | 0x26000, 520 KiB | 346648 / 415856 | 107748 / 133412 |
+
+Ambos enlazan. Esta prueba no valida montaje, capacidad útil, desgaste ni consumo
+en ejecución. Antes de ofrecer un perfil común opcional, probar llenado, rotación,
+sincronización, corte de corriente y actualización con datos reales de prueba.
+Una imagen de otro rol o versión con el mapa anterior podría escribir a partir de
+0xa8000 y destruir la BBS. Verificar que todas las imágenes de cambio de rol
+respeten el límite y que el cargador conserve el volumen. Hasta entonces mantener
+las imágenes de producción sin BBS en estas placas.
 
 ## Antes de publicar
 
