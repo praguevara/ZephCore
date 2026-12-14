@@ -36,6 +36,7 @@ struct ChatMesh : BaseChatMesh {
     void onChannelMessageRecv(const mesh::GroupChannel&, mesh::Packet*, uint32_t, const char*) override {}
     uint8_t onContactRequest(const ContactInfo&, uint32_t, const uint8_t*, uint8_t, uint8_t*) override { return 0; }
     void onContactResponse(const ContactInfo&, const uint8_t*, uint8_t) override {}
+    bool shouldOverwriteWhenFull() const override { return true; }
     bool forward = false;
     bool allowPacketForward(const mesh::Packet*) override { return forward; }
 };
@@ -123,4 +124,23 @@ TEST(secondary_mac_fail_once, "ZTC-CHAT-005", "A packet both identities fail to 
     radio.incoming.push_back(raw);
     mesh.loop();
     CHECK(calls == 2 * mesh::MacFailThrottle::BUDGET);           // the budget is spent: no more decrypts
+}
+
+TEST(bbs_service_retention, "ZTC-CHAT-006", "Rooms and BBS contacts survive replacement until 72 hours after local reception")
+{
+	ChatFixture f;
+	f.mesh.begin();
+	ContactInfo c{};
+	c.lastmod = f.rtc.now - 3 * 86400u + 1;
+	for (unsigned i = 0; i < MAX_CONTACTS; ++i) {
+		c.type = i % 4 == 0 ? ADV_TYPE_ROOM : ADV_TYPE_CHAT;
+		strcpy(c.name, i % 4 == 1 ? "ZBBS-Hill" : i % 4 == 2 ? "Hill BBS [Priv]" : "Hill BBS [RO]");
+		c.id.pub_key[0] = i + 1;
+		CHECK(f.mesh.addContact(c));
+	}
+	c.type = ADV_TYPE_CHAT;
+	strcpy(c.name, "new");
+	CHECK(!f.mesh.addContact(c));
+	f.rtc.now++;
+	CHECK(f.mesh.addContact(c));
 }
