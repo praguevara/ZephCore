@@ -19,17 +19,84 @@
 
 namespace bbs {
 
+/* Lengths include both terminators. Only the populated part of each string is stored. */
+template<class T> struct PackedMessage {
+	static constexpr size_t prefix = offsetof(T, text) - HANDLE_MAX - 1;
+	uint8_t metadata[prefix];
+	uint8_t name_len;
+	uint8_t text_len;
+	char strings[HANDLE_MAX + POST_TEXT_MAX + 2];
+
+	void encode(const T& value, const char* name)
+	{
+		memcpy(metadata, &value, prefix);
+		name_len = strlen(name) + 1;
+		text_len = strlen(value.text) + 1;
+		memcpy(strings, name, name_len);
+		memcpy(strings + name_len, value.text, text_len);
+	}
+
+	size_t size() const { return prefix + 2 + name_len + text_len; }
+
+	bool lengthsValid() const
+	{
+		return name_len && name_len <= HANDLE_MAX + 1 && text_len && text_len <= POST_TEXT_MAX + 1;
+	}
+
+	template<class Reader> bool read(Reader readBytes, T& value, char* name)
+	{
+		return readBytes(this, prefix + 2) && lengthsValid() &&
+		       readBytes(strings, name_len + text_len) && decode(size(), value, name);
+	}
+
+	bool decode(size_t available, T& value, char* name) const
+	{
+		if (available < prefix + 2 || !lengthsValid() || size() > available ||
+		    strings[name_len - 1] || strings[name_len + text_len - 1]) return false;
+		value.clear();
+		memcpy(&value, metadata, prefix);
+		memcpy(name, strings, name_len);
+		memcpy(value.text, strings + name_len, text_len);
+		return value.valid <= 1;
+	}
+};
+
 struct PostKey {
-	uint16_t slot;
-	uint8_t pinned;
-	uint8_t valid;
+	uint32_t offset : 30;
+	uint32_t pinned : 1;
+	uint32_t valid : 1;
 	uint32_t seq;
+};
+
+struct SharedEntry {
+	SharedPost post;
+	uint32_t seq;
+	uint8_t hidden;
+	uint8_t pinned;
+};
+
+/* Only one board is active on the main thread. Each scan starts a new member lifetime. */
+union BoardScratch {
+	PostKey keys[MAX_POSTS_PER_BOARD];
+	SharedEntry entries[SHARED_POSTS];
+
+	PostKey* local()
+	{
+		keys[0].seq = 0;
+		return keys;
+	}
+
+	SharedEntry* shared()
+	{
+		entries[0].seq = 0;
+		return entries;
+	}
 };
 
 class Backend {
 public:
 	virtual ~Backend() = default;
-	/* The backend owns one index, valid until the next scan. */
+	virtual BoardScratch& scratch() = 0;
 	virtual PostKey* readPostKeys(const char* path, uint16_t count) = 0;
 	virtual bool ensureDir(const char* rel_dir) = 0;
 	virtual bool exists(const char* rel_path) = 0;
@@ -42,7 +109,7 @@ public:
 	 * new header and record in the same atomic replacement. */
 	virtual bool replaceRecord(const char* rel_path, const void* head, size_t head_len,
 				   uint32_t offset, const void* record, size_t record_len,
-				   uint32_t end) = 0;
+				   uint32_t end, size_t removed = 0) = 0;
 	virtual bool writeFileAt(const char* rel_path, uint32_t offset, const void* data, size_t len) = 0;
 	virtual bool removeFile(const char* rel_path) = 0;
 	/* Moves a file in one step, replacing to when it exists. */
@@ -223,12 +290,6 @@ public:
 	void getStats(BbsStats& out) const;
 
 private:
-	struct SharedEntry {
-		SharedPost post;
-		uint32_t seq;
-		uint8_t hidden;
-		uint8_t pinned;
-	};
 	struct SharedHeader {
 		uint32_t magic;
 		uint16_t version;
@@ -241,9 +302,10 @@ private:
 	uint8_t _shared_ids[MAX_BOARDS][SHARED_ID_SIZE];
 	unsigned _shared_faults;
 	SharedHeader _shared_head;
-	SharedEntry _shared_entries[SHARED_POSTS];
+	SharedEntry* _shared_entries = nullptr;
 
 	void loadSharedBoards();
+	bool unpackShared(size_t bytes);
 	bool readShared(uint8_t board);
 	bool writeShared(uint8_t board);
 	int listShared(uint8_t board, int page, int per_page, BoardPost* posts,

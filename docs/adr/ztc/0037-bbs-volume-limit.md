@@ -1,5 +1,7 @@
 # ztc ADR 0037 — Bound local post files by the mounted volume
 
+The variable record format in ztc ADR 0038 supersedes the fixed record counts below.
+
 A local post update atomically replaces a complete board file, so a second
 copy must fit while the original still exists. Keep the existing record format
 and share free blocks between boards. Never reserve a full file up front.

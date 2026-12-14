@@ -108,7 +108,8 @@ Per `AGENTS.md`, firmware code **never checks board or SoC names**:
 
 ### 3.3 `/bbs/` File Layout & Wear Leveling
 
-Every file starts with a 16-byte `FileHeader` (`magic`, `version` = 3, `record_size`, `count`, `next_id`); a file
+Local board and mail files use variable-length records (ztc ADR 0038). Shared boards use a separate v2 header.
+Each local board file starts with a 16-byte `FileHeader` (`magic`, `version` = 3, `record_size`, `count`, `next_id`); a file
 whose header or size does not match the build is never loaded or rewritten: the BBS does not start and the log
 names the file. The one exception is a phase 1 `users.dat` (version 2, smaller `UserRecord`): it is read record by
 record, widened with zeroed new fields and saved at once as version 3.
@@ -118,10 +119,10 @@ record, widened with zeroed new fields and saved at once as version 3.
   `lang`, `notify`, `last_seen`, ELO, door score and the day's door points. Banned users and SysOps are never
   evicted.
 - `/bbs/boards.dat` — up to `CONFIG_ZEPHCORE_BBS_MAX_BOARDS` `BoardMeta` (id 1-255, name, post count, next seq).
-- `/bbs/boards/b<id>.dat` — one per board: header plus a ring of fixed-size `BoardPost` records.
-  The mount geometry determines how many records fit within the atomic replacement budget,
+- `/bbs/boards/b<id>.dat` — one per board: header plus length-prefixed local posts.
+  The mount geometry and message lengths determine how many records fit within the atomic replacement budget,
   bounded by `CONFIG_ZEPHCORE_BBS_MAX_POSTS_PER_BOARD`. See [ztc ADR 0037](../adr/ztc/0037-bbs-volume-limit.md).
-- `/bbs/mail.dat` — header plus up to `CONFIG_ZEPHCORE_BBS_MAX_MAIL` `MailRecord`s for every recipient (unread
+- `/bbs/mail.dat` — header plus up to `CONFIG_ZEPHCORE_BBS_MAX_MAIL` packed mails across all recipients (unread
   flag, sender, recipient, text). Only read mail is replaced when it is full; one sender may hold `MAX_MAIL/8`
   unread mails.
 - `/bbs/wall.dat`, `/bbs/polls.dat`, `/bbs/bulletins.dat` — the wall ring

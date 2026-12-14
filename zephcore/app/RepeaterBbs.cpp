@@ -87,7 +87,18 @@ public:
 		}
 		size_t total = 0;
 		while (ok && total < len) {
-			ssize_t r = fs_read(&f, (uint8_t *)out + total, len - total);
+			ssize_t r;
+#if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+			/* Flash I/O must not depend on external RAM while the cache is off. */
+			if (out == &scratch()) {
+				uint8_t buf[256];
+				r = fs_read(&f, buf, MIN(sizeof(buf), len - total));
+				if (r > 0) memcpy((uint8_t *)out + total, buf, r);
+			} else
+#endif
+			{
+				r = fs_read(&f, (uint8_t *)out + total, len - total);
+			}
 			if (r < 0) {
 				ok = false;
 				break;
@@ -102,34 +113,43 @@ public:
 		return ok;
 	}
 
-	bbs::PostKey *readPostKeys(const char *rel_path, uint16_t count) override
+	bbs::BoardScratch &scratch() override
 	{
-		/* The main thread indexes one board. Flash reads go to internal stack memory. */
-		static bbs::PostKey keys[bbs::MAX_POSTS_PER_BOARD]
+		static bbs::BoardScratch workspace
 #if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
 			__attribute__((section(".ext_ram.bss.bbs_index")))
 #endif
 			;
+		return workspace;
+	}
+
+	bbs::PostKey *readPostKeys(const char *rel_path, uint16_t count) override
+	{
+		auto *keys = scratch().local();
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
 		struct fs_file_t file;
 		fs_file_t_init(&file);
 		if (fs_open(&file, full, FS_O_READ) < 0) return nullptr;
 		bool ok = fs_seek(&file, sizeof(bbs::FileHeader), FS_SEEK_SET) == 0;
+		uint32_t offset = sizeof(bbs::FileHeader);
+		auto read = [&](void* data, size_t len) {
+			while (len) {
+				ssize_t n = fs_read(&file, data, len);
+				if (n <= 0) return false;
+				data = (uint8_t*)data + n;
+				len -= n;
+			}
+			return true;
+		};
 		for (uint16_t i = 0; ok && i < count; ++i) {
 			bbs::BoardPost post;
-			size_t read = 0;
-			while (read < sizeof(post)) {
-				ssize_t n = fs_read(&file, (uint8_t *)&post + read, sizeof(post) - read);
-				if (n <= 0) {
-					ok = false;
-					break;
-				}
-				read += n;
-			}
-			if (ok) keys[i] = {i, post.pinned, post.valid, post.seq};
+			bbs::PackedMessage<bbs::BoardPost> packed;
+			ok = packed.read(read, post, post.author_name) && post.pinned <= 1;
+			if (ok) keys[i] = {offset, post.pinned, post.valid, post.seq};
+			offset += ok ? packed.size() : 0;
 		}
-		return fs_close(&file) == 0 && ok ? keys : nullptr;
+		return fs_close(&file) == 0 && ok && offset == fileSize(rel_path) ? keys : nullptr;
 	}
 
 	bool replaceFile(const char *rel_path, const void *head, size_t head_len,
@@ -137,17 +157,17 @@ public:
 	{
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
-		Parts parts = {{head, body}, {head_len, body_len}};
+		Parts parts = {{head, body}, {head_len, body_len}, body == &scratch()};
 		return zephcore_fs_atomic_write(full, writeParts, &parts, "bbs");
 	}
 
 	bool replaceRecord(const char *rel_path, const void *head, size_t head_len,
 			   uint32_t offset, const void *record, size_t record_len,
-			   uint32_t end) override
+			   uint32_t end, size_t removed) override
 	{
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
-		RecordUpdate update{full, head, head_len, offset, record, record_len, end};
+		RecordUpdate update{full, head, head_len, offset, record, record_len, end, removed};
 		return zephcore_fs_atomic_write(full, writeRecord, &update, "bbs");
 	}
 
@@ -234,6 +254,7 @@ private:
 		const void *record;
 		size_t record_len;
 		uint32_t end;
+		size_t removed;
 	};
 
 	static bool copyRange(struct fs_file_t *from, struct fs_file_t *to, uint32_t off, size_t length)
@@ -253,7 +274,7 @@ private:
 	static bool writeRecord(struct fs_file_t *file, void *ctx)
 	{
 		const auto &u = *static_cast<const RecordUpdate *>(ctx);
-		const uint32_t tail = u.offset + u.record_len;
+		const uint32_t tail = u.offset + (u.removed ? u.removed : u.record_len);
 		struct fs_file_t source;
 		fs_file_t_init(&source);
 		if (fs_open(&source, u.path, FS_O_READ) < 0) return false;
@@ -267,6 +288,7 @@ private:
 	struct Parts {
 		const void *data[2];
 		size_t len[2];
+		bool shared;
 	};
 
 	static bool writeParts(struct fs_file_t *file, void *ctx)
@@ -274,6 +296,17 @@ private:
 		const Parts *parts = (const Parts *)ctx;
 
 		for (int i = 0; i < 2; i++) {
+#if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+			if (i == 1 && parts->shared) {
+				uint8_t buf[256];
+				for (size_t pos = 0; pos < parts->len[i]; pos += sizeof(buf)) {
+					size_t len = MIN(sizeof(buf), parts->len[i] - pos);
+					memcpy(buf, (const uint8_t *)parts->data[i] + pos, len);
+					if (fs_write(file, buf, len) != (ssize_t)len) return false;
+				}
+				continue;
+			}
+#endif
 			if (parts->len[i] > 0 &&
 			    fs_write(file, parts->data[i], parts->len[i]) != (ssize_t)parts->len[i]) {
 				return false;
@@ -1103,12 +1136,13 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 		} else if (strcmp(name, "stats") == 0 && *val == '\0') {
 			bbs::BbsStats st;
 			_bbs_store.getStats(st);
-			snprintf(reply, cap, "> u=%u b=%u p=%u m=%u w=%u sess=%u fs=%u/%uK limit=%u",
+			snprintf(reply, cap, "> u=%u b=%u p=%u m=%u w=%u sess=%u fs=%u/%uK full=%u idx=%u",
 				 (unsigned)st.users, (unsigned)st.boards, (unsigned)st.posts,
 				 (unsigned)st.mail, (unsigned)st.wall,
 				 (unsigned)_bbs_engine.activeSessionCount(),
 				 (unsigned)(st.fs_used_bytes / 1024),
-				 (unsigned)(st.fs_total_bytes / 1024), (unsigned)st.local_post_limit);
+				 (unsigned)(st.fs_total_bytes / 1024), (unsigned)st.local_post_limit,
+				 (unsigned)bbs::MAX_POSTS_PER_BOARD);
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 		} else if (strcmp(name, "media") == 0 && *val == '\0') {
 			formatMediaList(_bbs_store, reply, cap);

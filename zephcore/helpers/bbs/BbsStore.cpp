@@ -14,6 +14,18 @@ namespace bbs {
 
 namespace {
 
+constexpr uint16_t PACKED_BOARD = 0xb001;
+constexpr uint16_t PACKED_MAIL = 0xb002;
+
+template<class T>
+size_t readMessage(Backend* backend, const char* path, uint32_t offset, T& out, char* name)
+{
+	PackedMessage<T> packed;
+	size_t got = 0;
+	if (!backend->readFile(path, offset, &packed, sizeof(packed), &got)) return 0;
+	return packed.decode(got, out, name) ? packed.size() : 0;
+}
+
 /* Keep room for an atomic replacement and two filesystem blocks at 90% usage. */
 uint16_t localPostLimit(uint32_t total, uint32_t block)
 {
@@ -259,6 +271,20 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 		}
 	}
 	if (!ensureMailHeader(hdr)) {
+		_failed_file = "mail.dat";
+		return false;
+	}
+	uint32_t mail_end = sizeof(hdr);
+	for (unsigned i = 0; i < hdr.count; ++i) {
+		MailRecord mail;
+		size_t len = readMessage(_backend, "mail.dat", mail_end, mail, mail.from_name);
+		if (!len) {
+			_failed_file = "mail.dat";
+			return false;
+		}
+		mail_end += len;
+	}
+	if (mail_end != _backend->fileSize("mail.dat")) {
 		_failed_file = "mail.dat";
 		return false;
 	}
@@ -689,7 +715,7 @@ int BbsStore::addBoard(const char* name)
 
 	char path[32];
 	boardPath(b.id, path, sizeof(path));
-	const FileHeader hdr = emptyHeader(sizeof(BoardPost));
+	const FileHeader hdr = emptyHeader(PACKED_BOARD);
 	if (!_backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0)) {
 		b.clear();
 		return -1;
@@ -770,6 +796,37 @@ uint8_t BbsStore::findSharedBoard(const uint8_t* id) const
 	return 0;
 }
 
+/* Expand backwards so unread data fits in the same array as the decoded entries. */
+bool BbsStore::unpackShared(size_t bytes)
+{
+	const auto* data = reinterpret_cast<const uint8_t*>(_shared_entries);
+	uint16_t offsets[SHARED_POSTS];
+	size_t pos = 0;
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		if (bytes - pos < 2) return false;
+		offsets[i] = pos;
+		const unsigned a = data[pos], t = data[pos + 1];
+		if (!a || a > HANDLE_MAX + 1 || !t || t > POST_TEXT_MAX + 1) return false;
+		pos += 8 + offsetof(SharedPost, author) + a + t;
+		if (pos > bytes || data[pos - 1] || data[pos - t - 1]) return false;
+	}
+	if (pos != bytes) return false;
+	for (unsigned i = _shared_head.count; i > 0; --i) {
+		const auto* src = data + offsets[i - 1];
+		SharedEntry e{};
+		memcpy(&e.seq, src + 2, 4);
+		e.hidden = src[6];
+		e.pinned = src[7];
+		if (e.hidden > 1 || e.pinned > 1) return false;
+		memcpy(&e.post, src + 8, offsetof(SharedPost, author));
+		const auto* name = src + 8 + offsetof(SharedPost, author);
+		memcpy(e.post.author, name, src[0]);
+		memcpy(e.post.text, name + src[0], src[1]);
+		_shared_entries[i - 1] = e;
+	}
+	return true;
+}
+
 bool BbsStore::readShared(uint8_t board)
 {
 	char path[24];
@@ -777,16 +834,19 @@ bool BbsStore::readShared(uint8_t board)
 	size_t got = 0;
 	if (!_backend->readFile(path, 0, &_shared_head, sizeof(_shared_head), &got) ||
 	    got != sizeof(_shared_head) || _shared_head.magic != SHARED_MAGIC ||
-	    _shared_head.version != 1 || _shared_head.count > SHARED_POSTS ||
+	    _shared_head.version != 2 || _shared_head.count > SHARED_POSTS ||
 	    !_shared_head.next_seq || !_shared_head.name[0] || _shared_head.name[HANDLE_MAX]) return false;
 	const uint8_t empty[SHARED_ID_SIZE]{};
 	const auto* id = sharedBoardId(board);
 	if (!memcmp(_shared_head.id, empty, sizeof(empty)) ||
 	    (id && memcmp(id, _shared_head.id, sizeof(empty)))) return false;
-	const size_t bytes = _shared_head.count * sizeof(SharedEntry);
-	if (_backend->fileSize(path) != sizeof(_shared_head) + bytes) return false;
+	const size_t bytes = _backend->fileSize(path) - sizeof(_shared_head);
+	if (bytes > SHARED_POSTS * sizeof(SharedEntry)) return false;
+	_indexed_board = 0;
+	_shared_entries = _backend->scratch().shared();
 	if (bytes && (!_backend->readFile(path, sizeof(_shared_head), _shared_entries, bytes, &got) ||
 		      got != bytes)) return false;
+	if (!unpackShared(bytes)) return false;
 	for (unsigned i = 0; i < _shared_head.count; ++i) {
 		const auto& e = _shared_entries[i];
 		if (!e.seq || e.seq >= _shared_head.next_seq || !e.post.key.counter ||
@@ -801,8 +861,24 @@ bool BbsStore::writeShared(uint8_t board)
 {
 	char path[24];
 	sharedPath(board, path);
-	if (!_backend->replaceFile(path, &_shared_head, sizeof(_shared_head), _shared_entries,
-				  _shared_head.count * sizeof(SharedEntry))) return false;
+	auto* data = reinterpret_cast<uint8_t*>(_shared_entries);
+	size_t bytes = 0;
+	for (unsigned j = 0; j < _shared_head.count; ++j) {
+		const SharedEntry e = _shared_entries[j];
+		auto* dst = data + bytes;
+		dst[0] = strlen(e.post.author) + 1;
+		dst[1] = strlen(e.post.text) + 1;
+		memcpy(dst + 2, &e.seq, 4);
+		dst[6] = e.hidden;
+		dst[7] = e.pinned;
+		memcpy(dst + 8, &e.post, offsetof(SharedPost, author));
+		auto* name = dst + 8 + offsetof(SharedPost, author);
+		memcpy(name, e.post.author, dst[0]);
+		memcpy(name + dst[0], e.post.text, dst[1]);
+		bytes += 8 + offsetof(SharedPost, author) + dst[0] + dst[1];
+	}
+	const bool saved = _backend->replaceFile(path, &_shared_head, sizeof(_shared_head), data, bytes);
+	if (!unpackShared(bytes) || !saved) return false;
 	const int i = findBoardIndex(board);
 	if (i >= 0) {
 		_boards[i].post_count = 0;
@@ -829,10 +905,12 @@ int BbsStore::addSharedBoard(const uint8_t* id, const char* name)
 		if (sharedBoardId(board) || (_shared_faults & (1U << i))) continue;
 		_shared_head = {};
 		_shared_head.magic = SHARED_MAGIC;
-		_shared_head.version = 1;
+		_shared_head.version = 2;
 		_shared_head.next_seq = 1;
 		memcpy(_shared_head.id, id, SHARED_ID_SIZE);
 		safeCopy(_shared_head.name, sizeof(_shared_head.name), name);
+		_indexed_board = 0;
+		_shared_entries = _backend->scratch().shared();
 		if (!writeShared(board)) return -1;
 		memcpy(_shared_ids[i], id, SHARED_ID_SIZE);
 		*meta = {};
@@ -945,12 +1023,12 @@ bool BbsStore::readBoardHeader(uint8_t board_id, FileHeader& hdr)
 	char path[32];
 	boardPath(board_id, path, sizeof(path));
 	if (!_backend->exists(path)) {
-		hdr = emptyHeader(sizeof(BoardPost));
+		hdr = emptyHeader(PACKED_BOARD);
 		return _backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0);
 	}
 	size_t n = 0;
 	return _backend->readFile(path, 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
-	       headerValid(hdr, sizeof(BoardPost)) && hdr.count <= MAX_POSTS_PER_BOARD;
+	       headerValid(hdr, PACKED_BOARD) && hdr.count <= MAX_POSTS_PER_BOARD;
 }
 
 /* One board at a time. Local writes invalidate the index before the next page. */
@@ -1005,23 +1083,6 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	const uint32_t block = _backend->getUsage(used, total);
 	const uint16_t limit = localPostLimit(total, block);
 	if (!limit) return 0;
-	const bool grow = slots < limit && used < total - total / 10;
-	int target_slot = -1;
-	bool replacing = false;
-	if (grow && _boards[bidx].post_count == slots) {
-		target_slot = slots;
-	} else {
-		if (!indexBoard(board_id, path, hdr)) return 0;
-		if (_indexed_count < slots) {
-			target_slot = _post_keys[_indexed_count].slot;
-		} else if (!grow && slots && !_post_keys[slots - 1].pinned) {
-			target_slot = _post_keys[slots - 1].slot;
-			replacing = true;
-		}
-	}
-	if (target_slot < 0) return 0;
-	if (target_slot == slots) ++hdr.count;
-
 	uint32_t seq = _boards[bidx].next_seq;
 	if (!seq) seq = 1;
 	if (seq == UINT32_MAX) return 0;
@@ -1036,11 +1097,29 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	safeCopy(post.author_name, sizeof(post.author_name), author_name ? author_name : "anon");
 	safeCopy(post.text, sizeof(post.text), text);
 
-	uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)target_slot * sizeof(BoardPost));
-	if (!_backend->replaceRecord(path, &hdr, sizeof(hdr), ofs, &post, sizeof(post),
-				     sizeof(hdr) + hdr.count * sizeof(post))) {
-		return 0;
+	PackedMessage<BoardPost> packed;
+	packed.encode(post, post.author_name);
+	const uint32_t end = _backend->fileSize(path);
+	if (end < sizeof(hdr)) return 0;
+	const uint32_t budget = total / 10 - 2 * block;
+	uint32_t ofs = end;
+	size_t removed = 0;
+	bool replacing = false;
+	if (_boards[bidx].post_count < slots || slots >= MAX_POSTS_PER_BOARD ||
+	    end + packed.size() > budget || used >= total - total / 10) {
+		if (!slots || !indexBoard(board_id, path, hdr)) return 0;
+		replacing = _indexed_count == slots;
+		const auto& key = _post_keys[replacing ? slots - 1 : _indexed_count];
+		if (key.pinned) return 0;
+		ofs = key.offset;
+		BoardPost old;
+		removed = readMessage(_backend, path, ofs, old, old.author_name);
+		if (!removed || ofs + removed > end || end - removed + packed.size() > budget) return 0;
+	} else {
+		++hdr.count;
 	}
+	if (!_backend->replaceRecord(path, &hdr, sizeof(hdr), ofs, &packed, packed.size(),
+				     removed ? end : end + packed.size(), removed)) return 0;
 
 	_indexed_board = 0;
 	if (!replacing) ++_boards[bidx].post_count;
@@ -1075,10 +1154,7 @@ int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost*
 	int start = (page - 1) * per_page;
 	int out_n = 0;
 	for (int i = start; i < count && out_n < per_page; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)keys[i].slot * sizeof(BoardPost));
-		size_t got = 0;
-		if (_backend->readFile(path, ofs, &out_posts[out_n], sizeof(BoardPost), &got) &&
-		    got == sizeof(BoardPost)) {
+		if (readMessage(_backend, path, keys[i].offset, out_posts[out_n], out_posts[out_n].author_name)) {
 			out_n++;
 		}
 	}
@@ -1093,10 +1169,9 @@ bool BbsStore::findPost(uint8_t board, uint32_t seq, BoardPost& post, char (&pat
 	if (!readBoardHeader(board, hdr) || !indexBoard(board, path, hdr)) return false;
 	for (unsigned i = 0; i < _indexed_count; ++i) {
 		if (_post_keys[i].seq != seq) continue;
-		offset = sizeof(hdr) + (size_t)_post_keys[i].slot * sizeof(post);
-		size_t got = 0;
-		return _backend->readFile(path, offset, &post, sizeof(post), &got) &&
-		       got == sizeof(post) && post.valid && post.seq == seq;
+		offset = _post_keys[i].offset;
+		return readMessage(_backend, path, offset, post, post.author_name) &&
+		       post.valid && post.seq == seq;
 	}
 	return false;
 }
@@ -1119,7 +1194,7 @@ bool BbsStore::deletePost(uint8_t board_id, uint32_t seq, const uint8_t* author)
 	if (author && memcmp(post.author_pub, author, PUBKEY_LEN) != 0) return false;
 	post.clear();
 	_indexed_board = 0;
-	if (!_backend->writeFileAt(path, offset, &post, sizeof(post))) return false;
+	if (!_backend->writeFileAt(path, offset, &post, 2)) return false;
 	auto& count = _boards[findBoardIndex(board_id)].post_count;
 	if (count) --count;
 	return true;
@@ -1134,7 +1209,7 @@ bool BbsStore::togglePin(uint8_t board_id, uint32_t seq, bool& pinned_out)
 	if (!findPost(board_id, seq, post, path, offset)) return false;
 	post.pinned = !post.pinned;
 	_indexed_board = 0;
-	if (!_backend->writeFileAt(path, offset, &post, sizeof(post))) return false;
+	if (!_backend->writeFileAt(path, offset, &post, 2)) return false;
 	pinned_out = post.pinned != 0;
 	return true;
 }
@@ -1145,12 +1220,12 @@ bool BbsStore::ensureMailHeader(FileHeader& hdr)
 {
 	if (!_backend) return false;
 	if (!_backend->exists("mail.dat")) {
-		hdr = emptyHeader(sizeof(MailRecord));
+		hdr = emptyHeader(PACKED_MAIL);
 		return _backend->replaceFile("mail.dat", &hdr, sizeof(hdr), nullptr, 0);
 	}
 	size_t n = 0;
 	return _backend->readFile("mail.dat", 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
-	       headerValid(hdr, sizeof(MailRecord));
+	       headerValid(hdr, PACKED_MAIL) && hdr.count <= MAX_MAIL;
 }
 
 uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
@@ -1165,20 +1240,22 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 
 	int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
 	int free_slot = -1;
+	uint32_t free_ofs = 0, oldest_ofs = 0;
+	size_t free_len = 0, oldest_len = 0;
 	int oldest_read_slot = -1;
 	uint32_t oldest_read_id = 0xFFFFFFFFu;
 	int unread_from_sender = 0;
 
 	uint32_t id = hdr.next_id ? hdr.next_id : 1;
 	MailRecord tmp;
+	uint32_t cursor = sizeof(hdr);
 	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
-		size_t got = 0;
-		if (!_backend->readFile("mail.dat", ofs, &tmp, sizeof(tmp), &got) || got != sizeof(tmp)) {
-			return 0;
-		}
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "mail.dat", ofs, tmp, tmp.from_name);
+		if (!len) return 0;
+		cursor += len;
 		if (!tmp.valid) {
-			if (free_slot < 0) free_slot = i;
+			if (free_slot < 0) { free_slot = i; free_ofs = ofs; free_len = len; }
 			continue;
 		}
 		if (tmp.id >= id && tmp.id < UINT32_MAX) id = tmp.id + 1;
@@ -1187,6 +1264,8 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 		} else if (tmp.id < oldest_read_id) {
 			oldest_read_id = tmp.id;
 			oldest_read_slot = i;
+			oldest_ofs = ofs;
+			oldest_len = len;
 		}
 	}
 
@@ -1219,11 +1298,14 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 	safeCopy(rec.from_name, sizeof(rec.from_name), from_name ? from_name : "anon");
 	safeCopy(rec.text, sizeof(rec.text), text);
 
-	uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)target_slot * sizeof(MailRecord));
-	if (!_backend->replaceRecord("mail.dat", &hdr, sizeof(hdr), ofs, &rec, sizeof(rec),
-				     sizeof(hdr) + hdr.count * sizeof(rec))) {
-		return 0;
-	}
+	if (cursor != _backend->fileSize("mail.dat")) return 0;
+	PackedMessage<MailRecord> packed;
+	packed.encode(rec, rec.from_name);
+	const bool append = target_slot == slots;
+	const uint32_t ofs = append ? cursor : (free_slot >= 0 ? free_ofs : oldest_ofs);
+	const size_t removed = append ? 0 : (free_slot >= 0 ? free_len : oldest_len);
+	if (!_backend->replaceRecord("mail.dat", &hdr, sizeof(hdr), ofs, &packed, packed.size(),
+				     append ? cursor + packed.size() : cursor, removed)) return 0;
 	_next_mail_id = hdr.next_id;
 	e = MailError::None;
 	return id;
@@ -1237,11 +1319,13 @@ uint16_t BbsStore::countUnreadMail(const uint8_t* to_pub)
 	int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
 	uint16_t cnt = 0;
 	MailRecord tmp;
+	uint32_t cursor = sizeof(hdr);
 	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
-		size_t got = 0;
-		if (_backend->readFile("mail.dat", ofs, &tmp, sizeof(tmp), &got) &&
-		    got == sizeof(tmp) && tmp.valid && tmp.unread &&
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "mail.dat", ofs, tmp, tmp.from_name);
+		if (!len) return 0;
+		cursor += len;
+		if (tmp.valid && tmp.unread &&
 		    memcmp(tmp.to_pub, to_pub, PUBKEY_LEN) == 0) {
 			cnt++;
 		}
@@ -1259,20 +1343,22 @@ int BbsStore::listInboxPage(const uint8_t* to_pub, int page, int per_page, MailR
 	if (!ensureMailHeader(hdr)) return 0;
 
 	struct Key {
-		uint16_t slot;
+		uint32_t offset;
 		uint32_t id;
 	};
 	Key keys[MAX_MAIL];
 	int count = 0;
 	int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
 	MailRecord tmp;
+	uint32_t cursor = sizeof(hdr);
 	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
-		size_t got = 0;
-		if (_backend->readFile("mail.dat", ofs, &tmp, sizeof(tmp), &got) &&
-		    got == sizeof(tmp) && tmp.valid &&
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "mail.dat", ofs, tmp, tmp.from_name);
+		if (!len) return 0;
+		cursor += len;
+		if (tmp.valid &&
 		    memcmp(tmp.to_pub, to_pub, PUBKEY_LEN) == 0) {
-			keys[count++] = Key{(uint16_t)i, tmp.id};
+			keys[count++] = Key{ofs, tmp.id};
 		}
 	}
 
@@ -1294,10 +1380,7 @@ int BbsStore::listInboxPage(const uint8_t* to_pub, int page, int per_page, MailR
 	int start = (page - 1) * per_page;
 	int out_n = 0;
 	for (int i = start; i < count && out_n < per_page; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)keys[i].slot * sizeof(MailRecord));
-		size_t got = 0;
-		if (_backend->readFile("mail.dat", ofs, &out_mail[out_n], sizeof(MailRecord), &got) &&
-		    got == sizeof(MailRecord)) {
+		if (readMessage(_backend, "mail.dat", keys[i].offset, out_mail[out_n], out_mail[out_n].from_name)) {
 			out_n++;
 		}
 	}
@@ -1310,15 +1393,17 @@ bool BbsStore::readMail(const uint8_t* to_pub, uint32_t mail_id, MailRecord& out
 	FileHeader hdr{};
 	if (!ensureMailHeader(hdr)) return false;
 	int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
+	uint32_t cursor = sizeof(hdr);
 	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
-		size_t got = 0;
-		if (_backend->readFile("mail.dat", ofs, &out, sizeof(out), &got) &&
-		    got == sizeof(out) && out.valid && out.id == mail_id &&
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "mail.dat", ofs, out, out.from_name);
+		if (!len) return 0;
+		cursor += len;
+		if (out.valid && out.id == mail_id &&
 		    memcmp(out.to_pub, to_pub, PUBKEY_LEN) == 0) {
 			if (out.unread) {
 				out.unread = 0;
-				_backend->writeFileAt("mail.dat", ofs, &out, sizeof(out));
+				_backend->writeFileAt("mail.dat", ofs, &out, 2);
 			}
 			return true;
 		}
@@ -1333,14 +1418,16 @@ bool BbsStore::deleteMail(const uint8_t* to_pub, uint32_t mail_id)
 	if (!ensureMailHeader(hdr)) return false;
 	int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
 	MailRecord tmp;
+	uint32_t cursor = sizeof(hdr);
 	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
-		size_t got = 0;
-		if (_backend->readFile("mail.dat", ofs, &tmp, sizeof(tmp), &got) &&
-		    got == sizeof(tmp) && tmp.valid && tmp.id == mail_id &&
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "mail.dat", ofs, tmp, tmp.from_name);
+		if (!len) return 0;
+		cursor += len;
+		if (tmp.valid && tmp.id == mail_id &&
 		    memcmp(tmp.to_pub, to_pub, PUBKEY_LEN) == 0) {
 			tmp.clear();
-			return _backend->writeFileAt("mail.dat", ofs, &tmp, sizeof(tmp));
+			return _backend->writeFileAt("mail.dat", ofs, &tmp, 2);
 		}
 	}
 	return false;
@@ -1609,14 +1696,15 @@ void BbsStore::getStats(BbsStats& out) const
 		FileHeader hdr{};
 		size_t n = 0;
 		if (_backend->readFile("mail.dat", 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
-		    headerValid(hdr, sizeof(MailRecord))) {
+		    headerValid(hdr, PACKED_MAIL)) {
 			int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
 			MailRecord tmp;
+			uint32_t cursor = sizeof(hdr);
 			for (int i = 0; i < slots; i++) {
-				uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(MailRecord));
-				size_t got = 0;
-				if (_backend->readFile("mail.dat", ofs, &tmp, sizeof(tmp), &got) &&
-				    got == sizeof(tmp) && tmp.valid) {
+				size_t len = readMessage(_backend, "mail.dat", cursor, tmp, tmp.from_name);
+				if (!len) break;
+				cursor += len;
+				if (tmp.valid) {
 					out.mail++;
 				}
 			}

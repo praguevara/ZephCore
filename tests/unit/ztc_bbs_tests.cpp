@@ -54,18 +54,29 @@ public:
 	}
 
 	unsigned index_reads = 0;
-	bbs::PostKey keys[bbs::MAX_POSTS_PER_BOARD];
+	bbs::BoardScratch workspace;
+	bbs::BoardScratch& scratch() override { return workspace; }
 	bbs::PostKey* readPostKeys(const char* path, uint16_t count) override
 	{
 		++index_reads;
-		for (uint16_t i = 0; i < count; ++i) {
-			bbs::BoardPost post;
+		auto* keys = scratch().local();
+		uint32_t offset = sizeof(bbs::FileHeader);
+		bool ok = true;
+		size_t pos = sizeof(bbs::FileHeader);
+		auto read = [&](void* data, size_t len) {
 			size_t n = 0;
-			if (!readFile(path, sizeof(bbs::FileHeader) + i * sizeof(post), &post, sizeof(post), &n) ||
-			    n != sizeof(post)) return nullptr;
-			keys[i] = {i, post.pinned, post.valid, post.seq};
+			if (!readFile(path, pos, data, len, &n) || n != len) return false;
+			pos += n;
+			return true;
+		};
+		for (uint16_t i = 0; ok && i < count; ++i) {
+			bbs::BoardPost post;
+			bbs::PackedMessage<bbs::BoardPost> packed;
+			ok = packed.read(read, post, post.author_name) && post.pinned <= 1;
+			if (ok) keys[i] = {offset, post.pinned, post.valid, post.seq};
+			offset += ok ? packed.size() : 0;
 		}
-		return keys;
+		return ok && offset == fileSize(path) ? keys : nullptr;
 	}
 
 	std::map<std::string, int> writes;
@@ -84,11 +95,14 @@ public:
 	}
 
 	bool replaceRecord(const char *path, const void *head, size_t head_len,
-			   uint32_t offset, const void *record, size_t record_len, uint32_t end) override
+			   uint32_t offset, const void *record, size_t record_len, uint32_t end, size_t removed) override
 	{
 		if (fail_path == path || unwritable == path) return false;
 		auto updated = files.at(path);
-		updated.resize(end);
+		if (removed) {
+			updated.erase(updated.begin() + offset, updated.begin() + offset + removed);
+			updated.insert(updated.begin() + offset, record_len, 0);
+		} else updated.resize(end);
 		memcpy(updated.data(), head, head_len);
 		if (interrupted_record == path) return false;
 		memcpy(updated.data() + offset, record, record_len);
@@ -3342,10 +3356,12 @@ TEST(bbs_volume_limit, "ZTC-BBS-078", "The local ring grows with the mounted vol
 	const unsigned small = stats.local_post_limit;
 	CHECK(small == (16384 - 8192 - sizeof(bbs::FileHeader)) / sizeof(bbs::BoardPost));
 	const uint8_t alice[32] = {5};
-	for (unsigned i = 1; i <= small; ++i) CHECK(store.addPost(1, alice, "alice", "small", i) == i);
+	const std::string full_name(bbs::HANDLE_MAX, 'a'), full_text(bbs::POST_TEXT_MAX, 'x');
+	for (unsigned i = 1; i <= small; ++i)
+		CHECK(store.addPost(1, alice, full_name.c_str(), full_text.c_str(), i) == i);
 	bool pinned = false;
 	CHECK(store.togglePin(1, 1, pinned) && pinned);
-	CHECK(store.addPost(1, alice, "alice", "rotate", 100) == small + 1);
+	CHECK(store.addPost(1, alice, full_name.c_str(), full_text.c_str(), 100) == small + 1);
 	bbs::BoardPost page[2];
 	CHECK(!store.getPost(1, 2, page[0]));
 	b.capacity = 0;
@@ -3399,4 +3415,92 @@ TEST(bbs_index_truncated, "ZTC-BBS-080", "A truncated local board stops loading 
 	bbs::BbsStore restored;
 	CHECK(!restored.begin(&b, bbs::LANG_EN));
 	CHECK(file == truncated);
+}
+
+TEST(bbs_packed, "ZTC-BBS-081", "Short posts and mail use actual lengths and retain offsets across replacements")
+{
+	MemBackend b;
+	b.capacity = 160 * 1024;
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	const uint8_t user[32] = {5};
+	const std::string text(40, 'x');
+	for (unsigned i = 1; i <= 81; ++i)
+		CHECK(store.addPost(1, user, "12345678", text.c_str(), i) == i);
+	CHECK(b.files.at("boards/b1.dat").size() == sizeof(bbs::FileHeader) + 8100);
+	bool pinned = false;
+	CHECK(store.togglePin(1, 1, pinned) && pinned);
+	CHECK(store.addPost(1, user, "12345678", text.c_str(), 82) == 82);
+	CHECK(store.deletePost(1, 3, user));
+	CHECK(store.addPost(1, user, "a", "tiny", 83) == 83);
+	CHECK(store.sendMail(user, "12345678", user, text.c_str(), 100) == 1);
+	CHECK(b.files.at("mail.dat").size() == sizeof(bbs::FileHeader) + 132);
+	CHECK(store.sendMail(user, "a", user, "next", 101) == 2);
+	CHECK(store.deleteMail(user, 1));
+	CHECK(store.sendMail(user, "a", user, "replacement", 102) == 3);
+	bbs::BbsStore restored;
+	CHECK(restored.begin(&b, bbs::LANG_EN));
+	bbs::BoardPost post;
+	CHECK(restored.getPost(1, 1, post) && post.pinned);
+	CHECK(!restored.getPost(1, 2, post) && !restored.getPost(1, 3, post));
+	CHECK(restored.getPost(1, 81, post) && text == post.text);
+	CHECK(restored.getPost(1, 83, post) && !strcmp(post.text, "tiny"));
+	bbs::MailRecord mail;
+	CHECK(restored.readMail(user, 2, mail) && !strcmp(mail.text, "next"));
+	CHECK(restored.readMail(user, 3, mail) && !strcmp(mail.text, "replacement"));
+}
+
+TEST(bbs_bad_lengths, "ZTC-BBS-082", "Malformed packed strings cannot cause a replacement on reopen")
+{
+	MemBackend b;
+	const uint8_t user[32] = {7};
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	CHECK(store.sendMail(user, "alice", user, "hola", 10) == 1);
+	CHECK(store.addPost(1, user, "bob", "post", 11) == 1);
+	for (const char* path : {"boards/b1.dat", "mail.dat"}) {
+		MemBackend damaged = b;
+		auto& file = damaged.files.at(path);
+		const auto prefix = path[0] == 'b' ? bbs::PackedMessage<bbs::BoardPost>::prefix :
+						     bbs::PackedMessage<bbs::MailRecord>::prefix;
+		file[sizeof(bbs::FileHeader) + prefix] = 255;
+		auto before = file;
+		bbs::BbsStore restored;
+		CHECK(!restored.begin(&damaged, bbs::LANG_EN));
+		CHECK(file == before);
+	}
+}
+
+TEST(bbs_shared_bytes, "ZTC-BBS-083", "Shared boards use byte lengths without reducing the replicated window")
+{
+	MemBackend b;
+	const uint8_t user[32] = {5};
+	const uint8_t id[bbs::SHARED_ID_SIZE] = {17};
+	bbs::BbsStore store;
+	store.setSharedOrigin(user);
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	int board = store.addSharedBoard(id, "Shared");
+	CHECK(board == bbs::SHARED_FIRST_ID);
+	auto& file = b.files.at("boards/s128.dat");
+	const size_t header = file.size();
+	const std::string text(40, 'x');
+	for (unsigned i = 1; i <= 32; ++i)
+		CHECK(store.addPost(board, user, "12345678", text.c_str(), i) == i);
+	CHECK(file.size() == header + 32 * 102);
+	CHECK(store.addPost(1, user, "local", "kept", 1) == 1);
+	bbs::BoardPost local;
+	CHECK(store.getPost(1, 1, local) && !strcmp(local.text, "kept"));
+	CHECK(store.addPost(board, user, "a", "tiny", 33) == 33);
+	CHECK(file.size() == header + 31 * 102 + 59);
+	CHECK(store.getPost(1, 1, local) && !strcmp(local.text, "kept"));
+	CHECK(store.getPost(board, 33, local) && !strcmp(local.text, "tiny"));
+	CHECK(store.getPost(1, 1, local) && !strcmp(local.text, "kept"));
+	bbs::BbsStore restored;
+	CHECK(restored.begin(&b, bbs::LANG_EN));
+	bbs::SharedKey keys[bbs::SHARED_POSTS];
+	CHECK(restored.sharedKeys(board, keys) == 32);
+	bbs::BoardPost post;
+	CHECK(!restored.getPost(board, 1, post));
+	CHECK(restored.getPost(board, 2, post) && text == post.text);
+	CHECK(restored.getPost(board, 33, post) && !strcmp(post.text, "tiny"));
 }

@@ -2,10 +2,10 @@
 
 Keep the published nRF52 images unchanged. An explicit repeater build with
 `bbs_lite.conf` enables the integrated server code and its paired overlay.
-The existing runtime setting defaults to off. Keep eight users and four sessions. Provide three
-board slots, seeding General and Emergency on a clean installation so the
-operator can join a shared board without removing local data. The local index
-has 64 slots. The actual limit depends on the volume (ztc ADR 0037). Shared boards retain the same 32-entry window
+The existing runtime setting defaults to off. Keep eight users and four sessions. Use eight
+board slots, seeding four on a clean installation. This leaves space for
+multiple shared boards on an intermediate peer. The local index
+has 160 slots (ztc ADR 0038). The actual limit depends on the volume (ztc ADR 0037). Shared boards retain the same 32-entry window
 as their peers so synchronization semantics remain unchanged.
 
 On the SD v6/v7 partition layouts, reserve [0xa8000, 0xd0000) for /bbs.

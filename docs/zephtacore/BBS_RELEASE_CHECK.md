@@ -16,7 +16,7 @@ Las medidas de Companion solo sirven para evaluar el cliente.
 
 | Equipo y rol | Resultado | Límite de la prueba |
 |---|---|---|
-| Heltec V4.3 repetidor | Imagen de aplicación de 1.037.892 bytes frente a 1.038.596. DRAM interna de 353.032 frente a 354.720 bytes | Sysbuild y MCUboot. Multimedia desactivada. No se ha flasheado. |
+| Heltec V4.3 repetidor | Flash enlazada de 1.037.908 bytes. DRAM interna de 346.632 frente a 353.032 bytes | Sysbuild y MCUboot. Multimedia desactivada. No se ha flasheado. |
 | RAK4631 Companion | 472.080 bytes de flash y 231.016 de RAM | Cliente. No aloja el servidor. |
 | RAK4631 repetidor | 346.648 bytes de flash y 107.748 de RAM | Sin servidor BBS. Quedan 154.396 bytes de RAM en el mapa de enlace. |
 
@@ -50,7 +50,7 @@ a reinicios. Desactivar el servicio no devuelve el espacio al programa.
 Se reservan los últimos 160 KiB de la aplicación para un volumen LittleFS
 independiente en `[0xa8000, 0xd0000)` con `bbs_filesystem.dtsi`. Se mantienen
 NVS, /lfs, UF2 y el inicio de programa de cada SoftDevice. El perfil admite
-8 usuarios, 4 sesiones, 3 tablones (dos locales iniciales y una plaza libre), 8 correos,
+8 usuarios, 4 sesiones, 8 tablones (cuatro locales iniciales y cuatro plazas libres), 32 correos,
 8 entradas de muro, 2 encuestas y 2 boletines. Sin multimedia ni feeds. La ventana
 de sincronización sigue siendo de 32 entradas por tablón compartido.
 
@@ -58,16 +58,23 @@ de sincronización sigue siendo de 32 entradas por tablón compartido.
 |---|---|---:|---:|
 | T1000-E SD v7 | 0x27000, 516 KiB | 315744 / 385864 | 109476 / 135780 |
 | RAK4631 SD v6 | 0x26000, 520 KiB | 346648 / 416580 | 107748 / 133988 |
-| Pro Micro SX1262 SD v6 | 0x26000, 520 KiB | 346960 / 416896 | 108260 / 134564 |
-| Pro Micro LR2021 SD v6 | 0x26000, 520 KiB | — / 389620 | — / 134564 |
+| Pro Micro SX1262 SD v6 | 0x26000, 520 KiB | 346960 / 417684 | 108260 / 134244 |
+| Pro Micro LR2021 SD v6 | 0x26000, 520 KiB | — / 390408 | — / 134244 |
 
-Los cuatro enlazan. Esta prueba no valida montaje, capacidad útil, desgaste ni consumo
+Las cifras de T1000-E y RAK4631 repetidor corresponden al perfil previo al formato compacto. Las dos Pro Micro se recompilaron con el formato y catálogo definitivos. Esta prueba no valida montaje, capacidad útil, desgaste ni consumo
 en ejecución. Antes de publicar este perfil, probar llenado, rotación,
 sincronización, corte de corriente y actualización con datos reales de prueba.
 Una imagen de otro rol o versión con el mapa anterior podría escribir a partir de
 0xa8000 y destruir la BBS. Verificar que todas las imágenes de cambio de rol
 respeten el límite y que el cargador conserve el volumen. Hasta entonces mantener
 las imágenes de producción sin BBS en estas placas.
+
+## Verificación del formato compacto
+
+Pasaron los 616 casos de host con sanitizadores y 12 casos específicos
+del perfil Lite, incluidos los cinco de sincronización. Se comprobaron los
+rangos de los UF2 de M1, Pro Micro y T1000-E Companion y la aplicación
+firmada dentro de la imagen combinada de V4.3. Sin flasheo ni pruebas de radio.
 
 ## Antes de publicar
 
@@ -177,21 +184,36 @@ en dev. La validación entre equipos físicos sigue pendiente.
 
 ### Capacidad y fijado
 
-`mc.bbs.stats` muestra el uso del volumen y el límite local por tablón.
-El índice admite 64 registros en Lite y 2048 en la completa. No se asigna
-ese espacio en disco al arrancar. Para poder reescribir un archivo entero
-al 90 % de ocupación, cada archivo se limita al 10 % del volumen menos
-dos bloques y la cabecera (ztc ADR 0037). Con bloques de 4096 bytes y
-160 KiB resultan 41 entradas por tablón. El correo Lite tiene su propio
-límite de 8. Quitar juegos sin cambiar el mapa ni el presupuesto de copia
-no aumenta esos límites. El espacio ocupado por datos sí afecta al umbral.
+`mc.bbs.stats` muestra el uso del volumen, la capacidad con mensajes de
+longitud máxima (`full`) y el tamaño del índice (`idx`). Cada tablón local
+crece según los bytes realmente escritos. El presupuesto de reemplazo es
+el 10 % del volumen menos dos bloques. En 160 KiB con bloques de 4096 bytes
+quedan 8176 bytes después de la cabecera. Caben 41 mensajes de longitud máxima
+o 81 con alias de 8 bytes y texto de 40 bytes. El índice permite como máximo
+160 entradas en Lite y 2048 en la completa. No se reserva el archivo entero.
+El correo Lite admite 32 mensajes en total. Los ficheros experimentales
+anteriores no se migran. Ver ztc ADR 0038.
 
 En cada alta local se reutilizan huecos y, al alcanzar el límite o el 90 %
 del volumen, se sustituye el mensaje sin fijar más antiguo del mismo tablón.
-Si están todos fijados o falla la consulta de espacio, se rechaza el alta.
+Si están todos fijados, falla la consulta de espacio o sustituir uno solo
+no libera suficientes bytes, se rechaza el alta.
 El SysOp alterna el fijado con `/sys pin <tablón> <secuencia>`.
 En compartidos el fijado solo ordena la vista local. La sincronización
 conserva su ventana de 32 independientemente de las preferencias locales.
+
+Con 32 publicaciones compartidas de 8 bytes de alias y 40 de texto,
+los registros pasan de 6400 a 3264 bytes sin contar la cabecera. La prueba
+ZTC-BBS-083 también alterna entre un tablón local y uno compartido.
+
+El ThinkNode M1 admite una compilación de ensayo con los máximos completos
+y el mapa interno de Lite. Para reproducirla, usar el destino thinknode_m1,
+los fragmentos repeater.conf y zephtacore.conf y el argumento
+`-DEXTRA_DTC_OVERLAY_FILE="$PWD/zephcore/boards/common/bbs_lite.overlay"`.
+Se midieron 429092 bytes de flash y 175404 de RAM. Compartir el índice
+recupera 6400 bytes de RAM frente a los 181804 del formato compacto
+con buffers independientes. El volumen interno solo tiene 160 KiB.
+Probar montaje y margen para reemplazar el correo antes de usarlo en campo.
 
 La QSPI del ThinkNode M1 ya dedica sus 2 MiB a /ext para datos del nodo.
 Una BBS externa requiere espacio independiente y validar el montaje tras
