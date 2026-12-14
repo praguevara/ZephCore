@@ -253,6 +253,18 @@ def run_companions(wb, nodes, images, out):
 			for source, dest, _ in directions:
 				wb.call("companion.refresh", {"node": source})
 				transcript(source, f"contact: {names[dest]}")
+			# Start the ACK exchange after Alice's autonomous startup broadcast leaves the air.
+			def broadcast_complete():
+				events = wb.events.recent(200)
+				packets = {e.packet_id for e in events if e.kind == "tx" and e.from_ == "Alice"
+					and e.detail.startswith("88 bytes,")}
+				return any(e.packet_id in packets and e.kind == "rx" and e.to == "Bob" for e in events)
+
+			deadline = time.monotonic() + 120
+			while not broadcast_complete():
+				if time.monotonic() >= deadline:
+					pytest.fail("Missing startup broadcast from Alice to Bob")
+				time.sleep(0.25)
 			for source, dest, text in directions:
 				wb.call("console.cli", {"node": source, "command": f"msg {names[dest]} {text}"})
 				transcript(dest, f"message: {text}")

@@ -122,6 +122,16 @@ The test cannot validate the physical button or rescue mode.
 MeshBench sends the clock, radio and power commands on connect. Wait for the three OK responses.
 Frame 128 signals a received advert. Refresh contacts and verify each peer by name before using
 `console.cli msg`. MeshBench matches the confirmation to the ACK identifier in the send response.
+In [the first extended Linux run](https://github.com/xejarque/ZephtaCore/actions/runs/49198491548/job/151352158043),
+Alice transmitted 88 bytes at 40600–41534 ms while Bob transmitted his 22-byte confirmation
+at 40820–41197 ms. Both events were classified as half-duplex misses. Bob showed the message,
+Alice never received its ACK. The candidate schedules NodeInfo at 30 s from arming
+(`MtRelayPort.cpp`). The trace exposes size and time, not the decoded broadcast type.
+For the direct interoperability case, require Bob's reception of Alice's autonomous 88-byte
+frame before starting private traffic. This is specific to the default candidate configuration.
+Review the discriminator if startup traffic changes. There is no retransmission by the test.
+Collision recovery is outside this case.
+
 The test requires both the delivered line for the intended name and text, and the separate receiving
 transcript. Inspect `usb.json` alongside the raw console logs. Local pytest passed both directions
 with the official peer. Native simulation at scale and physical validation remain open.
