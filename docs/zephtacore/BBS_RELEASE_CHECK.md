@@ -151,3 +151,28 @@ de flash y 64 de RAM respecto a la compilación anterior.
    reenvía nada al nuevo destino.
 4. Perder la confirmación de POST y verificar que existe a lo sumo una copia.
    Repetir con correo y bajas. Probar NUS y el módem adicional por separado.
+
+## Lista de la BBS revisada el 14 de diciembre de 2026
+
+Firmware `df5af862` y cliente `fe364c9`. Implementado indica que el código está
+en dev. La validación entre equipos físicos sigue pendiente.
+
+| # | Objetivo | Estado y límites |
+|---|---|---|
+| 1 | Sincronización | Implementada para tablones compartidos y pares autorizados, 32 entradas. Probar convergencia después de una desconexión. |
+| 2 | Aparcar multimedia | Implementado. Se conserva el código, la demo y los archivos previos. |
+| 3 | Capacidad dinámica | Parcial. Se mide /bbs y se rota al 90 % o al límite fijo del tablón. Falta distribuir el espacio libre entre tablones. |
+| 4 | Proteger ZBBS y salas | Implementado durante 72 horas según lastmod para la expulsión automática de contactos. |
+| 5 | Elegir placa y BBS al iniciar | Parcial. La terminal ofrece ambos selectores y :bbs. Web y móvil pueden seleccionar una BBS automáticamente. |
+| 6 | Vecinos por red | Parcial. :mc y :mt en terminal. Falta en la interfaz web y móvil. |
+| 7 | Borrar publicaciones propias | Parcial. Disponible en tablones locales. En compartidos solo hay moderación local del SysOp. |
+| 8 | Más placas | Parcial. Se compilan dos perfiles de repetidor nRF Lite. V4 de 16 MiB pendiente de migración. |
+| 9 | Descubrir BBS | Parcial. Se identifican anuncios y contactos. Falta validar descubrimiento desde una agenda vacía. |
+| 10 | Chat en salas | Parcial. :salas en terminal por NUS. Falta acceso independiente de la BBS y desde web y móvil. |
+| 11 | Avisos en Public | Implementados para publicaciones locales no privadas. Modos excluyentes off, daily y news. Probar recepción y tiempo de aire. |
+| 12 | Paridad entre clientes | Pendiente. Ver 5, 6 y 10. |
+| 13 | Seguridad en nRF | Pendiente de pruebas de almacenamiento, energía, pila, actualizaciones y cambio de rol. |
+
+Los tablones locales tienen un máximo de 64 entradas por defecto y 8 en Lite.
+Si falla la consulta de uso, solo rige el máximo fijo. La rotación no recupera
+espacio de otros tablones y no garantiza espacio temporal para reescribir el archivo.
