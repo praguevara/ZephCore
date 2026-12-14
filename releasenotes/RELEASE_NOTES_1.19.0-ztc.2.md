@@ -6,10 +6,11 @@ Unreleased.
   take the 32 byte key that a new channel gets in the official Meshtastic app. Downgrading to an older firmware
   loses those keys.
 
+- **External flash** supports the full repeater BBS on boards with an enabled `/ext` mount. The service defaults to off and uses `/ext/bbs` when enabled.
 - **BBS routing** returns a path with the ACK on discovery. A missed direct ACK can trigger rediscovery on the next B1 request.
 - **BBS Lite** is an experimental, build-only option for nRF52 SD v6/v7 repeaters. Test builds include Pro Micro SX1262 and experimental LR2021. Normal nRF52 images keep their existing storage layout. Switching images may overwrite BBS data. See the [test plan](../docs/zephtacore/BBS_RELEASE_CHECK.md).
 
-- **Local boards** grow according to the volume size and rotate unpinned posts at 90% usage or the atomic replacement limit. Local and shared posts and mail store only used string bytes. Previous experimental BBS files have no migration. Check `mc.bbs.stats` for full-length capacity and index size. Use `/del <board> <post>` to remove your own local post.
+- **Local boards** grow according to the volume size and rotate unpinned posts at 90% usage or the atomic replacement limit. Local and shared posts and mail store only used string bytes. Previous experimental BBS files have no migration. Check `mc.bbs.stats` for full-length capacity and index size. Use `/del <board> <post>` to remove your own post from the BBS where you published it. Shared withdrawals propagate to updated peers.
 - **Optional announcements** on MeshCore Public count locally submitted posts. Use `mc.bbs.announce daily` or `news`, and `off` to stop. Private BBSes are excluded.
 - **Media** is disabled in release builds. Existing media files remain on disk.
 - **Companions** retain rooms and BBS contacts for 72 hours after their last local update when the contact list fills up.

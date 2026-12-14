@@ -757,7 +757,7 @@ void BbsStore::loadSharedBoards()
 		unsigned valid = 0;
 		for (unsigned j = 0; j < _shared_head.count; ++j) {
 			const auto& entry = _shared_entries[j];
-			if (entry.post.key.counter <= SHARED_MAX_COUNTER && sync::validPostText(entry.post)) {
+			if (sync::validPostText(entry.post)) {
 				_shared_entries[valid++] = entry;
 			}
 		}
@@ -816,8 +816,9 @@ bool BbsStore::unpackShared(size_t bytes)
 		SharedEntry e{};
 		memcpy(&e.seq, src + 2, 4);
 		e.hidden = src[6];
-		e.pinned = src[7];
-		if (e.hidden > 1 || e.pinned > 1) return false;
+		e.pinned = src[7] & 1;
+		e.owned = src[7] >> 1;
+		if (e.hidden > 1 || e.owned > 1) return false;
 		memcpy(&e.post, src + 8, offsetof(SharedPost, author));
 		const auto* name = src + 8 + offsetof(SharedPost, author);
 		memcpy(e.post.author, name, src[0]);
@@ -827,6 +828,14 @@ bool BbsStore::unpackShared(size_t bytes)
 	return true;
 }
 
+/* Local records store the author in the origin field. Never send that key to peers. */
+SharedKey BbsStore::publicKey(const SharedEntry& entry) const
+{
+	SharedKey key = entry.post.key;
+	if (entry.owned) memcpy(key.origin, _shared_head.origin, PUBKEY_LEN);
+	return key;
+}
+
 bool BbsStore::readShared(uint8_t board)
 {
 	char path[24];
@@ -834,7 +843,7 @@ bool BbsStore::readShared(uint8_t board)
 	size_t got = 0;
 	if (!_backend->readFile(path, 0, &_shared_head, sizeof(_shared_head), &got) ||
 	    got != sizeof(_shared_head) || _shared_head.magic != SHARED_MAGIC ||
-	    _shared_head.version != 2 || _shared_head.count > SHARED_POSTS ||
+	    _shared_head.version != 3 || _shared_head.count > SHARED_POSTS ||
 	    !_shared_head.next_seq || !_shared_head.name[0] || _shared_head.name[HANDLE_MAX]) return false;
 	const uint8_t empty[SHARED_ID_SIZE]{};
 	const auto* id = sharedBoardId(board);
@@ -849,10 +858,10 @@ bool BbsStore::readShared(uint8_t board)
 	if (!unpackShared(bytes)) return false;
 	for (unsigned i = 0; i < _shared_head.count; ++i) {
 		const auto& e = _shared_entries[i];
-		if (!e.seq || e.seq >= _shared_head.next_seq || !e.post.key.counter ||
-		    e.post.key.counter == UINT64_MAX || !e.post.text[0] ||
+		if (!e.seq || e.seq >= _shared_head.next_seq || !e.post.key.number() ||
+		    (!e.post.text[0] && (!e.post.key.deleted() || !e.hidden)) ||
 		    e.post.text[POST_TEXT_MAX] || e.post.author[HANDLE_MAX] ||
-		    (i && compare(_shared_entries[i - 1].post.key, e.post.key) <= 0)) return false;
+		    (i && compare(publicKey(_shared_entries[i - 1]), publicKey(e)) <= 0)) return false;
 	}
 	return true;
 }
@@ -870,7 +879,7 @@ bool BbsStore::writeShared(uint8_t board)
 		dst[1] = strlen(e.post.text) + 1;
 		memcpy(dst + 2, &e.seq, 4);
 		dst[6] = e.hidden;
-		dst[7] = e.pinned;
+		dst[7] = e.pinned | (e.owned << 1);
 		memcpy(dst + 8, &e.post, offsetof(SharedPost, author));
 		auto* name = dst + 8 + offsetof(SharedPost, author);
 		memcpy(name, e.post.author, dst[0]);
@@ -905,7 +914,8 @@ int BbsStore::addSharedBoard(const uint8_t* id, const char* name)
 		if (sharedBoardId(board) || (_shared_faults & (1U << i))) continue;
 		_shared_head = {};
 		_shared_head.magic = SHARED_MAGIC;
-		_shared_head.version = 2;
+		_shared_head.version = 3;
+		memcpy(_shared_head.origin, _shared_origin, PUBKEY_LEN);
 		_shared_head.next_seq = 1;
 		memcpy(_shared_head.id, id, SHARED_ID_SIZE);
 		safeCopy(_shared_head.name, sizeof(_shared_head.name), name);
@@ -928,7 +938,7 @@ int BbsStore::sharedKeys(uint8_t board, SharedKey* keys)
 	int count = 0;
 	for (unsigned i = 0; i < _shared_head.count; ++i) {
 		const auto& post = _shared_entries[i].post;
-		if (sync::validPostText(post)) keys[count++] = post.key;
+		if (sync::validPostText(post)) keys[count++] = publicKey(_shared_entries[i]);
 	}
 	return count;
 }
@@ -937,9 +947,10 @@ bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
 {
 	if (!sharedBoardId(board) || !readShared(board)) return false;
 	for (unsigned i = 0; i < _shared_head.count; ++i) {
-		if (compare(_shared_entries[i].post.key, key) != 0) continue;
+		if (compare(publicKey(_shared_entries[i]), key) != 0 || _shared_entries[i].post.key.deleted() != key.deleted()) continue;
 		if (!sync::validPostText(_shared_entries[i].post)) return false;
 		post = _shared_entries[i].post;
+		post.key = publicKey(_shared_entries[i]);
 		return true;
 	}
 	return false;
@@ -947,22 +958,33 @@ bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
 
 BbsStore::Import BbsStore::sharedImport(uint8_t board, const SharedPost& post, uint32_t* seq)
 {
-	if (!sharedBoardId(board) || !post.key.counter || post.key.counter > SHARED_MAX_COUNTER ||
+	return storeShared(board, post, seq, nullptr);
+}
+
+BbsStore::Import BbsStore::storeShared(uint8_t board, const SharedPost& post, uint32_t* seq, const uint8_t* owner)
+{
+	if (!sharedBoardId(board) || !post.key.number() ||
 	    post.text[POST_TEXT_MAX] || post.author[HANDLE_MAX] || !sync::validPostText(post)) return Import::Invalid;
 	if (!readShared(board)) return Import::Io;
-	const uint64_t head = _shared_head.count ? _shared_entries[0].post.key.counter : 0;
-	if (post.key.counter > head && post.key.counter - head > SHARED_MAX_ADVANCE) return Import::Invalid;
+	if (owner && memcmp(_shared_origin, _shared_head.origin, PUBKEY_LEN)) return Import::Invalid;
+	const uint64_t head = _shared_head.count ? _shared_entries[0].post.key.number() : 0;
+	if (post.key.number() > head && post.key.number() - head > SHARED_MAX_ADVANCE) return Import::Invalid;
 	unsigned i = 0;
-	while (i < _shared_head.count && compare(_shared_entries[i].post.key, post.key) > 0) ++i;
-	if (i == SHARED_POSTS ||
-	    (i < _shared_head.count && compare(_shared_entries[i].post.key, post.key) == 0)) {
-		return Import::Unchanged;
+	while (i < _shared_head.count && compare(publicKey(_shared_entries[i]), post.key) > 0) ++i;
+	if (i == SHARED_POSTS) return Import::Unchanged;
+	if (i < _shared_head.count && compare(publicKey(_shared_entries[i]), post.key) == 0) {
+		auto& old = _shared_entries[i];
+		if (!post.key.deleted() || old.post.key.deleted() || old.owned) return Import::Unchanged;
+		old = {post, old.seq, 1, 0, 0};
+		return writeShared(board) ? Import::Stored : Import::Io;
 	}
+	if (!owner && !memcmp(post.key.origin, _shared_head.origin, PUBKEY_LEN)) return Import::Invalid;
 	if (_shared_head.next_seq == UINT32_MAX) return Import::Io;
 	if (_shared_head.count < SHARED_POSTS) ++_shared_head.count;
 	memmove(&_shared_entries[i + 1], &_shared_entries[i],
 		(_shared_head.count - i - 1) * sizeof(SharedEntry));
-	_shared_entries[i] = {post, _shared_head.next_seq++, 0, 0};
+	_shared_entries[i] = {post, _shared_head.next_seq++, (uint8_t)post.key.deleted(), 0, (uint8_t)(owner != nullptr)};
+	if (owner) memcpy(_shared_entries[i].post.key.origin, owner, PUBKEY_LEN);
 	if (!writeShared(board)) return Import::Io;
 	if (seq) *seq = _shared_entries[i].seq;
 	return Import::Stored;
@@ -1058,14 +1080,14 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	if (sharedBoardId(board_id)) {
 		if (!author_pub || !text || !text[0] || !readShared(board_id)) return 0;
 		SharedPost post{};
-		post.key.counter = _shared_head.count ? _shared_entries[0].post.key.counter + 1 : 1;
+		post.key.counter = _shared_head.count ? _shared_entries[0].post.key.number() + 1 : 1;
 		// The transport supplies the local BBS identity for shared posts.
 		memcpy(post.key.origin, _shared_origin, PUBKEY_LEN);
 		post.timestamp = now;
 		safeCopy(post.author, sizeof(post.author), author_name ? author_name : "anon");
 		safeCopy(post.text, sizeof(post.text), text);
 		uint32_t seq;
-		if (sharedImport(board_id, post, &seq) != Import::Stored) return 0;
+		if (storeShared(board_id, post, &seq, author_pub) != Import::Stored) return 0;
 		if (ok) *ok = true;
 		return seq;
 	}
@@ -1186,7 +1208,23 @@ bool BbsStore::getPost(uint8_t board_id, uint32_t seq, BoardPost& out)
 
 bool BbsStore::deletePost(uint8_t board_id, uint32_t seq, const uint8_t* author)
 {
-	if (sharedBoardId(board_id)) return !author && accessShared(board_id, seq, nullptr, nullptr);
+	if (sharedBoardId(board_id)) {
+		if (!author) return accessShared(board_id, seq, nullptr, nullptr);
+		if (!readShared(board_id) || memcmp(_shared_head.origin, _shared_origin, PUBKEY_LEN)) return false;
+		for (unsigned i = 0; i < _shared_head.count; ++i) {
+			auto& e = _shared_entries[i];
+			if (e.seq != seq || !e.owned || e.post.key.deleted() ||
+			    memcmp(e.post.key.origin, author, PUBKEY_LEN)) continue;
+			auto key = publicKey(e);
+			key.counter |= SHARED_DELETED;
+			e = {};
+			e.seq = seq;
+			e.hidden = 1;
+			e.post.key = key;
+			return writeShared(board_id);
+		}
+		return false;
+	}
 	char path[32];
 	uint32_t offset;
 	BoardPost post;

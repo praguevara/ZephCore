@@ -3504,3 +3504,58 @@ TEST(bbs_shared_bytes, "ZTC-BBS-083", "Shared boards use byte lengths without re
 	CHECK(restored.getPost(board, 2, post) && text == post.text);
 	CHECK(restored.getPost(board, 33, post) && !strcmp(post.text, "tiny"));
 }
+
+TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")
+{
+	MemBackend b[3];
+	bbs::BbsStore stores[3];
+	const uint8_t id[bbs::SHARED_ID_SIZE] = {23};
+	const uint8_t origin[32] = {1}, alice[32] = {4}, other[32] = {4, 1};
+	const int board = bbs::SHARED_FIRST_ID;
+	for (unsigned i = 0; i < 3; ++i) {
+		uint8_t key[32] = {static_cast<uint8_t>(i + 1)};
+		stores[i].setSharedOrigin(key);
+		CHECK(stores[i].begin(&b[i], bbs::LANG_EN));
+		CHECK(stores[i].addSharedBoard(id, "Shared") == board);
+	}
+	using I = bbs::BbsStore::Import;
+	CHECK(stores[0].addPost(board, alice, "ana", "hello", 42) == 1);
+	bbs::SharedKey keys[bbs::SHARED_POSTS];
+	CHECK(stores[0].sharedKeys(board, keys) == 1 && !memcmp(keys[0].origin, origin, 32));
+	bbs::SharedPost stale{};
+	CHECK(stores[0].sharedGet(board, keys[0], stale) && !memcmp(stale.key.origin, origin, 32));
+	CHECK(stores[1].sharedImport(board, stale) == I::Stored);
+	CHECK(!stores[1].deletePost(board, 1, alice));
+	CHECK(!stores[0].deletePost(board, 1, other));
+	bbs::SharedPost forged{};
+	forged.key = stale.key;
+	forged.key.counter |= bbs::SHARED_DELETED;
+	CHECK(stores[0].sharedImport(board, forged) == I::Unchanged);
+	CHECK(stores[0].begin(&b[0], bbs::LANG_EN));
+	b[0].fail_path = "boards/s128.dat";
+	CHECK(!stores[0].deletePost(board, 1, alice));
+	b[0].fail_path.clear();
+	CHECK(stores[0].deletePost(board, 1, alice));
+	CHECK(stores[0].sharedKeys(board, keys) == 1 && keys[0].deleted());
+	CHECK(bbs::sync::wants(&stale.key, 1, keys[0]));
+	CHECK(!bbs::sync::wants(keys, 1, stale.key));
+	bbs::SharedPost marker{};
+	CHECK(stores[0].sharedGet(board, keys[0], marker));
+	uint8_t wire[bbs::sync::POST];
+	size_t n = bbs::sync::encodePost(wire, marker);
+	CHECK(n == 6);
+	bbs::SharedPost decoded{};
+	decoded.key = keys[0];
+	CHECK(bbs::sync::decodePost(decoded, wire, n));
+	CHECK(stores[1].sharedImport(board, decoded) == I::Stored);
+	CHECK(stores[1].sharedGet(board, keys[0], marker));
+	CHECK(stores[2].sharedImport(board, marker) == I::Stored);
+	for (int i = 0; i < 3; ++i) {
+		CHECK(stores[i].begin(&b[i], bbs::LANG_EN));
+		CHECK(stores[i].sharedImport(board, stale) == I::Unchanged);
+		bbs::BoardPost post;
+		CHECK(!stores[i].getPost(board, 1, post));
+		CHECK(stores[i].addPost(board, alice, "ana", "next", 43) == 2);
+		CHECK(stores[i].sharedKeys(board, keys) == 2 && keys[0].counter == 2);
+	}
+}

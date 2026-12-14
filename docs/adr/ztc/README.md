@@ -31,3 +31,5 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0037](0037-bbs-volume-limit.md) | Size local board files for atomic replacement and reuse a single index |
 | [0038](0038-bbs-packed-messages.md) | Store local posts, shared posts and private mail by byte length |
 | [0039](0039-meshtastic-aes256-channel-keys.md) | Meshtastic channels with 32 byte keys (AES-256) |
+| [0040](0040-bbs-external-storage.md) | Reuse external LittleFS for the full repeater BBS |
+| [0041](0041-bbs-shared-withdrawal.md) | Propagate shared post withdrawals from their origin |

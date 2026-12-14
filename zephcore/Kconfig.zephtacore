@@ -70,17 +70,25 @@ config ZEPHCORE_REPEATER_ROOM
 	  while retaining full repeater discovery, neighbors and routing.
 	  Controlled at runtime via "mc.room.enable on|off".
 
+config ZEPHCORE_BBS_QSPI
+	def_bool y
+	depends on ZEPHCORE_ROLE_REPEATER && $(dt_nodelabel_enabled,qspi_lfs)
+	depends on !$(dt_nodelabel_enabled,bbs)
+	help
+	  Reuse /ext/bbs on a provisioned external volume. A dedicated BBS
+	  partition takes precedence. The service defaults to off.
+
 config ZEPHCORE_REPEATER_BBS
 	bool "Enable native BBS inside Repeater"
 	depends on ZEPHCORE_ROLE_REPEATER
-	depends on $(dt_nodelabel_enabled,bbs)
+	depends on $(dt_nodelabel_enabled,bbs) || ZEPHCORE_BBS_QSPI
 	default y
 	help
 	  Adds a secondary virtual chat identity (ADV_TYPE_CHAT) inside the
 	  Repeater role hosting a persistent bilingual BBS (boards, private
 	  mail, user directory, node status, bulletins, wall, polls) on the
 	  board's own /bbs LittleFS volume (devicetree node "bbs"); a board
-	  without one has no BBS. Off at runtime until "mc.bbs.enable on".
+	  without one requires the external LittleFS volume. Off at runtime until "mc.bbs.enable on".
 
 if ZEPHCORE_REPEATER_BBS
 

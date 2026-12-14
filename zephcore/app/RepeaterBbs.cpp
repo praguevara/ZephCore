@@ -7,6 +7,7 @@
 #include "RepeaterMesh.h"
 
 #include <adapters/datastore/ZephyrFsUtil.h>
+#include <adapters/datastore/ZephyrFsFormat.h>
 #include <adapters/gps/ZephyrGPSManager.h>
 #include <adapters/sensors/ZephyrEnvSensors.h>
 #include <adapters/sensors/ZephyrSensorManager.h>
@@ -34,8 +35,8 @@ LOG_MODULE_REGISTER(zephcore_bbs, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 #define BBS_TXT_ACK_DELAY_MS     200
 #define BBS_ADVERT_STAGGER_MS    (IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM) ? 60000 : 30000)
 
-static constexpr const char *BBS_MOUNT_POINT = "/bbs";
-static constexpr const char *BBS_ROOT = "/bbs";
+static constexpr const char *BBS_MOUNT_POINT = IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI) ? "/ext" : "/bbs";
+static constexpr const char *BBS_ROOT = IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI) ? "/ext/bbs" : "/bbs";
 
 namespace {
 
@@ -46,8 +47,8 @@ public:
 		if (!zephcore_fs_is_mounted(BBS_MOUNT_POINT)) {
 			return false;
 		}
-		if (!zephcore_fs_exists(BBS_ROOT)) {
-			fs_mkdir(BBS_ROOT);
+		if (!zephcore_fs_exists(BBS_ROOT) && fs_mkdir(BBS_ROOT) != 0) {
+			return false;
 		}
 		if (!rel_dir || !rel_dir[0]) {
 			return true;
@@ -509,7 +510,21 @@ bool RepeaterMesh::bbsBegin()
 		LOG_ERR("BBS: failed to initialize secondary identity");
 		return false;
 	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)
+	FS_FSTAB_DECLARE_ENTRY(DT_NODELABEL(qspi_lfs));
+	auto &ext = FS_FSTAB_ENTRY(DT_NODELABEL(qspi_lfs));
+	const auto flags = ext.flags;
+	ext.flags |= FS_MOUNT_FLAG_NO_FORMAT;
+	const bool mounted = zephcore_fs_mount_ext();
+	ext.flags = flags;
+	if (!mounted) {
+		LOG_ERR("BBS: external volume unavailable");
+		zephcore_fs_ext_power_down();
+		return false;
+	}
+#endif
 	if (!_bbs_store.begin(&s_bbs_backend, _prefs.bbs.default_lang)) {
+		if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) zephcore_fs_ext_power_down();
 		const char *bad = _bbs_store.failedFile();
 		if (bad) {
 			LOG_ERR("BBS: not started, %s/%s cannot be read back and is left as it is", BBS_ROOT, bad);
@@ -1176,6 +1191,7 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 				 bbs::langName(_prefs.bbs.default_lang));
 		} else {
 			_bbs_store.flush();
+			if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) zephcore_fs_ext_power_down();
 			_prefs.bbs.enabled = 0;
 			_bbs_running = false;
 			bbsSyncReset(false);

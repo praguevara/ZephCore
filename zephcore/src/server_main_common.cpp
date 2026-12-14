@@ -727,7 +727,8 @@ int server_main(const ServerRole &role)
 	/* First boot on a volume that is not this role's: erase everything (LittleFS,
 	 * bond NVS, QSPI, and the settings NVS unless it holds a rescue copy).
 	 * Self-limiting: this boot writes the role's data. */
-	if (!data_store.hasRoleData()) {
+	/* ZTC: the external BBS profile reuses a provisioned Companion volume. */
+	if (!IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI) && !data_store.hasRoleData()) {
 		LOG_WRN("Volume holds no data for this role - formatting before first boot");
 		if (!data_store.formatForFirstBoot()) {  /* ZTC: preserves NVS rescue copy */
 			LOG_ERR("First-boot format failed - /lfs is not mounted");

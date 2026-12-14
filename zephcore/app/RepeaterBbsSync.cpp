@@ -457,7 +457,7 @@ void RepeaterMesh::bbsSyncResponse(int index, Op op, const uint8_t* data, size_t
 				bbsSyncFinish("order");
 				return;
 			}
-			if (key.counter && key.counter <= bbs::SHARED_MAX_COUNTER && wants(local, count, key)) {
+			if (key.number() && wants(local, count, key)) {
 				pull.wanted |= 1U << i;
 			}
 		}

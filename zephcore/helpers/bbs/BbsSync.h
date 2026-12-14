@@ -84,13 +84,14 @@ inline size_t encodePost(uint8_t* out, const SharedPost& post)
 
 inline bool validPostText(const SharedPost& post)
 {
+	if (post.key.deleted()) return !post.author[0] && !post.text[0] && !post.timestamp;
 	return post.text[0] && mesh::validUtf8PrefixLength(post.author, sizeof(post.author)) == strlen(post.author) &&
 	       mesh::validUtf8PrefixLength(post.text, sizeof(post.text)) == strlen(post.text);
 }
 
 inline bool decodePost(SharedPost& post, const uint8_t* in, size_t size)
 {
-	if (size < 6 || in[4] > HANDLE_MAX || !in[5] || in[5] > POST_TEXT_MAX ||
+	if (size < 6 || in[4] > HANDLE_MAX || (!in[5] && !post.key.deleted()) || in[5] > POST_TEXT_MAX ||
 	    size != 6U + in[4] + in[5] || memchr(in + 6, 0, size - 6)) return false;
 	post.timestamp = get(in, 4);
 	memset(post.author, 0, sizeof(post.author));
@@ -123,9 +124,9 @@ struct Fragments {
 
 inline bool wants(const SharedKey* local, int count, const SharedKey& candidate)
 {
-	if (count == SHARED_POSTS && compare(local[count - 1], candidate) >= 0) return false;
+	if (count == SHARED_POSTS && compare(local[count - 1], candidate) > 0) return false;
 	for (int i = 0; i < count; ++i) {
-		if (compare(local[i], candidate) == 0) return false;
+		if (compare(local[i], candidate) == 0) return candidate.deleted() && !local[i].deleted();
 	}
 	return true;
 }

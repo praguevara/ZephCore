@@ -73,6 +73,7 @@ struct SharedEntry {
 	uint32_t seq;
 	uint8_t hidden;
 	uint8_t pinned;
+	uint8_t owned;
 };
 
 /* Only one board is active on the main thread. Each scan starts a new member lifetime. */
@@ -296,6 +297,7 @@ private:
 		uint16_t count;
 		uint32_t next_seq;
 		uint8_t id[SHARED_ID_SIZE];
+		uint8_t origin[PUBKEY_LEN];
 		char name[HANDLE_MAX + 1];
 	};
 	uint8_t _shared_origin[PUBKEY_LEN]{};
@@ -305,6 +307,8 @@ private:
 	SharedEntry* _shared_entries = nullptr;
 
 	void loadSharedBoards();
+	SharedKey publicKey(const SharedEntry& entry) const;
+	Import storeShared(uint8_t board, const SharedPost& post, uint32_t* seq, const uint8_t* owner);
 	bool unpackShared(size_t bytes);
 	bool readShared(uint8_t board);
 	bool writeShared(uint8_t board);

@@ -834,7 +834,7 @@ The optional nRF52 SD v6/v7 repeater profile `bbs_lite.conf` reserves 160 KiB at
 
 The Companion remembers the latest direct B1 request on either BLE service. After a missed ACK deadline the next B1 request for the same key and unchanged path uses scoped discovery. The BBS replies to a flooded request with PATH carrying its ACK and learns the reciprocal path. Duplicate timestamps are acknowledged without repeating the command. No autonomous firmware retransmission occurs.
 
-The ZephtaCore native repeater BBS rotates the oldest unpinned local post at 90% volume usage or the volume-based cap ([ztc ADR 0037](adr/ztc/0037-bbs-volume-limit.md)). Local posts, shared entries and mail store strings by length ([ztc ADR 0038](adr/ztc/0038-bbs-packed-messages.md)). One sequential scan builds a reusable local board index in PSRAM where external BSS is available. The local index shares memory with the synchronization buffer. Lite seeds four of eight board slots. Local authors can remove their posts by full identity key. Media storage and transfers are compiled out by default. Optional Public announcements use the repeater maintenance deadline and count local posts only. Companion eviction skips rooms and BBS contacts for 72 hours after their last local update.
+The ZephtaCore native repeater BBS rotates the oldest unpinned local post at 90% volume usage or the volume-based cap ([ztc ADR 0037](adr/ztc/0037-bbs-volume-limit.md)). Local posts, shared entries and mail store strings by length ([ztc ADR 0038](adr/ztc/0038-bbs-packed-messages.md)). One sequential scan builds a reusable local board index in PSRAM where external BSS is available. The local index shares memory with the synchronization buffer. Lite seeds four of eight board slots. Authors can remove local and shared posts by full identity key on the BBS where they posted. Shared withdrawals propagate with deletion markers ([ztc ADR 0041](adr/ztc/0041-bbs-shared-withdrawal.md)). Media storage and transfers are compiled out by default. Optional Public announcements use the repeater maintenance deadline and count local posts only. Companion eviction skips rooms and BBS contacts for 72 hours after their last local update.
 
 The ZephtaCore native repeater BBS also supports opt-in, multi-writer [shared boards over MeshCore](zephtacore/BBS_DESIGN.md#shared-boards-over-lora). Each repeater keeps a bounded local copy and authorizes peers per board.
 
@@ -940,8 +940,10 @@ Full command reference with constraints and remote-admin restrictions: `CLI_comm
 - **External**: Optional LittleFS on QSPI (`/ext`) with auto-migration. The flash is `zephyr,deferred-init` and `/ext` is
   not automounted (`boards/common/qspi-ext.dtsi`): `zephcore_fs_mount_ext()` brings it up on first use, because a
   boot-time probe could beat a cold power rail (first boot after a UF2 update) and silently drop to internal flash.
-  Roles that keep nothing on `/ext` (repeater, room server, observer) put the flash into deep power-down at start-up
-  (`zephcore_fs_ext_power_down()`), with chip-select held high; a factory `erase` resumes it and puts it back
+  Roles that keep nothing on `/ext` put the flash into deep power-down at start-up with chip-select held high.
+  On boards with an enabled external mount, repeaters can store the full BBS under `/ext/bbs`. Enabling it
+  mounts an existing filesystem and disabling it returns the flash to deep power-down
+  ([ztc ADR 0040](adr/ztc/0040-bbs-external-storage.md)).
 - **BLE bonds**: NVS (`storage_partition`, 0xD0000 on nRF52) via Zephyr settings backend (≥1.16.2)
 - **Prefs**: `prefs.json` through upstream's `ConfigSerializer`, with upstream's key names for shared fields and ZephCore's own under `zc` (see §13); the older binary file is read once to migrate and kept
 - **Contacts**: 152-byte records, stored on external flash if available

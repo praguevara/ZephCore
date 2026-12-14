@@ -15,8 +15,8 @@ A default build leaves existing files under `/bbs/media` untouched.
 
 On a local board, use `/del <board> <post>` or `@B1:POST_DEL:<seq>:<board>:<post>`.
 The server checks write access and compares the full sender key with the stored author key.
-Success returns `OK` or an OK frame with payload `deleted`. A shared post has no verified author key.
-Only the existing local SysOp moderation action applies there.
+Success returns `OK` or an OK frame with payload `deleted`. The same command works on a shared board
+when sent to the BBS where the author posted it. The withdrawal then propagates to peers.
 
 ## 1. Vision & Ecosystem Context
 
@@ -102,9 +102,9 @@ existing flash addresses**:
 
 Per `AGENTS.md`, firmware code **never checks board or SoC names**:
 
-- `CONFIG_ZEPHCORE_REPEATER_BBS` depends on the `bbs` devicetree mount (`boards/common/bbs_filesystem.dtsi` over `bbs_partition`). A board without it has no BBS; nothing is stored under `/lfs` apart from `bbs.id`.
-- Any other 8 MB / 16 MB board that defines `bbs_partition` in its `partitions.overlay` automatically inherits the full `/bbs` volume.
-- A full `/bbs` volume can never cause `-ENOSPC` on `/lfs`, protecting repeater `prefs.json`, `self_id`, `_bbs_id`, and `acl`.
+- `CONFIG_ZEPHCORE_REPEATER_BBS` requires the dedicated `bbs` mount or enabled external `qspi_lfs` mount. The dedicated mount takes precedence.
+- Paths below use `/bbs` as the root. External builds use `/ext/bbs` instead and count the entire `/ext` volume for rotation.
+- The repeater keeps its identity and settings on `/lfs`. On external builds, enabling BBS mounts an existing LittleFS volume without formatting. See [ztc ADR 0040](../adr/ztc/0040-bbs-external-storage.md).
 
 ### 3.3 `/bbs/` File Layout & Wear Leveling
 
@@ -409,8 +409,9 @@ The post number is local to the node serving it.
 
 Use `mc.bbs.sync.enable off` to pause all exchanges. Users can still post, and retained posts are sent after
 reactivation. Use `mc.bbs.sync.peer.remove <local-board-number> <key>` to revoke future exchanges with one peer
-for a board. Delivered copies can continue circulating through other authorized links. Deleting a post in a
-shared board only hides it locally. The first release exchanges forum text. See [ztc ADR 0034](../adr/ztc/0034-bbs-shared-boards.md).
+for a board. Delivered copies can continue circulating through other authorized links. SysOp moderation
+hides a post locally. Author withdrawal sends a deletion marker through authorized links and uses a slot
+in the same retention window. Update every peer before testing withdrawals. See [ztc ADR 0041](../adr/ztc/0041-bbs-shared-withdrawal.md).
 
 For the pilot, use three LoRa nodes with only A–B and B–C authorized. Pause synchronization on C, publish at A and C, then resume
 it and compare the retained posts across the three boards. Check local hiding on B and peer revocation once

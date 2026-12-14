@@ -176,8 +176,12 @@ constexpr size_t SHARED_POSTS = 32;
 constexpr uint64_t SHARED_MAX_COUNTER = UINT64_MAX >> 1;
 constexpr uint64_t SHARED_MAX_ADVANCE = uint64_t{1} << 32;
 
+constexpr uint64_t SHARED_DELETED = uint64_t{1} << 63;
+
 struct SharedKey {
 	uint64_t counter;
+	uint64_t number() const { return counter & SHARED_MAX_COUNTER; }
+	bool deleted() const { return (counter & SHARED_DELETED) != 0; }
 	uint8_t origin[PUBKEY_LEN];
 };
 
@@ -190,7 +194,7 @@ struct SharedPost {
 
 inline int compare(const SharedKey& a, const SharedKey& b)
 {
-	if (a.counter != b.counter) return a.counter < b.counter ? -1 : 1;
+	if (a.number() != b.number()) return a.number() < b.number() ? -1 : 1;
 	return memcmp(a.origin, b.origin, PUBKEY_LEN);
 }
 
