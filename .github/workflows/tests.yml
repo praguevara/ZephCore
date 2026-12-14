@@ -7,6 +7,13 @@ on:
     branches: [master]
     paths-ignore: ['**.md', 'docs/**', 'releasenotes/**', 'img/**']
   workflow_dispatch:
+    # ZTC
+    inputs:
+      soak:
+        description: Run ten consecutive adverts on one boot
+        type: boolean
+        default: false
+    # End ZTC
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -45,17 +52,21 @@ jobs:
           toolchains: arm-zephyr-eabi
           sdk-version: 1.0.1
           enable-ccache: 'false'
-      - name: Build the RAK4631 repeater manifest row
+      - name: Build RAK4631 manifest rows
         run: |
-          row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep '^rak4631|repeater|zephtacore|')
-          IFS='|' read -r board role variant confs rest <<< "$row"
-          west build -b "$board" zephcore --pristine -- -DEXTRA_CONF_FILE="$confs"
-          sha256sum build/zephyr/zephyr.uf2
+          mkdir firmware
+          for role in repeater companion; do
+            row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep "^rak4631|$role|zephtacore|")
+            IFS='|' read -r board role variant confs rest <<< "$row"
+            west build -b "$board" zephcore --pristine -- -DEXTRA_CONF_FILE="$confs"
+            cp build/zephyr/zephyr.uf2 "firmware/$role.uf2"
+          done
+          sha256sum firmware/*.uf2
       - id: uf2
         uses: actions/upload-artifact@v7
         with:
           name: meshbench-rak4631
-          path: build/zephyr/zephyr.uf2
+          path: firmware/*.uf2
           if-no-files-found: error
           retention-days: 7
 
@@ -78,14 +89,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
-      - name: Run three-node relay tests
+      - name: Run relay and companion tests
         env:
+          ZTC_SOAK: ${{ inputs.soak }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
-          ZTC_UF2: ${{ github.workspace }}/firmware/zephyr.uf2
+          ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
+          ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
           python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
+      - name: Summarize relay evidence
+        if: always()
+        run: |
+          lab="$RUNNER_TEMP/meshbench"
+          if test -f "$lab/report.xml"; then
+            python tests/meshbench/report.py "$lab" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "MeshBench did not produce JUnit results." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

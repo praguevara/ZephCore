@@ -14,6 +14,10 @@ fetch() {
 }
 fetch official.uf2 cf3fafb6863e46b23b06eb2a37164903a1f9ae9b9dff008bf7e91d66f7026fe3 \
 	https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.14.1/RAK_4631_repeater-v1.14.1-467959c.uf2
+fetch stable.uf2 c35342f34a3bc99d63ad2f6aeb93ded74b400b79a16a27ee36d2ec0bf7ecfdee \
+	https://github.com/xejarque/ZephtaCore/releases/download/1.18.2-ztc.1/rak4631-repeater-zephtacore-800fa59.uf2
+fetch upstream.uf2 86d8c6ff904f5e377263b742324773a41d662215ad76dfb13dcf7c80309ffc89 \
+	https://github.com/liquidraver/ZephCore/releases/download/1.19.0-zephcore/rak4631-repeater-0076c92.uf2
 fetch sd.zip 6c82006927dfe8bf29e2b3ba19d23fe6e2a4fc70f0d9055101789d78756c425c \
 	https://nsscprodmedia.blob.core.windows.net/prod/software-and-other-downloads/softdevices/s140/s140nrf52611.zip
 mkdir -p s140-6.1.1

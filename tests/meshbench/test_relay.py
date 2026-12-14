@@ -1,4 +1,4 @@
-"""Opt-in, three real RAK4631 images under MeshBench 0.5.0."""
+"""Opt-in, real RAK4631 images under MeshBench 0.5.0."""
 from dataclasses import asdict
 from datetime import timedelta
 import hashlib
@@ -36,7 +36,9 @@ def expect(log, text, start=0):
 
 
 def check_route(events, case):
-	origin, = [e for e in events if e.kind == "tx" and e.from_ == "Alice"]
+	# The pinned Alice advert is 116 bytes. Background traffic can also originate here.
+	origin, = [e for e in events if e.kind == "tx" and e.from_ == "Alice"
+		and e.detail.startswith("116 bytes,")]
 	group = [e for e in events if e.message_id == origin.message_id]
 	rx = [e for e in group if e.kind == "rx" and e.to == "Relay" and e.from_ == "Alice"]
 	tx = [e for e in group if e.kind == "tx" and e.from_ == "Relay"]
@@ -51,15 +53,20 @@ def check_route(events, case):
 	assert bob[0].from_ == "Relay"
 	assert bob[0].packet_id == tx[0].packet_id != origin.packet_id
 	assert origin.at_ms < rx[0].at_ms <= tx[0].at_ms < bob[0].at_ms
+	return origin.message_id
 
 
 @pytest.mark.skipif("ZTC_LAB" not in os.environ, reason="requires prepared MeshBench lab")
-@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "isolated", "official"])
+@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "isolated", "official", "stable", "upstream",
+	pytest.param("companion", marks=pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requires companion UF2")),
+	pytest.param("soak", marks=pytest.mark.skipif(os.getenv("ZTC_SOAK") != "true", reason="extended run"))])
 def test_relay(case, monkeypatch, tmp_path):
 	from meshbench import Workbench
 
 	lab = Path(os.environ["ZTC_LAB"]).resolve()
-	candidate = Path(os.environ["ZTC_UF2"]).resolve()
+	candidate = Path(os.environ["ZTC_COMPANION" if case == "companion" else "ZTC_UF2"]).resolve()
+	if case in ("stable", "upstream"):
+		candidate = lab / f"{case}.uf2"
 	official = lab / "official.uf2"
 	zephyr = case not in ("official", "isolated")
 	home = tmp_path / "home"
@@ -76,7 +83,9 @@ def test_relay(case, monkeypatch, tmp_path):
 		cache = home / "Library/Caches/meshbench"
 	out = lab / "results" / case
 	out.mkdir(parents=True, exist_ok=True)
-	(out / "events.json").unlink(missing_ok=True)
+	for pattern in ("events*.json", "*-console.log", "*-emulator.log"):
+		for old in out.glob(pattern):
+			old.unlink()
 	nodes = cache / "nodefs"
 	shutil.copytree(lab / "s140-6.1.1", cache / "softdevice/s140-6.1.1")
 	monkeypatch.setenv("HOME", str(home))
@@ -85,6 +94,9 @@ def test_relay(case, monkeypatch, tmp_path):
 	monkeypatch.setenv("MESHBENCH_RENODE", str(renode))
 	monkeypatch.setenv("MESHBENCH_RENODE_SUPPORT", str(lab / "support" if zephyr else bin_dir / "renode-support"))
 	images = {"Alice": official, "Bob": official, "Relay": candidate if zephyr else official}
+	if case == "companion":
+		images = dict.fromkeys(("Alice", "Bob"), candidate)
+	monkeypatch.setenv("ZTC_ZEPHYR_NODES", "Alice,Bob" if case == "companion" else "Relay")
 	(out / "images.json").write_text(json.dumps({
 		name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in images.items()
 	}, indent=2))
@@ -92,7 +104,10 @@ def test_relay(case, monkeypatch, tmp_path):
 		with tempfile.TemporaryDirectory(dir="/tmp") as sock, (out / "engine.log").open("w") as log:
 			with Workbench.headless(binary=str(binary),
 					socket=f"{sock}/mb.sock", stderr=log) as wb:
-				run_mesh(wb, nodes, images, case, zephyr, out)
+				if case == "companion":
+					run_companions(wb, nodes, images, out)
+				else:
+					run_mesh(wb, nodes, images, case, zephyr, out)
 	finally:
 		for path in nodes.glob("*/*.log"):
 			shutil.copyfile(path, out / f"{path.parent.name}-{path.name}")
@@ -111,7 +126,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 		build = official
 		if name == "Relay" and zephyr:
 			build = wb.firmware.import_(str(images[name]), "repeater", board=Board.RAK_4631,
-				label="candidate", dialect="none")
+				label=case, dialect="none")
 		peer.set_firmware(build, apply=False)
 	for a, b, loss in (("Alice", "Bob", 200), ("Alice", "Relay", 200 if case == "isolated" else 95),
 			("Bob", "Relay", 95)):
@@ -143,17 +158,66 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 			command("Relay", line, "-> OK")
 	for name in ("Alice", "Bob"):
 		command(name, "get radio", "62.5,8,5")
-	command("Alice", "advert", "OK - Advert sent")
-	# Observe a full interval even on success to catch late duplicate deliveries.
-	end = timedelta(milliseconds=wb.sim.state().now_ms, seconds=35)
-	wb.sim.wait_until(end, timeout=timedelta(minutes=4))
-	events = wb.events.recent(200)
-	(out / "events.json").write_text(json.dumps([asdict(e) for e in events], indent=2))
-	check_route(events, case)
-	for name in ("Relay", "Bob"):
-		response = command(name, "stats-packets", '"flood_rx"')
+	rounds = 10 if case == "soak" else 1
+	seen = set()
+	for index in range(rounds):
+		start = wb.sim.state().now_ms
+		command("Alice", "advert", "OK - Advert sent")
+		# Include late duplicates in each observation window.
+		end = timedelta(milliseconds=wb.sim.state().now_ms, seconds=35)
+		wb.sim.wait_until(end, timeout=timedelta(minutes=4))
+		events = [e for e in wb.events.recent(200) if e.at_ms >= start]
+		path = out / ("events.json" if not index else f"events-{index}.json")
+		path.write_text(json.dumps([asdict(e) for e in events], indent=2))
+		if index == rounds - 1:
+			replies = {name: command(name, "stats-packets", '"flood_rx"') for name in ("Relay", "Bob")}
+		message = check_route(events, case)
+		assert message not in seen
+		seen.add(message)
+	for name, response in replies.items():
 		stats = json.loads(response[response.index("{"):].splitlines()[0])
 		received = case != "isolated" and (name == "Relay" or case != "off")
 		assert (stats["flood_rx"] > 0) == received
 		if name == "Relay":
-			assert stats["flood_tx"] == int(case not in ("off", "isolated"))
+			if case == "soak":
+				assert stats["flood_tx"] >= rounds
+			else:
+				assert stats["flood_tx"] == int(case not in ("off", "isolated"))
+
+
+def run_companions(wb, nodes, images, out):
+	from meshbench import Board, Kind, Role
+
+	wb.project.new()
+	build = wb.firmware.import_(str(images["Alice"]), Role.COMPANION_RADIO_USB,
+		board=Board.RAK_4631, label="companion", dialect="none")
+	for name, lon in (("Alice", -3.18), ("Bob", -3.17)):
+		peer = wb.nodes.place(name, kind=Kind.COMPANION, board=Board.RAK_4631, lat=56.19, lon=lon)
+		peer.set_firmware(build, apply=False)
+	wb.call("link.pin", {"a": "Alice", "b": "Bob", "loss_db": 95})
+	wb.sim.start(firmware_wait=timedelta(minutes=3))
+	for name, image in images.items():
+		verify_flash(nodes / name, image)
+		expect(nodes / name / "console.log", "[RNG] === end")
+	for name in images:
+		wb.call("companion.connect", {"node": name})
+
+	def state(name):
+		return wb.call("companion.state", {"node": name})
+
+	names = {}
+	for name in images:
+		deadline = time.monotonic() + 120
+		while time.monotonic() < deadline:
+			info = state(name)
+			if info.get("name") and info.get("freq_khz") == 869618:
+				names[name] = info["name"]
+				break
+			time.sleep(0.25)
+		else:
+			pytest.fail(f"{name} USB handshake failed: {info}")
+	assert names["Alice"] != names["Bob"]
+	for source, dest, text in (("Alice", "Bob", "ztc-ping"), ("Bob", "Alice", "ztc-pong")):
+		wb.call("companion.send", {"node": source, "channel": 0, "text": text})
+		expect(nodes / dest / "console.log", f"{names[source]}: {text}")
+	(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))

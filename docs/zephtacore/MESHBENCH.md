@@ -3,9 +3,9 @@
 ## Phase 1 — run the checks
 
 [The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 on Linux x86_64 or
-Apple silicon with Python 3.12. It runs three Renode processes per case. No board, flashing, system install
+Apple silicon with Python 3.12. It runs two or three Renode processes per case. No board, flashing, system install
 or GUI is needed. Use a short scratch path without spaces. The first run downloads MeshBench, the
-official MeshCore 1.14.1 RAK4631 repeater and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
+official MeshCore 1.14.1 RAK4631 repeater, ZephtaCore 1.18.2-ztc.1, ZephCore 1.19.0 and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
 checks the SHA-256 of every download before use. The Nordic licence stays beside the extracted HEX.
 
 On Ubuntu 24.04 install the runtime dependencies before preparing the lab.
@@ -33,7 +33,10 @@ python3.12 -m venv "$ZTC_LAB/venv"
 source "$ZTC_LAB/venv/bin/activate"
 python -m pip install -r tests/meshbench/requirements.txt
 bash tests/meshbench/prepare.sh "$ZTC_LAB"
+# Optional companion image from the rak4631|companion|zephtacore manifest row
+# export ZTC_COMPANION=/absolute/path/to/companion.uf2
 python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
+python tests/meshbench/report.py "$ZTC_LAB"
 ```
 
 Keep the two exported variables and virtual environment to rerun pytest. To focus on one case append
@@ -48,6 +51,9 @@ names. Keep the report and results together before repeating a failure.
 | off | Same image and links with forwarding disabled. Relay receives the flood, Bob does not. |
 | isolated | All official images with Alice cut off from both other nodes. Only Alice transmits the test message. |
 | official | All official images, wildcard floods permitted. The two-hop control must work. |
+| stable, upstream | Same relay topology with the pinned ZephtaCore and ZephCore references. |
+| companion | Two candidate USB companions exchange channel 0 ping and pong. Each receiving console must contain the sender name and text. |
+| soak | Set `ZTC_SOAK=true` or select the manual Actions input. Ten distinct adverts on one boot, exactly one relay and delivery per message. |
 
 The tests verify every UF2 payload against the emulator flash dump. Automatic provisioning is disabled.
 One loaded run of the spike client showed a peer boot banner without its provisioning commands. The suite
@@ -56,8 +62,8 @@ A new packet ID must carry the same message ID from Relay to Bob. The suite also
 flood counters. A later retransmission by Bob can return to Relay. The count of deliveries to Bob
 is checked separately. Compare message IDs within one case only.
 
-[The Renode wrapper](../../tests/meshbench/renode) only changes the generated Relay platform in
-candidate runs. [The SAADC patch](../../tests/meshbench/saadc.patch) applies to a scratch copy of
+[The Renode wrapper](../../tests/meshbench/renode) only changes the generated platforms for
+Zephyr images. [The SAADC patch](../../tests/meshbench/saadc.patch) applies to a scratch copy of
 the emulator support files. Both all-official controls use the original emulator configuration.
 When upgrading MeshBench, recheck the platform template, INTEN implementation, pinned hashes,
 Python client, console provisioning and flash layout before trusting results.
@@ -65,12 +71,31 @@ Python client, console provisioning and flash layout before trusting results.
 ### GitHub Actions
 
 [Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
-to master and manual dispatch. The informational meshbench-build job builds the manifest row on Ubuntu.
-The meshbench-relay job downloads that UF2 on Ubuntu 24.04 x64. macOS is for local runs only. Both use
+to master and manual dispatch. The informational meshbench-build job builds both manifest rows on Ubuntu.
+The meshbench-relay job downloads both UF2s on Ubuntu 24.04 x64. macOS is for local runs only. Both use
 continue-on-error. Existing host checks remain mandatory where previously required. Publication in
 build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
 published release bytes. Inspect individual steps and download meshbench-rak4631 and meshbench-results
 within seven days. A green workflow alone does not establish that the simulation passed.
+
+### Reading the evidence
+
+The job summary shows per-case JUnit results, image hashes and observed advert counts.
+The first delivery is measured from Alice TX to Bob RX in engine time. It is a single sample.
+The pinned Alice name produces a 116-byte advert. An extended run also recorded independent
+127-byte transmissions from Alice and Bob. Keep all events and select the 116-byte origin before
+matching message and packet IDs. Recheck that discriminator when changing the official image.
+The extended run spans at least 350 simulated seconds. It does not establish long-term reliability.
+
+The official-only control also missed forwarding on [Ubuntu](https://github.com/xejarque/ZephtaCore/actions/runs/49194360905).
+Keep that failure visible. Capture both firmware counters before asserting the final route.
+The candidate and both negative controls passed that run.
+
+The official RAK4631 USB companion images 1.14.1 and 1.19.0 entered CLI Rescue locally.
+Setting P0.09 and P0.31 high before startup did not resolve it. The trigger remains unconfirmed.
+The two ZephtaCore companions test channel delivery only. Private messages, ACK correlation,
+official companion interoperability, native_sim virtual radio, large networks and physical
+validation remain open. No publication gate depends on these experiments.
 
 ### Phase 1.1 runner comparison
 
