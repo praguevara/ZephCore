@@ -5,6 +5,13 @@ Candidato en `dev`, sin publicación. La base etiquetada en liquidraver/ZephCore
 La compatibilidad Meshtastic reside en `helpers/meshtastic`, `MtRelayPort` y los adaptadores
 de los roles. La revisión de la BBS no actualiza la pila de radio.
 
+## Alcance del servidor
+
+Solo los repetidores con partición `bbs` habilitada pueden alojar la BBS.
+`ZEPHCORE_REPEATER_BBS` exige ambas condiciones en `Kconfig.zephtacore`.
+La evaluación de una BBS reducida en nRF se refiere al RAK4631 repetidor.
+Las medidas de Companion solo sirven para evaluar el cliente.
+
 ## Compilaciones de manifiesto
 
 | Equipo y rol | Resultado | Límite de la prueba |
@@ -13,13 +20,13 @@ de los roles. La revisión de la BBS no actualiza la pila de radio.
 | RAK4631 Companion | 471.788 bytes de flash y 230.952 de RAM | Cliente. No aloja el servidor. |
 | RAK4631 repetidor | 346.648 bytes de flash y 107.748 de RAM | Sin servidor BBS. Quedan 154.396 bytes de RAM en el mapa de enlace. |
 
-El RAK4631 reserva la aplicación hasta 0xd0000, NVS desde 0xd0000, los 128 KiB de
+El RAK4631 repetidor reserva la aplicación hasta 0xd0000, NVS desde 0xd0000, los 128 KiB de
 `/lfs` desde 0xd4000 y UF2 desde 0xf4000. No hay volumen libre dedicado a la BBS.
 Reducir los máximos de mensajes no crea ese volumen. En una variante con almacenamiento
 independiente se podrían reducir usuarios, sesiones, tablones y correo, conservando el
 formato de los registros. No activar sobre `/lfs` ni mover UF2.
 
-La Heltec V4 de 16 MiB es candidata para una prueba separada. Sus dos ranuras OTA
+La Heltec V4 de 16 MiB en rol repetidor es candidata para una prueba separada. Sus dos ranuras OTA
 de 0x7c6000 llegan hasta NVS en 0xf9c000. El mapa de la V4.3 usa dos de 0x5c0000
 y dedica el intervalo 0xb90000–0xf9c000 a la BBS. Adoptarlo exige actualizar
 MCUboot por USB y verificar el cambio de mapa en todos los roles. El firmware
@@ -45,7 +52,10 @@ actual conserva el mapa de la V4.
 - Antes de publicar, asignar una versión nueva en CMake y verificar que el flujo de
   publicación no reemplaza la prerelease anterior.
 
-## T1000-E de referencia, 14 de diciembre de 2026
+## T1000-E como cliente y referencia de radio, 14 de diciembre de 2026
+
+Esta unidad se mantiene siempre en rol Companion. El objetivo es comparar la
+recepción LR11xx y probar el acceso por BLE a una BBS alojada en otro nodo.
 
 Lectura USB de la Companion con LR11xx, sin flashear, reiniciar ni cambiar ajustes.
 La placa indica `1.19.0-ztc.1` compilada el 11 de diciembre. La versión y la fecha
