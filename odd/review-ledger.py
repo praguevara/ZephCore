@@ -44,11 +44,12 @@ TASKS = {
     "T19": ("hecho", "panel y sensores alcanzados por su nodo del devicetree, sin escribir a un chip sin identificar", "9d433583"),
     "T30": ("hecho", "solo el `HAPTICS_DRV2605` redundante: la retirada del tamaño de flash se revirtió al comprobar que el MMU del C6 depende de él", "ce1d9275"),
     "T29": ("hecho", "abort del TX y redondeo del SNR en el parche `0003`, regenerado y verificado sin el fallback", "3ad30ab4"),
+    "T32": ("hecho", "ADR 0013, MeshTimeSync llama a setCurrentTime y ClockSlew absorbe la corrección hacia atrás", "6ddfb65b"),
     "T31": ("hecho", "observer y uplink en el paso compile-only, versión `-ztc` con sus notas (ADR 0020) y Pages solo tras un build correcto; verificado en GitHub Actions", "6aa9b9d7, 9407adc9, a4839e8e, e090e3e1, f80206c0"),
     "T20": ("bloqueado", "ola C: decide política de seguridad y compatibilidad de BLE, USB, TCP y MQTT; hay que elegir entre seguir a MeshCore y cerrar la puerta", ""),
     "T21": ("bloqueado", "ola C: decide política de malla (fail-closed de la semilla de identidad, exención admin del duty cycle) y el futuro de `z.mc.fw.gap`", ""),
     "T22": ("bloqueado", "ola C: decide cuánto se acepta de la capa Meshtastic; cada arreglo cambia compatibilidad con nodos Meshtastic", ""),
-    "T23": ("bloqueado", "ola C: decide qué significa «el reloj solo avanza» cuando la fuente es SNTP o el consenso de malla", ""),
+    "T23": ("bloqueado", "pendientes la semilla RTC al arrancar, la confianza en SNTP y los adelantos arbitrarios", ""),
     "T24": ("bloqueado", "ola C: decide qué hacer ante un fallo de montaje (PERS-8) y si se paga el coste de `adv_blobs` (PERS-23)", ""),
     "T25": ("bloqueado", "ola C: hace falta datasheet o hardware para el CAD_LBT, y rediseñar el driver para identificar el chip (RADIO-11)", ""),
     "T26": ("bloqueado", "ola C: decide si CI compila C6, STM32WL y Linux o se documenta su exclusión, y si el arnés de host llega a `app/`", ""),
@@ -159,10 +160,10 @@ no está asignado a una tarea, así que nada puede quedar fuera del balance. Las
 
 ## Límites de verificación (afectan a lo que valen los «hecho»)
 
-- El arnés de host compila la lógica de malla, radio, paquetes y preferencias, pero **no** `zephcore/app/` ni
+- El arnés de host compila la lógica de malla, radio, paquetes y preferencias, incluido `app/KissModem.cpp`, pero **no** `app/CompanionMesh.cpp` ni
   `CommonCLI.cpp` (QA-3, T26). Los arreglos de T1 y T8 no tienen test de host posible hoy: se verificaron leyendo el
   camino completo y con la suite verde.
-- ASan/UBSan solo existe en Linux; aquí no hay sanitizer.
+- El arnés activa detección de fugas en Linux. En macOS se ejecutó ASan/UBSan con `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`.
 - Los datos de compilación y qué se compiló de verdad están en el `## Log` de `odd/tasks/review-fixes.md`, no en este
   balance: un hallazgo marcado `hecho` no afirma verificación en hardware.
 """
