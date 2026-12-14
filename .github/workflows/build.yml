@@ -100,7 +100,7 @@ jobs:
         west build -b rak4631 zephcore --pristine
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/forwarder.conf;boards/nrf52840/rak4631/rak13300.conf"
         # ZTC: experimental BBS Lite layouts, never packaged.
-        for board in rak4631 t1000_e; do
+        for board in rak4631 t1000_e promicro_sx1262 promicro_lr2021; do
           west build -b "$board" zephcore --pristine -- \
             -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/zephtacore.conf;boards/common/bbs_lite.conf"
         done

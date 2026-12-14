@@ -28,3 +28,4 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0034](0034-bbs-shared-boards.md) | Opt-in, multi-writer BBS boards over MeshCore LoRa |
 | [0035](0035-bbs-release-policy.md) | Local post retention, media and Public announcements |
 | [0036](0036-bbs-lite.md) | Optional repeater BBS Lite partition and release constraints |
+| [0037](0037-bbs-volume-limit.md) | Size local board files for atomic replacement and reuse a single index |

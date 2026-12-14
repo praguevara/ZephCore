@@ -32,6 +32,7 @@ public:
 
 	bool mounted = true;
 	uint32_t usage_percent = 0;
+	uint32_t capacity = 4 * 1024 * 1024;
 	std::string unwritable;
 	std::string interrupted_record;
 
@@ -50,6 +51,21 @@ public:
 		memcpy(out, it->second.data() + offset, n);
 		if (actual_read) *actual_read = n;
 		return true;
+	}
+
+	unsigned index_reads = 0;
+	bbs::PostKey keys[bbs::MAX_POSTS_PER_BOARD];
+	bbs::PostKey* readPostKeys(const char* path, uint16_t count) override
+	{
+		++index_reads;
+		for (uint16_t i = 0; i < count; ++i) {
+			bbs::BoardPost post;
+			size_t n = 0;
+			if (!readFile(path, sizeof(bbs::FileHeader) + i * sizeof(post), &post, sizeof(post), &n) ||
+			    n != sizeof(post)) return nullptr;
+			keys[i] = {i, post.pinned, post.valid, post.seq};
+		}
+		return keys;
 	}
 
 	std::map<std::string, int> writes;
@@ -118,16 +134,17 @@ public:
 		return it == files.end() ? 0 : (uint32_t)it->second.size();
 	}
 
-	void getUsage(uint32_t &used_bytes, uint32_t &total_bytes) override
+	uint32_t getUsage(uint32_t &used_bytes, uint32_t &total_bytes) override
 	{
 		if (usage_percent) {
-			used_bytes = usage_percent;
-			total_bytes = 100;
-			return;
+			used_bytes = (uint32_t)(((uint64_t)capacity * usage_percent + 99) / 100);
+			total_bytes = capacity;
+			return 4096;
 		}
 		used_bytes = 0;
 		for (const auto &kv : files) used_bytes += (uint32_t)kv.second.size();
-		total_bytes = 4 * 1024 * 1024;
+		total_bytes = capacity;
+		return 4096;
 	}
 };
 
@@ -3312,4 +3329,74 @@ TEST(bbs_route, "ZTC-BBS-077", "Only the pending direct BBS peer and unchanged r
 	sent.track(a, 4, 123, 0, 100);
 	CHECK(!sent.takeMiss(a, 5, 101));
 	CHECK(!sent.takeMiss(a, 4, 102));
+}
+
+TEST(bbs_volume_limit, "ZTC-BBS-078", "The local ring grows with the mounted volume, keeps pinned records and refuses unknown capacity")
+{
+	MemBackend b;
+	b.capacity = 160 * 1024;
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	bbs::BbsStats stats{};
+	store.getStats(stats);
+	const unsigned small = stats.local_post_limit;
+	CHECK(small == (16384 - 8192 - sizeof(bbs::FileHeader)) / sizeof(bbs::BoardPost));
+	const uint8_t alice[32] = {5};
+	for (unsigned i = 1; i <= small; ++i) CHECK(store.addPost(1, alice, "alice", "small", i) == i);
+	bool pinned = false;
+	CHECK(store.togglePin(1, 1, pinned) && pinned);
+	CHECK(store.addPost(1, alice, "alice", "rotate", 100) == small + 1);
+	bbs::BoardPost page[2];
+	CHECK(!store.getPost(1, 2, page[0]));
+	b.capacity = 0;
+	CHECK(!store.addPost(1, alice, "alice", "unknown", 101));
+	b.capacity = 0x40c000;
+	store.getStats(stats);
+	CHECK(stats.local_post_limit > 64);
+	for (unsigned i = small + 2; i <= 130; ++i) CHECK(store.addPost(1, alice, "alice", "large", i) == i);
+	bbs::BbsStore restored;
+	CHECK(restored.begin(&b, bbs::LANG_EN));
+	int total = 0, pages = 0;
+	CHECK(restored.listPostsPage(1, 1, 2, page, total, pages) == 2);
+	CHECK(total == 129 && pages == 65 && page[0].seq == 1 && page[1].seq == 130);
+	const unsigned reads = b.index_reads;
+	CHECK(restored.listPostsPage(1, 65, 2, page, total, pages) == 1 && page[0].seq == 3);
+	CHECK(b.index_reads == reads);
+	CHECK(restored.deletePost(1, 130, alice));
+	CHECK(restored.addPost(1, alice, "alice", "reuse", 131) == 131);
+	CHECK(restored.getBoard(0)->post_count == 129);
+}
+
+TEST(bbs_seed_sync, "ZTC-BBS-079", "A fresh Lite or full installation can add a synchronized board and reopen it alongside local posts")
+{
+	MemBackend b;
+	b.capacity = 160 * 1024;
+	const uint8_t id[bbs::SHARED_ID_SIZE] = {23};
+	const uint8_t user[bbs::PUBKEY_LEN] = {44};
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_ES));
+	CHECK(store.countBoards() == (bbs::MAX_BOARDS == 3 ? 2 : 4));
+	CHECK(store.addPost(1, user, "test", "local", 100) == 1);
+	const auto shared = store.addSharedBoard(id, "Shared");
+	CHECK(shared >= bbs::SHARED_FIRST_ID);
+	bbs::BbsStore restored;
+	CHECK(restored.begin(&b, bbs::LANG_ES));
+	CHECK(restored.findSharedBoard(id) == shared);
+	bbs::BoardPost post{};
+	CHECK(restored.getPost(1, 1, post) && !strcmp(post.text, "local"));
+}
+
+TEST(bbs_index_truncated, "ZTC-BBS-080", "A truncated local board stops loading before a later append could replace it")
+{
+	MemBackend b;
+	const uint8_t user[bbs::PUBKEY_LEN] = {44};
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	CHECK(store.addPost(1, user, "test", "local", 100) == 1);
+	auto& file = b.files.at("boards/b1.dat");
+	file.pop_back();
+	const auto truncated = file;
+	bbs::BbsStore restored;
+	CHECK(!restored.begin(&b, bbs::LANG_EN));
+	CHECK(file == truncated);
 }

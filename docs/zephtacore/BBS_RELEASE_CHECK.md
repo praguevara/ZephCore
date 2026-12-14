@@ -16,7 +16,7 @@ Las medidas de Companion solo sirven para evaluar el cliente.
 
 | Equipo y rol | Resultado | Límite de la prueba |
 |---|---|---|
-| Heltec V4.3 repetidor | Imagen de aplicación de 1.037.876 bytes frente a 1.038.596. DRAM interna de 353.024 frente a 354.720 bytes | Sysbuild y MCUboot. Multimedia desactivada. No se ha flasheado. |
+| Heltec V4.3 repetidor | Imagen de aplicación de 1.037.892 bytes frente a 1.038.596. DRAM interna de 353.032 frente a 354.720 bytes | Sysbuild y MCUboot. Multimedia desactivada. No se ha flasheado. |
 | RAK4631 Companion | 472.080 bytes de flash y 231.016 de RAM | Cliente. No aloja el servidor. |
 | RAK4631 repetidor | 346.648 bytes de flash y 107.748 de RAM | Sin servidor BBS. Quedan 154.396 bytes de RAM en el mapa de enlace. |
 
@@ -36,7 +36,7 @@ actual conserva el mapa de la V4.
 
 El fragmento experimental queda fuera del manifiesto de publicación. La CI lo
 compila con los dos mapas. La configuración normal conserva el mapa original.
-Para compilar en un árbol preparado, usar `rak4631` o `t1000_e` como destino.
+Para compilar en un árbol preparado, usar `rak4631`, `promicro_sx1262`, `promicro_lr2021` o `t1000_e` como destino.
 
 ```sh
 west build -b rak4631 zephcore --pristine -- \
@@ -49,17 +49,19 @@ a reinicios. Desactivar el servicio no devuelve el espacio al programa.
 
 Se reservan los últimos 160 KiB de la aplicación para un volumen LittleFS
 independiente en `[0xa8000, 0xd0000)` con `bbs_filesystem.dtsi`. Se mantienen
-NVS, /lfs, UF2 y el inicio de programa de cada SoftDevice. El perfil usa los mínimos
-de Kconfig, con 8 usuarios, 4 sesiones, 2 tablones locales de 8 mensajes, 8 correos,
+NVS, /lfs, UF2 y el inicio de programa de cada SoftDevice. El perfil admite
+8 usuarios, 4 sesiones, 3 tablones (dos locales iniciales y una plaza libre), 8 correos,
 8 entradas de muro, 2 encuestas y 2 boletines. Sin multimedia ni feeds. La ventana
 de sincronización sigue siendo de 32 entradas por tablón compartido.
 
 | Repetidor | Aplicación | Flash sin / con BBS (bytes) | RAM sin / con BBS (bytes) |
 |---|---|---:|---:|
-| T1000-E SD v7 | 0x27000, 516 KiB | 315744 / 385172 | 109476 / 135204 |
-| RAK4631 SD v6 | 0x26000, 520 KiB | 346648 / 415888 | 107748 / 133412 |
+| T1000-E SD v7 | 0x27000, 516 KiB | 315744 / 385864 | 109476 / 135780 |
+| RAK4631 SD v6 | 0x26000, 520 KiB | 346648 / 416580 | 107748 / 133988 |
+| Pro Micro SX1262 SD v6 | 0x26000, 520 KiB | 346960 / 416896 | 108260 / 134564 |
+| Pro Micro LR2021 SD v6 | 0x26000, 520 KiB | — / 389620 | — / 134564 |
 
-Ambos enlazan. Esta prueba no valida montaje, capacidad útil, desgaste ni consumo
+Los cuatro enlazan. Esta prueba no valida montaje, capacidad útil, desgaste ni consumo
 en ejecución. Antes de publicar este perfil, probar llenado, rotación,
 sincronización, corte de corriente y actualización con datos reales de prueba.
 Una imagen de otro rol o versión con el mapa anterior podría escribir a partir de
@@ -154,25 +156,43 @@ de flash y 64 de RAM respecto a la compilación anterior.
 
 ## Lista de la BBS revisada el 14 de diciembre de 2026
 
-Firmware `df5af862` y cliente `fe364c9`. Implementado indica que el código está
+Cliente `26efad4`. Implementado indica que el código está
 en dev. La validación entre equipos físicos sigue pendiente.
 
 | # | Objetivo | Estado y límites |
 |---|---|---|
 | 1 | Sincronización | Implementada para tablones compartidos y pares autorizados, 32 entradas. Probar convergencia después de una desconexión. |
 | 2 | Aparcar multimedia | Implementado. Se conserva el código, la demo y los archivos previos. |
-| 3 | Capacidad dinámica | Parcial. Se mide /bbs y se rota al 90 % o al límite fijo del tablón. Falta distribuir el espacio libre entre tablones. |
+| 3 | Capacidad dinámica | Se mide el uso real en cada alta y se calcula el límite según el volumen. Ver detalles debajo. |
 | 4 | Proteger ZBBS y salas | Implementado durante 72 horas según lastmod para la expulsión automática de contactos. |
-| 5 | Elegir placa y BBS al iniciar | Parcial. La terminal ofrece ambos selectores y :bbs. Web y móvil pueden seleccionar una BBS automáticamente. |
+| 5 | Elegir placa y BBS al iniciar | Selección explícita en terminal, web y móvil. Cambiar BBS o :bbs. Pendiente probar BLE físico. |
 | 6 | Vecinos por red | Parcial. :mc y :mt en terminal. Falta en la interfaz web y móvil. |
 | 7 | Borrar publicaciones propias | Parcial. Disponible en tablones locales. En compartidos solo hay moderación local del SysOp. |
-| 8 | Más placas | Parcial. Se compilan dos perfiles de repetidor nRF Lite. V4 de 16 MiB pendiente de migración. |
-| 9 | Descubrir BBS | Parcial. Se identifican anuncios y contactos. Falta validar descubrimiento desde una agenda vacía. |
-| 10 | Chat en salas | Parcial. :salas en terminal por NUS. Falta acceso independiente de la BBS y desde web y móvil. |
+| 8 | Más placas | Parcial. Se compilan cuatro repetidores nRF Lite. V4 de 16 MiB pendiente de migración. |
+| 9 | Descubrir BBS | Parcial. NUS consulta por clave los contactos guardados al recibir anuncios. Falta validar descubrimiento desde una agenda vacía. |
+| 10 | Chat en salas | Parcial. :salas y zbbs --salas en terminal por NUS sin conexión previa a BBS. Falta web y móvil. |
 | 11 | Avisos en Public | Implementados para publicaciones locales no privadas. Modos excluyentes off, daily y news. Probar recepción y tiempo de aire. |
-| 12 | Paridad entre clientes | Pendiente. Ver 5, 6 y 10. |
+| 12 | Paridad entre clientes | Pendiente. Ver 6 y 10. |
 | 13 | Seguridad en nRF | Pendiente de pruebas de almacenamiento, energía, pila, actualizaciones y cambio de rol. |
 
-Los tablones locales tienen un máximo de 64 entradas por defecto y 8 en Lite.
-Si falla la consulta de uso, solo rige el máximo fijo. La rotación no recupera
-espacio de otros tablones y no garantiza espacio temporal para reescribir el archivo.
+### Capacidad y fijado
+
+`mc.bbs.stats` muestra el uso del volumen y el límite local por tablón.
+El índice admite 64 registros en Lite y 2048 en la completa. No se asigna
+ese espacio en disco al arrancar. Para poder reescribir un archivo entero
+al 90 % de ocupación, cada archivo se limita al 10 % del volumen menos
+dos bloques y la cabecera (ztc ADR 0037). Con bloques de 4096 bytes y
+160 KiB resultan 41 entradas por tablón. El correo Lite tiene su propio
+límite de 8. Quitar juegos sin cambiar el mapa ni el presupuesto de copia
+no aumenta esos límites. El espacio ocupado por datos sí afecta al umbral.
+
+En cada alta local se reutilizan huecos y, al alcanzar el límite o el 90 %
+del volumen, se sustituye el mensaje sin fijar más antiguo del mismo tablón.
+Si están todos fijados o falla la consulta de espacio, se rechaza el alta.
+El SysOp alterna el fijado con `/sys pin <tablón> <secuencia>`.
+En compartidos el fijado solo ordena la vista local. La sincronización
+conserva su ventana de 32 independientemente de las preferencias locales.
+
+La QSPI del ThinkNode M1 ya dedica sus 2 MiB a /ext para datos del nodo.
+Una BBS externa requiere espacio independiente y validar el montaje tras
+el encendido de la memoria. No reformatear /ext ni recortar su partición.

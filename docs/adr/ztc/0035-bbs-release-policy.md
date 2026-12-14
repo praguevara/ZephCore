@@ -1,6 +1,6 @@
 # ztc ADR 0035 — BBS release policy
 
-Local posts occupy fixed-size records. At 90% volume usage or when a board
+Local posts occupy fixed-size records. See ztc ADR 0037 for the volume-based cap. At 90% volume usage or when a board
 reaches its record cap, reuse its oldest unpinned record. Reuse deleted
 records first. Refuse an append under pressure if no such record exists.
 Keep the atomic file replacement and never reclaim other boards, mail or

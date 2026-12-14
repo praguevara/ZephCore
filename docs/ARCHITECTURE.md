@@ -834,7 +834,7 @@ The optional nRF52 SD v6/v7 repeater profile `bbs_lite.conf` reserves 160 KiB at
 
 The Companion remembers the latest direct B1 request on either BLE service. After a missed ACK deadline the next B1 request for the same key and unchanged path uses scoped discovery. The BBS replies to a flooded request with PATH carrying its ACK and learns the reciprocal path. Duplicate timestamps are acknowledged without repeating the command. No autonomous firmware retransmission occurs.
 
-The ZephtaCore native repeater BBS rotates the oldest unpinned local post at 90% volume usage or the per-board cap. Local authors can remove their posts by full identity key. Media storage and transfers are compiled out by default. Optional Public announcements use the repeater maintenance deadline and count local posts only. Companion eviction skips rooms and BBS contacts for 72 hours after their last local update.
+The ZephtaCore native repeater BBS rotates the oldest unpinned local post at 90% volume usage or the volume-based cap ([ztc ADR 0037](adr/ztc/0037-bbs-volume-limit.md)). One sequential scan builds a reusable local board index in PSRAM where external BSS is available. Lite seeds two of three board slots. Local authors can remove their posts by full identity key. Media storage and transfers are compiled out by default. Optional Public announcements use the repeater maintenance deadline and count local posts only. Companion eviction skips rooms and BBS contacts for 72 hours after their last local update.
 
 The ZephtaCore native repeater BBS also supports opt-in, multi-writer [shared boards over MeshCore](zephtacore/BBS_DESIGN.md#shared-boards-over-lora). Each repeater keeps a bounded local copy and authorizes peers per board.
 

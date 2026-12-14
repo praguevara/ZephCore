@@ -8,10 +8,21 @@
 #include "BbsText.h"
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 namespace bbs {
 
 namespace {
+
+/* Keep room for an atomic replacement and two filesystem blocks at 90% usage. */
+uint16_t localPostLimit(uint32_t total, uint32_t block)
+{
+	if (!block || block > total / 20) return 0;
+	const uint32_t budget = total / 10 - 2 * block;
+	if (budget <= sizeof(FileHeader)) return 0;
+	const uint32_t count = (budget - sizeof(FileHeader)) / sizeof(BoardPost);
+	return count < MAX_POSTS_PER_BOARD ? (uint16_t)count : MAX_POSTS_PER_BOARD;
+}
 
 int ciCompare(const char* a, const char* b)
 {
@@ -197,6 +208,7 @@ bool BbsStore::loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id
 
 bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 {
+	_indexed_board = 0;
 	_backend = backend;
 	_failed_file = nullptr;
 	_users_dirty = false;
@@ -234,23 +246,16 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 		if (!board.valid) continue;
 		char path[24];
 		boardPath(board.id, path, sizeof(path));
-		if (!readBoardHeader(board.id, hdr)) {
+		if (!readBoardHeader(board.id, hdr) || !indexBoard(board.id, path, hdr)) {
 			safeCopy(_failed_path, sizeof(_failed_path), path);
 			_failed_file = _failed_path;
 			return false;
 		}
 		board.next_seq = hdr.next_id;
-		board.post_count = 0;
-		const unsigned slots = hdr.count < MAX_POSTS_PER_BOARD ? hdr.count : MAX_POSTS_PER_BOARD;
-		for (unsigned i = 0; i < slots; ++i) {
-			BoardPost post{};
-			size_t got = 0;
-			const uint32_t offset = sizeof(hdr) + i * sizeof(post);
-			if (_backend->readFile(path, offset, &post, sizeof(post), &got) &&
-			    got == sizeof(post) && post.valid) {
-				++board.post_count;
-				if (post.seq >= board.next_seq && post.seq < UINT32_MAX) board.next_seq = post.seq + 1;
-			}
+		board.post_count = _indexed_count;
+		for (unsigned i = 0; i < _indexed_count; ++i) {
+			const auto seq = _post_keys[i].seq;
+			if (seq >= board.next_seq && seq < UINT32_MAX) board.next_seq = seq + 1;
 		}
 	}
 	if (!ensureMailHeader(hdr)) {
@@ -284,16 +289,11 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 void BbsStore::seedDefaults(uint8_t default_lang)
 {
 	if (countBoards() == 0) {
-		if (default_lang == LANG_EN) {
-			addBoard("General");
-			addBoard("Emergency");
-			addBoard("Tech");
-			addBoard("Market");
-		} else {
-			addBoard("General");
-			addBoard("Emergencias");
-			addBoard("RadioTech");
-			addBoard("Mercadillo");
+		addBoard("General");
+		addBoard(default_lang == LANG_EN ? "Emergency" : "Emergencias");
+		if (MAX_BOARDS > 3) {
+			addBoard(default_lang == LANG_EN ? "Tech" : "RadioTech");
+			addBoard(default_lang == LANG_EN ? "Market" : "Mercadillo");
 		}
 	}
 
@@ -950,7 +950,27 @@ bool BbsStore::readBoardHeader(uint8_t board_id, FileHeader& hdr)
 	}
 	size_t n = 0;
 	return _backend->readFile(path, 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
-	       headerValid(hdr, sizeof(BoardPost));
+	       headerValid(hdr, sizeof(BoardPost)) && hdr.count <= MAX_POSTS_PER_BOARD;
+}
+
+/* One board at a time. Local writes invalidate the index before the next page. */
+bool BbsStore::indexBoard(uint8_t board, const char* path, const FileHeader& hdr)
+{
+	if (_indexed_board == board) return true;
+	_indexed_board = 0;
+	_post_keys = _backend->readPostKeys(path, hdr.count);
+	if (!_post_keys) return false;
+	qsort(_post_keys, hdr.count, sizeof(PostKey), [](const void* a, const void* b) {
+		const auto& x = *static_cast<const PostKey*>(a);
+		const auto& y = *static_cast<const PostKey*>(b);
+		if (x.valid != y.valid) return (int)y.valid - x.valid;
+		if (x.pinned != y.pinned) return (int)y.pinned - x.pinned;
+		return (x.seq < y.seq) - (x.seq > y.seq);
+	});
+	_indexed_count = hdr.count;
+	while (_indexed_count && !_post_keys[_indexed_count - 1].valid) --_indexed_count;
+	_indexed_board = board;
+	return true;
 }
 
 uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const char* author_name,
@@ -980,38 +1000,27 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	char path[32];
 	boardPath(board_id, path, sizeof(path));
 
-	int slots = (hdr.count < MAX_POSTS_PER_BOARD) ? (int)hdr.count : MAX_POSTS_PER_BOARD;
+	int slots = hdr.count;
+	uint32_t used = 0, total = 0;
+	const uint32_t block = _backend->getUsage(used, total);
+	const uint16_t limit = localPostLimit(total, block);
+	if (!limit) return 0;
+	const bool grow = slots < limit && used < total - total / 10;
 	int target_slot = -1;
-	int evict_non_pinned = -1;
-	uint32_t oldest_non_pinned_seq = 0xFFFFFFFFu;
-
-	BoardPost tmp;
-	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
-		size_t got = 0;
-		if (!_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) || got != sizeof(tmp)) return 0;
-		if (!tmp.valid) {
-			target_slot = i;
-			break;
-		}
-		if (!tmp.pinned && tmp.seq < oldest_non_pinned_seq) {
-			oldest_non_pinned_seq = tmp.seq;
-			evict_non_pinned = i;
-		}
-	}
-
-	if (target_slot < 0) {
-		uint32_t used = 0, total = 0;
-		if (slots < MAX_POSTS_PER_BOARD) _backend->getUsage(used, total);
-		const bool pressure = total && used >= total - total / 10;
-		if (slots < MAX_POSTS_PER_BOARD && !pressure) {
-			target_slot = slots;
-			hdr.count = (uint16_t)(slots + 1);
-		} else {
-			target_slot = evict_non_pinned;
+	bool replacing = false;
+	if (grow && _boards[bidx].post_count == slots) {
+		target_slot = slots;
+	} else {
+		if (!indexBoard(board_id, path, hdr)) return 0;
+		if (_indexed_count < slots) {
+			target_slot = _post_keys[_indexed_count].slot;
+		} else if (!grow && slots && !_post_keys[slots - 1].pinned) {
+			target_slot = _post_keys[slots - 1].slot;
+			replacing = true;
 		}
 	}
 	if (target_slot < 0) return 0;
+	if (target_slot == slots) ++hdr.count;
 
 	uint32_t seq = _boards[bidx].next_seq;
 	if (!seq) seq = 1;
@@ -1033,16 +1042,8 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 		return 0;
 	}
 
-	/* Recount valid posts for accurate metadata. */
-	uint16_t valid_cnt = 0;
-	for (int i = 0; i < (int)hdr.count; i++) {
-		uint32_t rofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
-		size_t got = 0;
-		if (_backend->readFile(path, rofs, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) && tmp.valid) {
-			valid_cnt++;
-		}
-	}
-	_boards[bidx].post_count = valid_cnt;
+	_indexed_board = 0;
+	if (!replacing) ++_boards[bidx].post_count;
 	_boards[bidx].next_seq = hdr.next_id;
 	if (ok) *ok = true;
 	return seq;
@@ -1063,37 +1064,9 @@ int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost*
 	char path[32];
 	boardPath(board_id, path, sizeof(path));
 
-	struct Key {
-		uint16_t slot;
-		uint8_t pinned;
-		uint32_t seq;
-	};
-	Key keys[MAX_POSTS_PER_BOARD];
-	int count = 0;
-	int slots = (hdr.count < MAX_POSTS_PER_BOARD) ? (int)hdr.count : MAX_POSTS_PER_BOARD;
-
-	BoardPost tmp;
-	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
-		size_t got = 0;
-		if (_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) && tmp.valid) {
-			keys[count++] = Key{(uint16_t)i, tmp.pinned, tmp.seq};
-		}
-	}
-
-	/* Pinned first, then newest seq first. */
-	for (int i = 1; i < count; i++) {
-		Key k = keys[i];
-		int j = i - 1;
-		while (j >= 0 &&
-		       (keys[j].pinned < k.pinned ||
-			(keys[j].pinned == k.pinned && keys[j].seq < k.seq))) {
-			keys[j + 1] = keys[j];
-			j--;
-		}
-		keys[j + 1] = k;
-	}
-
+	if (!indexBoard(board_id, path, hdr)) return 0;
+	const PostKey* keys = _post_keys;
+	const int count = _indexed_count;
 	total_posts = count;
 	total_pages = (count == 0) ? 1 : ((count + per_page - 1) / per_page);
 	if (page < 1) page = 1;
@@ -1112,73 +1085,58 @@ int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost*
 	return out_n;
 }
 
+bool BbsStore::findPost(uint8_t board, uint32_t seq, BoardPost& post, char (&path)[32], uint32_t& offset)
+{
+	if (findBoardIndex(board) < 0 || !_backend) return false;
+	FileHeader hdr{};
+	boardPath(board, path, sizeof(path));
+	if (!readBoardHeader(board, hdr) || !indexBoard(board, path, hdr)) return false;
+	for (unsigned i = 0; i < _indexed_count; ++i) {
+		if (_post_keys[i].seq != seq) continue;
+		offset = sizeof(hdr) + (size_t)_post_keys[i].slot * sizeof(post);
+		size_t got = 0;
+		return _backend->readFile(path, offset, &post, sizeof(post), &got) &&
+		       got == sizeof(post) && post.valid && post.seq == seq;
+	}
+	return false;
+}
+
 bool BbsStore::getPost(uint8_t board_id, uint32_t seq, BoardPost& out)
 {
 	if (sharedBoardId(board_id)) return accessShared(board_id, seq, &out, nullptr);
-	if (findBoardIndex(board_id) < 0 || !_backend) return false;
-	FileHeader hdr{};
-	if (!readBoardHeader(board_id, hdr)) return false;
 	char path[32];
-	boardPath(board_id, path, sizeof(path));
-	int slots = (hdr.count < MAX_POSTS_PER_BOARD) ? (int)hdr.count : MAX_POSTS_PER_BOARD;
-	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
-		size_t got = 0;
-		if (_backend->readFile(path, ofs, &out, sizeof(out), &got) && got == sizeof(out) &&
-		    out.valid && out.seq == seq) {
-			return true;
-		}
-	}
-	return false;
+	uint32_t offset;
+	return findPost(board_id, seq, out, path, offset);
 }
 
 bool BbsStore::deletePost(uint8_t board_id, uint32_t seq, const uint8_t* author)
 {
 	if (sharedBoardId(board_id)) return !author && accessShared(board_id, seq, nullptr, nullptr);
-	int bidx = findBoardIndex(board_id);
-	if (bidx < 0 || !_backend) return false;
-	FileHeader hdr{};
-	if (!readBoardHeader(board_id, hdr)) return false;
 	char path[32];
-	boardPath(board_id, path, sizeof(path));
-	int slots = (hdr.count < MAX_POSTS_PER_BOARD) ? (int)hdr.count : MAX_POSTS_PER_BOARD;
-	BoardPost tmp;
-	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
-		size_t got = 0;
-		if (_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
-		    tmp.valid && tmp.seq == seq) {
-			if (author && memcmp(tmp.author_pub, author, PUBKEY_LEN) != 0) return false;
-			tmp.clear();
-			if (!_backend->writeFileAt(path, ofs, &tmp, sizeof(tmp))) return false;
-			if (_boards[bidx].post_count > 0) _boards[bidx].post_count--;
-			return true;
-		}
-	}
-	return false;
+	uint32_t offset;
+	BoardPost post;
+	if (!findPost(board_id, seq, post, path, offset)) return false;
+	if (author && memcmp(post.author_pub, author, PUBKEY_LEN) != 0) return false;
+	post.clear();
+	_indexed_board = 0;
+	if (!_backend->writeFileAt(path, offset, &post, sizeof(post))) return false;
+	auto& count = _boards[findBoardIndex(board_id)].post_count;
+	if (count) --count;
+	return true;
 }
 
 bool BbsStore::togglePin(uint8_t board_id, uint32_t seq, bool& pinned_out)
 {
 	if (sharedBoardId(board_id)) return accessShared(board_id, seq, nullptr, &pinned_out);
-	if (findBoardIndex(board_id) < 0 || !_backend) return false;
-	FileHeader hdr{};
-	if (!readBoardHeader(board_id, hdr)) return false;
 	char path[32];
-	boardPath(board_id, path, sizeof(path));
-	int slots = (hdr.count < MAX_POSTS_PER_BOARD) ? (int)hdr.count : MAX_POSTS_PER_BOARD;
-	BoardPost tmp;
-	for (int i = 0; i < slots; i++) {
-		uint32_t ofs = (uint32_t)(sizeof(hdr) + (size_t)i * sizeof(BoardPost));
-		size_t got = 0;
-		if (_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
-		    tmp.valid && tmp.seq == seq) {
-			tmp.pinned = tmp.pinned ? 0 : 1;
-			pinned_out = tmp.pinned != 0;
-			return _backend->writeFileAt(path, ofs, &tmp, sizeof(tmp));
-		}
-	}
-	return false;
+	uint32_t offset;
+	BoardPost post;
+	if (!findPost(board_id, seq, post, path, offset)) return false;
+	post.pinned = !post.pinned;
+	_indexed_board = 0;
+	if (!_backend->writeFileAt(path, offset, &post, sizeof(post))) return false;
+	pinned_out = post.pinned != 0;
+	return true;
 }
 
 /* ── Private Mail ───────────────────────────────────────────────────── */
@@ -1687,7 +1645,8 @@ void BbsStore::getStats(BbsStats& out) const
 				}
 			}
 		}
-		_backend->getUsage(out.fs_used_bytes, out.fs_total_bytes);
+		const uint32_t block = _backend->getUsage(out.fs_used_bytes, out.fs_total_bytes);
+		out.local_post_limit = localPostLimit(out.fs_total_bytes, block);
 	}
 }
 

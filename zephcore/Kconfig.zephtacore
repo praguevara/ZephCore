@@ -95,9 +95,9 @@ config ZEPHCORE_BBS_MAX_BOARDS
 	range 2 12
 
 config ZEPHCORE_BBS_MAX_POSTS_PER_BOARD
-	int "BBS: max posts per board"
-	default 64
-	range 8 128
+	int "BBS: maximum local post index entries per board"
+	default 2048
+	range 8 2048
 
 config ZEPHCORE_BBS_MAX_MAIL
 	int "BBS: max private mail records"

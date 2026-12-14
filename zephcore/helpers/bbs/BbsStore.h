@@ -19,9 +19,18 @@
 
 namespace bbs {
 
+struct PostKey {
+	uint16_t slot;
+	uint8_t pinned;
+	uint8_t valid;
+	uint32_t seq;
+};
+
 class Backend {
 public:
 	virtual ~Backend() = default;
+	/* The backend owns one index, valid until the next scan. */
+	virtual PostKey* readPostKeys(const char* path, uint16_t count) = 0;
 	virtual bool ensureDir(const char* rel_dir) = 0;
 	virtual bool exists(const char* rel_path) = 0;
 	virtual bool readFile(const char* rel_path, uint32_t offset, void* out, size_t len,
@@ -39,7 +48,8 @@ public:
 	/* Moves a file in one step, replacing to when it exists. */
 	virtual bool renameFile(const char* from, const char* to) = 0;
 	virtual uint32_t fileSize(const char* rel_path) = 0;
-	virtual void getUsage(uint32_t& used_bytes, uint32_t& total_bytes) = 0;
+	/* Returns the allocation block size, or zero when unavailable. */
+	virtual uint32_t getUsage(uint32_t& used_bytes, uint32_t& total_bytes) = 0;
 };
 
 /* record_size is sizeof the record type that wrote the file; only an array file
@@ -257,6 +267,11 @@ private:
 
 	UserRecord _users[MAX_USERS];
 	BoardMeta _boards[MAX_BOARDS];
+	uint8_t _indexed_board = 0;
+	uint16_t _indexed_count = 0;
+	bool indexBoard(uint8_t board, const char* path, const FileHeader& hdr);
+	bool findPost(uint8_t board, uint32_t seq, BoardPost& post, char (&path)[32], uint32_t& offset);
+	PostKey* _post_keys = nullptr;
 	WallEntry _wall[MAX_WALL];
 	PollRecord _polls[MAX_POLLS];
 	BulletinRecord _bulletins[MAX_BULLETINS];

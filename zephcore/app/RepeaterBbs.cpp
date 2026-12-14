@@ -102,6 +102,36 @@ public:
 		return ok;
 	}
 
+	bbs::PostKey *readPostKeys(const char *rel_path, uint16_t count) override
+	{
+		/* The main thread indexes one board. Flash reads go to internal stack memory. */
+		static bbs::PostKey keys[bbs::MAX_POSTS_PER_BOARD]
+#if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+			__attribute__((section(".ext_ram.bss.bbs_index")))
+#endif
+			;
+		char full[96];
+		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		struct fs_file_t file;
+		fs_file_t_init(&file);
+		if (fs_open(&file, full, FS_O_READ) < 0) return nullptr;
+		bool ok = fs_seek(&file, sizeof(bbs::FileHeader), FS_SEEK_SET) == 0;
+		for (uint16_t i = 0; ok && i < count; ++i) {
+			bbs::BoardPost post;
+			size_t read = 0;
+			while (read < sizeof(post)) {
+				ssize_t n = fs_read(&file, (uint8_t *)&post + read, sizeof(post) - read);
+				if (n <= 0) {
+					ok = false;
+					break;
+				}
+				read += n;
+			}
+			if (ok) keys[i] = {i, post.pinned, post.valid, post.seq};
+		}
+		return fs_close(&file) == 0 && ok ? keys : nullptr;
+	}
+
 	bool replaceFile(const char *rel_path, const void *head, size_t head_len,
 			 const void *body, size_t body_len) override
 	{
@@ -180,19 +210,19 @@ public:
 		return (uint32_t)ent.size;
 	}
 
-	void getUsage(uint32_t &used_bytes, uint32_t &total_bytes) override
+	uint32_t getUsage(uint32_t &used_bytes, uint32_t &total_bytes) override
 	{
 		used_bytes = 0;
 		total_bytes = 0;
-		if (!zephcore_fs_is_mounted(BBS_MOUNT_POINT)) {
-			return;
-		}
+		if (!zephcore_fs_is_mounted(BBS_MOUNT_POINT)) return 0;
 		struct fs_statvfs sbuf;
 		if (fs_statvfs(BBS_MOUNT_POINT, &sbuf) == 0) {
 			total_bytes = (uint32_t)(sbuf.f_blocks * sbuf.f_frsize);
 			uint32_t free_bytes = (uint32_t)(sbuf.f_bfree * sbuf.f_frsize);
 			used_bytes = (total_bytes >= free_bytes) ? (total_bytes - free_bytes) : 0;
+			return sbuf.f_frsize;
 		}
+		return 0;
 	}
 
 private:
@@ -1073,12 +1103,12 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 		} else if (strcmp(name, "stats") == 0 && *val == '\0') {
 			bbs::BbsStats st;
 			_bbs_store.getStats(st);
-			snprintf(reply, cap, "> u=%u b=%u p=%u m=%u w=%u sess=%u fs=%u/%uK",
+			snprintf(reply, cap, "> u=%u b=%u p=%u m=%u w=%u sess=%u fs=%u/%uK limit=%u",
 				 (unsigned)st.users, (unsigned)st.boards, (unsigned)st.posts,
 				 (unsigned)st.mail, (unsigned)st.wall,
 				 (unsigned)_bbs_engine.activeSessionCount(),
 				 (unsigned)(st.fs_used_bytes / 1024),
-				 (unsigned)(st.fs_total_bytes / 1024));
+				 (unsigned)(st.fs_total_bytes / 1024), (unsigned)st.local_post_limit);
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 		} else if (strcmp(name, "media") == 0 && *val == '\0') {
 			formatMediaList(_bbs_store, reply, cap);

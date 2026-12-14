@@ -29,7 +29,7 @@ static constexpr int MAX_BOARDS = 8;
 #ifdef CONFIG_ZEPHCORE_BBS_MAX_POSTS_PER_BOARD
 static constexpr int MAX_POSTS_PER_BOARD = CONFIG_ZEPHCORE_BBS_MAX_POSTS_PER_BOARD;
 #else
-static constexpr int MAX_POSTS_PER_BOARD = 64;
+static constexpr int MAX_POSTS_PER_BOARD = 2048;
 #endif
 
 #ifdef CONFIG_ZEPHCORE_BBS_MAX_MAIL
@@ -298,6 +298,7 @@ struct BbsStats {
 	uint16_t active_games;
 	uint32_t fs_used_bytes;
 	uint32_t fs_total_bytes;
+	uint16_t local_post_limit;
 };
 
 }  // namespace bbs

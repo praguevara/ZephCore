@@ -609,7 +609,7 @@ The observer role (ESP32, `boards/common/observer.conf`) has its own CLI and, ap
 | `mc.bbs.ban <@nick\|hex>` / `mc.bbs.unban <@nick\|hex>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Bans or unbans a BBS user by handle or public key hex prefix. |
 | `mc.bbs.del <board_id> <seq>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Deletes post `#seq` from `<board_id>`. On a shared board it hides the post on this BBS while the post is retained. |
 | `mc.bbs.advert` / `mc.bbs.advert.zerohop` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sends a flood or zero-hop advert for the BBS identity. |
-| `mc.bbs.stats` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Reports BBS user/board/post/mail/wall/session counts and filesystem usage. |
+| `mc.bbs.stats` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Reports BBS user/board/post/mail/wall/session counts, the local per-board ceiling (`limit`, zero when unavailable) and filesystem usage. |
 | `mc.bbs.sync.enable [on\|off]` | Shows or changes shared-board exchange. Defaults to off. Pausing keeps the boards readable and writable. |
 | `mc.bbs.sync.key` | Shows the virtual BBS public key to give to another SysOp. |
 | `mc.bbs.sync.board.add <name>` | Creates a shared board and prints its local number and 32-hex-digit shared ID. |

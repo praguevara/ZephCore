@@ -3,9 +3,9 @@
 Unreleased.
 
 - **BBS routing** returns a path with the ACK on discovery. A missed direct ACK can trigger rediscovery on the next B1 request.
-- **BBS Lite** is an experimental, build-only option for nRF52 SD v6/v7 repeaters. Normal images stay unchanged. Switching images may overwrite BBS data. See the [test plan](../docs/zephtacore/BBS_RELEASE_CHECK.md).
+- **BBS Lite** is an experimental, build-only option for nRF52 SD v6/v7 repeaters. Test builds include Pro Micro SX1262 and experimental LR2021. Normal nRF52 images keep their existing storage layout. Switching images may overwrite BBS data. See the [test plan](../docs/zephtacore/BBS_RELEASE_CHECK.md).
 
-- **Local boards** rotate unpinned posts when the BBS volume is 90% full. Use `/del <board> <post>` to remove your own local post.
+- **Local boards** grow according to the volume size and rotate unpinned posts at 90% usage or the atomic replacement limit. Check `mc.bbs.stats` for the ceiling. Back up boards before downgrading to firmware with smaller limits. Use `/del <board> <post>` to remove your own local post.
 - **Optional announcements** on MeshCore Public count locally submitted posts. Use `mc.bbs.announce daily` or `news`, and `off` to stop. Private BBSes are excluded.
 - **Media** is disabled in release builds. Existing media files remain on disk.
 - **Companions** retain rooms and BBS contacts for 72 hours after their last local update when the contact list fills up.
