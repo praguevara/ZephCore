@@ -2,6 +2,10 @@
 
 Unreleased.
 
+- **Meshtastic AES-256 channels:** `mt.channel.add <name> <key>` and, on a repeater, `mt.channel <name> <key>` now
+  take the 32 byte key that a new channel gets in the official Meshtastic app. Downgrading to an older firmware
+  loses those keys.
+
 - **BBS routing** returns a path with the ACK on discovery. A missed direct ACK can trigger rediscovery on the next B1 request.
 - **BBS Lite** is an experimental, build-only option for nRF52 SD v6/v7 repeaters. Test builds include Pro Micro SX1262 and experimental LR2021. Normal nRF52 images keep their existing storage layout. Switching images may overwrite BBS data. See the [test plan](../docs/zephtacore/BBS_RELEASE_CHECK.md).
 

@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "MtWire.h"
+
 namespace mt {
 
 /* Meshtastic's Config.DeviceConfig.Role, the value NodeInfo carries. */
@@ -39,7 +41,7 @@ enum Relay : uint8_t {
 #define MT_DEFAULT_CHANNEL "SFNarrow"
 
 static constexpr size_t kChannelNameMax = 11;
-static constexpr size_t kPskMax = 16;
+static constexpr size_t kPskMax = kAes256KeyLen;
 /* Channels a companion carries: the bridge's own limit. */
 static constexpr int kTableMax = 8;
 static constexpr size_t kZeroHopNodesMax = 8;
@@ -128,6 +130,12 @@ inline bool validRole(uint8_t r)
 	       r == ROLE_ROUTER_LATE || r == ROLE_CLIENT_BASE;
 }
 
+/* A default key variant (1 byte), an AES-128 key or an AES-256 key. */
+inline bool validPskLen(size_t len)
+{
+	return len == 1 || len == kAes128KeyLen || len == kAes256KeyLen;
+}
+
 /* Puts every field back in range. */
 inline void sanitize(RepeaterPrefs &p)
 {
@@ -139,7 +147,7 @@ inline void sanitize(RepeaterPrefs &p)
 	p.relay = p.relay > RELAY_ALL ? RELAY_ALL : p.relay;
 	p.relay_opaque = p.relay_opaque > 1 ? 1 : p.relay_opaque;
 	p.zerohop = p.zerohop > ZEROHOP_AUTO ? ZEROHOP_OFF : p.zerohop;
-	if (p.psk_len != 1 && p.psk_len != kPskMax) {
+	if (!validPskLen(p.psk_len)) {
 		p.psk_len = 1;
 		p.psk[0] = 1;
 	}
@@ -147,7 +155,7 @@ inline void sanitize(RepeaterPrefs &p)
 	p.telemetry_s = clampInterval(p.telemetry_s, 60, 86400);
 	for (auto &e : p.channels) {
 		e.name[kChannelNameMax] = '\0';
-		if (e.name[0] != '\0' && (!validName(e.name) || (e.psk_len != 1 && e.psk_len != kPskMax))) {
+		if (e.name[0] != '\0' && (!validName(e.name) || !validPskLen(e.psk_len))) {
 			e = ChannelEntry{};
 		}
 	}

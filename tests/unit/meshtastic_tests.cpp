@@ -83,7 +83,7 @@ void refAesKeyed(const uint8_t* key, int key_len, const uint8_t in[16], uint8_t 
     std::memcpy(out, s, 16);
 }
 
-bool refAes(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) { refAesKeyed(key, 16, in, out); return true; }
+bool refAes(const uint8_t* key, size_t key_len, const uint8_t in[16], uint8_t out[16]) { refAesKeyed(key, (int)key_len, in, out); return true; }
 bool refAes256(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]) { refAesKeyed(key, 32, in, out); return true; }
 
 // Independent SHA-256 (FIPS 180-4), one shot.
@@ -128,6 +128,15 @@ void refSha256(const uint8_t* msg, size_t len, uint8_t out[32]) {
 
 const uint8_t kDefaultKey[16] = {0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
                                  0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01};
+
+const ChannelKey kDefaultChannelKey = {{0xd4, 0xf1, 0xbb, 0x3a, 0x20, 0x29, 0x07, 0x59,
+                                        0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01}, 16};
+
+ChannelKey expanded(const uint8_t* psk, size_t len) {
+    ChannelKey key;
+    CHECK(expandPsk(psk, len, key));
+    return key;
+}
 
 struct Capture : Sink {
     struct Text { uint8_t ch; uint32_t from, to; std::string text; uint8_t hops; };
@@ -178,26 +187,66 @@ struct Capture : Sink {
 TEST(mt_aes_reference, "UNIT-MT-001", "Reference AES-128 matches the FIPS-197 vector") {
     uint8_t key[16], in[16], out[16];
     for (int i = 0; i < 16; i++) { key[i] = (uint8_t)i; in[i] = (uint8_t)(i * 0x11); }
-    refAes(key, in, out);
+    refAes(key, 16, in, out);
     const uint8_t expect[16] = {0x69,0xc4,0xe0,0xd8,0x6a,0x7b,0x04,0x30,0xd8,0xcd,0xb7,0x80,0x70,0xb4,0xc5,0x5a};
     CHECK(std::memcmp(out, expect, 16) == 0);
 }
 
 TEST(mt_channel_key_hash, "UNIT-MT-002", "Default key variants and the LongFast channel hash") {
-    uint8_t key[16];
-    bool enc = false;
     const uint8_t one = 1, two = 2, zero = 0;
-    CHECK(expandPsk(&one, 1, key, enc) && enc && std::memcmp(key, kDefaultKey, 16) == 0);
-    CHECK(expandPsk(&two, 1, key, enc) && enc && key[15] == 0x02 && std::memcmp(key, kDefaultKey, 15) == 0);
-    CHECK(expandPsk(&zero, 1, key, enc) && !enc);
-    uint8_t own[16];
-    for (int i = 0; i < 16; i++) own[i] = (uint8_t)(0xA0 + i);
-    CHECK(expandPsk(own, 16, key, enc) && enc && std::memcmp(key, own, 16) == 0);
-    CHECK(!expandPsk(own, 7, key, enc) && !expandPsk(own, 32, key, enc) && !expandPsk(own, 0, key, enc));
+    ChannelKey key = expanded(&one, 1);
+    CHECK(key.len == 16 && std::memcmp(key.bytes, kDefaultKey, 16) == 0);
+    key = expanded(&two, 1);
+    CHECK(key.len == 16 && key.bytes[15] == 0x02 && std::memcmp(key.bytes, kDefaultKey, 15) == 0);
+    const ChannelKey clear = expanded(&zero, 1);
+    CHECK(clear.len == 0);
+    uint8_t own[32];
+    for (int i = 0; i < 32; i++) own[i] = (uint8_t)(0xA0 + i);
+    key = expanded(own, 16);
+    CHECK(key.len == 16 && std::memcmp(key.bytes, own, 16) == 0);
+    key = expanded(own, 32);
+    CHECK(key.len == 32 && std::memcmp(key.bytes, own, 32) == 0);
+    CHECK(!expandPsk(own, 7, key) && !expandPsk(own, 31, key) && !expandPsk(own, 0, key));
     // Meshtastic's default channel: "LongFast" with the default key hashes to 8.
-    CHECK(channelHash("LongFast", kDefaultKey, true) == 0x08);
-    CHECK(channelHash("SFNarrow", kDefaultKey, true) == 0x20);  // value in meshtacore keys-core.js
-    CHECK(channelHash("AB", kDefaultKey, false) == (uint8_t)('A' ^ 'B'));
+    CHECK(channelHash("LongFast", kDefaultChannelKey) == 0x08);
+    CHECK(channelHash("SFNarrow", kDefaultChannelKey) == 0x20);  // value in meshtacore keys-core.js
+    CHECK(channelHash("AB", clear) == (uint8_t)('A' ^ 'B'));
+}
+
+TEST(mt_aes256_channel, "UNIT-MT-100", "A 32 byte key runs the channel cipher and hash on AES-256, and its first 16 bytes do not open the channel") {
+    uint8_t psk[32];
+    for (int i = 0; i < 32; i++) psk[i] = (uint8_t)i;
+    // FIPS-197 C.3.
+    uint8_t in[16], out[16];
+    for (int i = 0; i < 16; i++) in[i] = (uint8_t)(i * 0x11);
+    refAes(psk, 32, in, out);
+    const uint8_t fips[16] = {0x8e,0xa2,0xb7,0xca,0x51,0x67,0x45,0xbf,0xea,0xfc,0x49,0x90,0x4b,0x49,0x60,0x89};
+    CHECK(std::memcmp(out, fips, 16) == 0);
+    // openssl enc -aes-256-ctr with the IV of id 0x01020304 from 0xAABBCCDD.
+    const ChannelKey key = expanded(psk, 32);
+    std::string text = "Meshtastic AES-256 channel";
+    std::vector<uint8_t> data(text.begin(), text.end());
+    CHECK(ctrCrypt(refAes, key, 0xAABBCCDDu, 0x01020304u, data.data(), data.size()));
+    const uint8_t sealed[26] = {0x7d,0xcf,0x11,0x6c,0xa2,0xe5,0xeb,0x3a,0x8d,0x32,0xa1,0x66,0xd9,
+                                0x31,0x25,0xe7,0xed,0xbe,0x7d,0xd9,0x41,0x4b,0x95,0x31,0xf0,0xcd};
+    CHECK(data.size() == sizeof(sealed) && std::memcmp(data.data(), sealed, sizeof(sealed)) == 0);
+    CHECK(channelHash("Private", key) == 0x4d);
+
+    Bridge a(refAes), b(refAes), half(refAes);
+    a.setSelf(0xA1A1A1A1u, "a", "A", 1);
+    b.setSelf(0xB2B2B2B2u, "b", "B", 2);
+    half.setSelf(0xC3C3C3C3u, "c", "C", 3);
+    CHECK(a.setChannel(1, "Private", psk, 32) && b.setChannel(2, "Private", psk, 32));
+    CHECK(half.setChannel(2, "Private", psk, 16));
+    uint8_t frame[kMaxFrame], relay[kMaxFrame];
+    size_t relay_len = 0;
+    const size_t n = a.buildText(1, kBroadcast, "secreto", 7, frame, sizeof(frame));
+    Header h;
+    CHECK(n > 0 && parseHeader(frame, n, h) && h.channel == 0x4d);
+    Capture heard, missed;
+    CHECK(b.handleFrame(frame, n, 0, heard, relay, &relay_len) == RX_HANDLED);
+    CHECK(heard.texts.size() == 1 && heard.texts[0].text == "secreto" && heard.texts[0].ch == 2);
+    CHECK(half.handleFrame(frame, n, 0, missed, relay, &relay_len) == RX_NOT_MESHTASTIC && missed.texts.empty());
 }
 
 TEST(mt_header, "UNIT-MT-003", "Header fields, flag bits and bounds") {
@@ -216,26 +265,26 @@ TEST(mt_header, "UNIT-MT-003", "Header fields, flag bits and bounds") {
 TEST(mt_ctr, "UNIT-MT-004", "CTR keystream layout, counter carry and round trip") {
     uint32_t from = 0xAABBCCDDu, id = 0x01020304u;
     std::vector<uint8_t> z(48, 0);
-    ctrCrypt(refAes, kDefaultKey, from, id, z.data(), z.size());
+    ctrCrypt(refAes, kDefaultChannelKey, from, id, z.data(), z.size());
     // Independent keystream: block n of AES(key, id64 LE | from LE | n big endian).
     for (uint32_t n = 0; n < 3; n++) {
         uint8_t ctr[16] = {0x04,0x03,0x02,0x01, 0,0,0,0, 0xDD,0xCC,0xBB,0xAA, 0,0,0,(uint8_t)n}, ks[16];
-        refAes(kDefaultKey, ctr, ks);
+        refAes(kDefaultKey, 16, ctr, ks);
         CHECK(std::memcmp(&z[n * 16], ks, 16) == 0);
     }
     // A partial last block and an in-place round trip.
     std::vector<uint8_t> m(37);
     for (size_t i = 0; i < m.size(); i++) m[i] = (uint8_t)(i * 7 + 1);
     std::vector<uint8_t> c = m;
-    ctrCrypt(refAes, kDefaultKey, from, id, c.data(), c.size());
+    ctrCrypt(refAes, kDefaultChannelKey, from, id, c.data(), c.size());
     CHECK(c != m);
-    ctrCrypt(refAes, kDefaultKey, from, id, c.data(), c.size());
+    ctrCrypt(refAes, kDefaultChannelKey, from, id, c.data(), c.size());
     CHECK(c == m);
     // The counter carries across the low byte into the next.
     std::vector<uint8_t> big(16 * 258, 0);
-    ctrCrypt(refAes, kDefaultKey, from, id, big.data(), big.size());
+    ctrCrypt(refAes, kDefaultChannelKey, from, id, big.data(), big.size());
     uint8_t ctr[16] = {0x04,0x03,0x02,0x01, 0,0,0,0, 0xDD,0xCC,0xBB,0xAA, 0,0,1,0}, ks[16];
-    refAes(kDefaultKey, ctr, ks);
+    refAes(kDefaultKey, 16, ctr, ks);
     CHECK(std::memcmp(&big[256 * 16], ks, 16) == 0);
 }
 
@@ -321,7 +370,7 @@ TEST(mt_ok_to_mqtt, "UNIT-MT-078", "NodeInfo grants MQTT uplink on the air and a
 	size_t len = n - kHeaderLen;
 	CHECK(len >= 2);
 	std::memcpy(plain, frame + kHeaderLen, len);
-	CHECK(ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, len));
+	CHECK(ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, len));
 	CHECK(plain[len - 2] == 0x48 && plain[len - 1] == 0x01);  // Data.bitfield (9), bit 0
 	Data d;
 	CHECK(decodeData(plain, len, d) && d.portnum == PORT_NODEINFO && d.bitfield == 1);
@@ -336,7 +385,7 @@ TEST(mt_ok_to_mqtt, "UNIT-MT-078", "NodeInfo grants MQTT uplink on the air and a
 	h.id++;
 	writeHeader(h, frame);
 	std::memcpy(frame + kHeaderLen, declined, sizeof(declined));
-	CHECK(ctrCrypt(refAes, kDefaultKey, h.from, h.id, frame + kHeaderLen, sizeof(declined)));
+	CHECK(ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, frame + kHeaderLen, sizeof(declined)));
 	n = kHeaderLen + sizeof(declined);
 	CHECK(r.handleFrame(frame, n, 0, cap, relay, &relay_len) == RX_HANDLED && relay_len == n);
 	CHECK(std::memcmp(relay + kHeaderLen, frame + kHeaderLen, sizeof(declined)) == 0);
@@ -345,7 +394,7 @@ TEST(mt_ok_to_mqtt, "UNIT-MT-078", "NodeInfo grants MQTT uplink on the air and a
 	CHECK(parseHeader(frame, n, h) && n > kHeaderLen);
 	len = n - kHeaderLen;
 	std::memcpy(plain, frame + kHeaderLen, len);
-	CHECK(ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, len));
+	CHECK(ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, len));
 	CHECK(decodeData(plain, len, d) && d.want_response && d.bitfield == 3);
 
 	const std::string text(160, 'a');
@@ -758,7 +807,7 @@ TEST(mt_pki_not_for_broadcast, "UNIT-MT-021", "Only unicast text on channel 0 is
     n = a.buildNodeInfoTo(3, 0xB2B2B2B2u, true, frame, sizeof(frame));
     Header h;
     CHECK(n > kHeaderLen && parseHeader(frame, n, h) && h.to == 0xB2B2B2B2u && h.channel == 0x08);
-    ctrCrypt(refAes, kDefaultKey, h.from, h.id, frame + kHeaderLen, n - kHeaderLen);
+    ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, frame + kHeaderLen, n - kHeaderLen);
     Data d;
     CHECK(decodeData(frame + kHeaderLen, n - kHeaderLen, d) && d.portnum == PORT_NODEINFO && d.want_response);
     CHECK(a.buildNodeInfoTo(9, 0xB2B2B2B2u, true, frame, sizeof(frame)) == 0);  // unknown channel
@@ -810,14 +859,14 @@ TEST(mt_acks, "UNIT-MT-023", "An ACK or NAK for us reaches the sink, by PKI or o
     Header h = {0xA1A1A1A1u, 0xB2B2B2B2u, 0x77u, 0x63, 0x08, 0, 0};
     writeHeader(h, frame);
     std::memcpy(frame + kHeaderLen, pb, dn);
-    ctrCrypt(refAes, kDefaultKey, h.from, h.id, frame + kHeaderLen, dn);
+    ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, frame + kHeaderLen, dn);
     CHECK(t.a.handleFrame(frame, kHeaderLen + dn, 0, t.ca, relay, &relay_len) == RX_HANDLED);
     CHECK(t.ca.acks.size() == 2 && t.ca.acks[1].id == 0x5678u && t.ca.acks[1].reason == ROUTING_PKI_UNKNOWN_PUBKEY);
     // An ACK addressed to another node is not ours.
     h.to = 0xC3C3C3C3u; h.id = 0x78u;
     writeHeader(h, frame);
     std::memcpy(frame + kHeaderLen, pb, dn);
-    ctrCrypt(refAes, kDefaultKey, h.from, h.id, frame + kHeaderLen, dn);
+    ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, frame + kHeaderLen, dn);
     CHECK(t.a.handleFrame(frame, kHeaderLen + dn, 0, t.ca, relay, &relay_len) == RX_HANDLED && t.ca.acks.size() == 2);
 }
 
@@ -868,7 +917,7 @@ TEST(mt_nodeinfo_reply, "UNIT-MT-079", "Our NodeInfo answering a request goes to
     CHECK(a.handleFrame(frame, n, 0, cap, relay, &relay_len) == RX_HANDLED && cap.users.size() == 1 &&
           cap.asks.empty() && std::string(cap.users[0].second.long_name) == "beta");
     memcpy(plain, frame + kHeaderLen, n - kHeaderLen);
-    CHECK(ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, n - kHeaderLen));
+    CHECK(ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, n - kHeaderLen));
     Data d;
     CHECK(decodeData(plain, n - kHeaderLen, d) && d.portnum == PORT_NODEINFO && d.request_id == 0x12345678u &&
           !d.want_response);
@@ -909,7 +958,7 @@ TEST(mt_nak_frame, "UNIT-MT-084", "A NAK goes on a channel to the sender with th
     CHECK(n > 0 && parseHeader(frame, n, h) && h.to == 0xA1A1A1A1u && h.from == 0xB2B2B2B2u && h.channel != 0 &&
           !h.wantAck() && h.hopLimit() == 1 && h.hopStart() == 1);
     memcpy(plain, frame + kHeaderLen, n - kHeaderLen);
-    CHECK(ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, n - kHeaderLen));
+    CHECK(ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, n - kHeaderLen));
     Data d;
     uint32_t reason = 0;
     CHECK(decodeData(plain, n - kHeaderLen, d) && d.portnum == PORT_ROUTING && d.request_id == 0x4321u &&
@@ -1015,14 +1064,14 @@ size_t traceFrame(uint32_t to, uint32_t from, uint32_t id, uint8_t flags, const 
     Header h = {to, from, id, flags, 0x08, 0, 0};
     writeHeader(h, frame);
     std::memcpy(frame + kHeaderLen, pb, n);
-    ctrCrypt(refAes, kDefaultKey, from, id, frame + kHeaderLen, n);
+    ctrCrypt(refAes, kDefaultChannelKey, from, id, frame + kHeaderLen, n);
     return kHeaderLen + n;
 }
 
 bool openTrace(const uint8_t* frame, size_t n, Header& h, Data& d, RouteDiscovery& r, uint8_t* plain) {
     if (!parseHeader(frame, n, h)) return false;
     std::memcpy(plain, frame + kHeaderLen, n - kHeaderLen);
-    return ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, n - kHeaderLen) &&
+    return ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, n - kHeaderLen) &&
            decodeData(plain, n - kHeaderLen, d) && d.portnum == PORT_TRACEROUTE &&
            decodeRouteDiscovery(d.payload, d.payload_len, r);
 }
@@ -1084,7 +1133,7 @@ size_t positionFrame(uint32_t to, uint32_t from, uint32_t id, uint8_t flags, con
     Header h = {to, from, id, flags, 0x08, 0, 0};
     writeHeader(h, frame);
     std::memcpy(frame + kHeaderLen, pb, n);
-    ctrCrypt(refAes, kDefaultKey, from, id, frame + kHeaderLen, n);
+    ctrCrypt(refAes, kDefaultChannelKey, from, id, frame + kHeaderLen, n);
     return kHeaderLen + n;
 }
 }  // namespace
@@ -1118,7 +1167,7 @@ TEST(mt_position_request, "UNIT-MT-091", "A position to us or to everyone asking
     CHECK(k > 0 && parseHeader(frame, k, h) && h.to == 0xA1A1A1A1u && h.from == 0xC3C3C3C3u && h.hopLimit() == 2 &&
           h.wantAck());
     std::memcpy(plain, frame + kHeaderLen, k - kHeaderLen);
-    CHECK(ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, k - kHeaderLen) && decodeData(plain, k - kHeaderLen, d) &&
+    CHECK(ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, k - kHeaderLen) && decodeData(plain, k - kHeaderLen, d) &&
           d.portnum == PORT_POSITION && d.request_id == 0x601u && !d.want_response &&
           decodePosition(d.payload, d.payload_len, got) && got.lat_i == 415000000 && got.lon_i == 20000000 &&
           got.time == 1800000000u);
@@ -1497,7 +1546,7 @@ TEST(mt_config_cli, "UNIT-MT-033", "mt. commands read and change the settings, r
     CHECK(mtCmd(p, "set z.mt.telemetry 30", &ch) == "OK - 60 s");
 }
 
-TEST(mt_config_channel, "UNIT-MT-034", "The channel takes a name and an optional 1 or 16 byte base64 key; a bad key changes nothing") {
+TEST(mt_config_channel, "UNIT-MT-034", "The channel takes a name and an optional 1, 16 or 32 byte base64 key; a bad key changes nothing") {
     RepeaterPrefs p;
     setDefaults(p, 3, RELAY_ALL, ROLE_CLIENT);
     bool ch = false;
@@ -1511,7 +1560,18 @@ TEST(mt_config_channel, "UNIT-MT-034", "The channel takes a name and an optional
     CHECK(mtCmd(p, "set z.mt.channel Other !!!!", &ch).find("Error") == 0);
     CHECK(mtCmd(p, "set z.mt.channel TooLongChannelName", &ch).find("Error") == 0);
     CHECK(mtCmd(p, "set z.mt.channel", &ch).find("Error") == 0);
+    CHECK(mtCmd(p, "set z.mt.channel Mesh AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", &ch) == "OK" && ch);
+    CHECK(p.psk_len == 32 && p.psk[0] == 0 && p.psk[31] == 31);
+    CHECK(mtCmd(p, "get z.mt.channel") == "> Mesh (custom key)");
+    CHECK(mtCmd(p, "set z.mt.channel Mesh AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", &ch).find("Error") == 0);
+    CHECK(mtCmd(p, "set z.mt.channel Mesh AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", &ch).find("Error") == 0);
+    CHECK(!ch && p.psk_len == 32);
     CHECK(mtCmd(p, "set z.mt.channel Mesh default", &ch) == "OK" && ch && p.psk_len == 1 && p.psk[0] == 1);
+    CHECK(mtCmd(p, "set z.mt.channel.add Family AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", &ch, false) == "OK" && ch);
+    CHECK(mtCmd(p, "get z.mt.channels", &ch, false) == "> Family=key");
+    CHECK(p.channels[0].psk_len == 32 && p.channels[0].psk[31] == 31);
+    sanitize(p);
+    CHECK(p.channels[0].psk_len == 32);
     uint8_t out[4];
     CHECK(base64Decode("AQ==", out, sizeof(out)) == 1 && out[0] == 1);
     CHECK(base64Decode("AAECAwQ", out, 4) == -1);  // would overflow
@@ -1645,7 +1705,7 @@ TEST(mt_telemetry, "UNIT-MT-038", "Device metrics encode as Meshtastic's Telemet
     Header h;
     CHECK(fn > kHeaderLen && parseHeader(frame, fn, h) && h.to == kBroadcast);
     std::memcpy(plain, frame + kHeaderLen, fn - kHeaderLen);
-    ctrCrypt(refAes, kDefaultKey, h.from, h.id, plain, fn - kHeaderLen);
+    ctrCrypt(refAes, kDefaultChannelKey, h.from, h.id, plain, fn - kHeaderLen);
     Data d;
     CHECK(decodeData(plain, fn - kHeaderLen, d) && d.portnum == PORT_TELEMETRY && d.payload_len > 0);
     CHECK(a.buildTelemetry(9, m, frame, sizeof(frame)) == 0);  // unknown channel
@@ -2175,7 +2235,7 @@ TEST(mt_relay_byte_zero, "UNIT-MT-058", "A node whose number ends in 00 puts 0xF
 }
 
 namespace {
-bool failAes(const uint8_t[16], const uint8_t[16], uint8_t[16]) { return false; }
+bool failAes(const uint8_t*, size_t, const uint8_t[16], uint8_t[16]) { return false; }
 bool failAes256(const uint8_t[32], const uint8_t[16], uint8_t[16]) { return false; }
 }  // namespace
 

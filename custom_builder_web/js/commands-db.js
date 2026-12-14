@@ -54,8 +54,8 @@ window.ZEPHTACORE_COMMANDS = [
     type: "setting",
     params: "<nombre> [default|<clave_base64>]",
     default: "SFNarrow (clave por defecto)",
-    desc: "Canal primario en el que sale el NodeInfo (el companion lista sus canales cuando se ejecuta sin argumentos). Nombre de hasta 11 caracteres y clave de 1 o 16 bytes en base64; con solo el nombre se conserva la clave. La clave no se muestra nunca.",
-    descEn: "Primary channel for repeater NodeInfo. On a companion, run without arguments to list channels. Use up to 11 characters and a 1- or 16-byte base64 key. Passing only the name keeps the key. The node never prints the key.",
+    desc: "Canal primario en el que sale el NodeInfo (el companion lista sus canales cuando se ejecuta sin argumentos). Nombre de hasta 11 caracteres y clave de 1, 16 o 32 bytes en base64; con solo el nombre se conserva la clave. La clave no se muestra nunca.",
+    descEn: "Primary channel for repeater NodeInfo. On a companion, run without arguments to list channels. Use up to 11 characters and a 1-, 16- or 32-byte base64 key. Passing only the name keeps the key. The node never prints the key.",
     example: "mt.channel SFNarrow",
     tags: ["meshtastic", "canales", "repetidor"]
   },
@@ -65,8 +65,8 @@ window.ZEPHTACORE_COMMANDS = [
     type: "action",
     params: "<nombre> [default|<clave_base64>]",
     default: "-",
-    desc: "Añade un canal Meshtastic (solo companion). La clave se escribe como la muestra Meshtastic: 1 byte (AQ== la clave por defecto, Ag== su variante 2) o 16 bytes en base64. La app lo lista como #mt-<nombre> en minúsculas. Hasta 8 canales.",
-    descEn: "Add a companion channel. Enter the 1- or 16-byte base64 key from Meshtastic. AQ== is the default and Ag== is variant 2. The app shows a lower-case #mt- channel. Up to eight channels.",
+    desc: "Añade un canal Meshtastic (solo companion). La clave se escribe como la muestra Meshtastic: 1 byte (AQ== la clave por defecto, Ag== su variante 2), o 16 o 32 bytes en base64. La app lo lista como #mt-<nombre> en minúsculas. Hasta 8 canales.",
+    descEn: "Add a companion channel. Enter the 1-, 16- or 32-byte base64 key from Meshtastic. AQ== is the default and Ag== is variant 2. The app shows a lower-case #mt- channel. Up to eight channels.",
     example: "mt.channel.add Catalunya AQ==",
     tags: ["meshtastic", "canales", "companion"]
   },

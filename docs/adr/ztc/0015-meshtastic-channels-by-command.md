@@ -17,7 +17,7 @@ Delivering to the right slot (`channel_idx`) is not enough: the frame is correct
 ## Decision
 
 - A Meshtastic channel is created and removed by command, not from the app. The command takes the key as Meshtastic
-  shows it: `AQ==` is the default key, `Ag==` its variant 2, 16 bytes in base64 a key of its own. No hexadecimal.
+  shows it: `AQ==` is the default key, `Ag==` its variant 2, 16 bytes in base64 a key of its own (or 32 bytes, ztc ADR 0039). No hexadecimal.
 - The app sees a slot named `#mt-<name>`, in lower case with every character outside `a-z0-9` replaced by `-`. Its
   secret is the first 16 bytes of the SHA-256 of that name, as for any `#` channel, so each channel has its own.
 - The real name (Meshtastic tells `Bots` from `bots`) and the key live in a table in `prefs.json` `mt{}`. The bridge

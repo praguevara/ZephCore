@@ -42,8 +42,8 @@ public:
 
 	MtRelayPort(mesh::Mesh &mesh, mt::Bridge &bridge) : _mesh(mesh), _bridge(bridge) {}
 
-	/* The bridge's AES-128 block function. */
-	static bool aesBlock(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]);
+	/* The bridge's block function, AES-128 or AES-256 by the key length. */
+	static bool aesBlock(const uint8_t *key, size_t key_len, const uint8_t in[16], uint8_t out[16]);
 	/* The same with an AES-256 key, for the PKI code. */
 	static bool aesBlock256(const uint8_t key[32], const uint8_t in[16], uint8_t out[16]);
 	/* SHA-256 through PSA, like the rest of the crypto. */

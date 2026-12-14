@@ -327,7 +327,7 @@ AddResult addChannel(RepeaterPrefs &p, const char *name, const uint8_t *psk, siz
 	if (!validName(name)) {
 		return ADD_BAD_NAME;
 	}
-	if (psk_len != 1 && psk_len != kPskMax) {
+	if (!validPskLen(psk_len)) {
 		return ADD_BAD_KEY;
 	}
 	slotName(name, slot);
@@ -355,8 +355,8 @@ AddResult addChannel(RepeaterPrefs &p, const char *name, const uint8_t *psk, siz
 static bool parseNameAndKey(const char *args, const char *command, char name[kChannelNameMax + 2],
 			    uint8_t psk[kPskMax], int &len, bool &has_key, char *reply, size_t cap)
 {
-	char key[40] = "";
-	const int n = sscanf(args, "%12s %39s", name, key);
+	char key[48] = "";  /* 32 bytes are 44 characters of base64 */
+	const int n = sscanf(args, "%12s %47s", name, key);
 
 	psk[0] = 1;
 	len = 1;
@@ -368,8 +368,8 @@ static bool parseNameAndKey(const char *args, const char *command, char name[kCh
 	}
 	if (has_key && strcmp(key, "default") != 0) {
 		len = base64Decode(key, psk, kPskMax);
-		if (len != 1 && len != 16) {
-			snprintf(reply, cap, "Error: key is 1 or 16 bytes in base64");
+		if (len < 0 || !validPskLen((size_t)len)) {
+			snprintf(reply, cap, "Error: key is 1, 16 or 32 bytes in base64");
 			return false;
 		}
 	}
