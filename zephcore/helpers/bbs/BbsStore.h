@@ -10,7 +10,9 @@
 #include "BbsTypes.h"
 #include "BbsChess.h"
 #include "BbsCheckers.h"
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 #include "BbsMedia.h"
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 #include "BbsFeeds.h"
 #endif
@@ -60,7 +62,9 @@ public:
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	static constexpr const char* FEEDS_PATH = "feeds/cache.dat";
 #endif
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	static constexpr const char* MEDIA_INDEX_PATH = "media/index.dat";
+#endif
 
 	BbsStore();
 
@@ -107,7 +111,7 @@ public:
 	int listPostsPage(uint8_t board_id, int page, int per_page, BoardPost* out_posts,
 			  int& total_posts, int& total_pages);
 	bool getPost(uint8_t board_id, uint32_t seq, BoardPost& out);
-	bool deletePost(uint8_t board_id, uint32_t seq);
+	bool deletePost(uint8_t board_id, uint32_t seq, const uint8_t* author = nullptr);
 	bool togglePin(uint8_t board_id, uint32_t seq, bool& pinned_out);
 
 	void setSharedOrigin(const uint8_t* key) { memcpy(_shared_origin, key, PUBKEY_LEN); }
@@ -185,6 +189,7 @@ public:
 	bool updateFeeds(const WeatherFeed* w, const SolarFeed* s, const RssFeed* r);
 #endif
 
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	/* Rich media (Phase 4) */
 	int countMedia() const;
 	/* Newest first; page is clamped to 1..total_pages and left as the page served. */
@@ -202,6 +207,7 @@ public:
 			   const uint8_t* data, size_t len, uint32_t now);
 	/* The new id, or 0 with a MediaError in err_code. */
 	uint32_t commitMediaUpload(int slot, const uint8_t* author_pub, uint32_t now, int& err_code);
+#endif
 
 	/* Stats */
 	void getStats(BbsStats& out) const;
@@ -245,7 +251,9 @@ private:
 	uint32_t _next_mail_id;
 	uint32_t _next_wall_id;
 	uint32_t _next_poll_id;
-	uint32_t _next_media_id;
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
+	uint32_t _next_media_id = 1;
+#endif
 
 	UserRecord _users[MAX_USERS];
 	BoardMeta _boards[MAX_BOARDS];
@@ -255,8 +263,10 @@ private:
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	FeedCache _feeds;
 #endif
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	MediaRecord _media[MAX_MEDIA_ITEMS];
 	MediaUploadSlot _uploads[MAX_MEDIA_UPLOADS];
+#endif
 
 	template <typename T>
 	bool loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id, bool create);
@@ -269,12 +279,14 @@ private:
 	void loadFeeds();
 	bool saveFeeds();
 #endif
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	bool saveMedia();
 	void seedMediaBanner();
 	int pickUploadSlot(const uint8_t* author_pub, uint32_t now) const;
 	/* A free entry, else the author's own oldest item; a user at MEDIA_USER_QUOTA
 	 * always replaces their own oldest. -1 when only other authors' items are left. */
 	int mediaDestination(const uint8_t* author_pub, bool sysop) const;
+#endif
 
 	static void boardPath(uint8_t board_id, char* out, size_t cap);
 	/* Both create an absent file and never rewrite one that exists. */

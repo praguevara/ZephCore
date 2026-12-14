@@ -11,6 +11,7 @@
 #include <adapters/sensors/ZephyrEnvSensors.h>
 #include <adapters/sensors/ZephyrSensorManager.h>
 #include <helpers/AdvertDataHelpers.h>
+#include <helpers/PublicChannel.h>
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/bbs/BbsLocation.h>
 #include <helpers/bbs/BbsText.h>
@@ -254,6 +255,7 @@ private:
 
 ZephyrBbsBackend s_bbs_backend;
 
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 void formatMediaList(const bbs::BbsStore &store, char *reply, size_t cap)
 {
 	bbs::MediaRecord items[4];
@@ -272,6 +274,7 @@ void formatMediaList(const bbs::BbsStore &store, char *reply, size_t cap)
 		used += (size_t)n;
 	}
 }
+#endif
 
 struct BotJob {
 	bbs::PendingBotTask task;
@@ -422,6 +425,7 @@ void RepeaterMesh::onSecondaryAnonDataRecv(int slot, mesh::Packet *packet, const
 
 bool RepeaterMesh::bbsBegin()
 {
+	_bbs_announcements = {};
 	_bbs_running = false;
 	bbsSyncReset(false);
 	_bbs_id_loaded = false;
@@ -822,6 +826,7 @@ void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sen
 		}
 	}
 
+	if (notify_ev.new_post) _bbs_announcements.record(_prefs.bbs, (uint32_t)k_uptime_get());
 	if (notify_ev.valid) {
 		bbsSendDirectNotify(notify_ev);
 	}
@@ -937,6 +942,25 @@ void RepeaterMesh::bbsLoop()
 		_bbs_dirty_expiry = 0;
 		_bbs_store.flush();
 	}
+	if (_bbs_announcements.due && bbsMillisPassed(_bbs_announcements.due)) {
+		const uint32_t posts = _bbs_announcements.take(_prefs.bbs);
+		if (posts) {
+			mesh::GroupChannel channel{};
+			memcpy(channel.secret, ztc::public_psk, sizeof(ztc::public_psk));
+			mesh::Utils::sha256(channel.hash, sizeof(channel.hash), channel.secret, sizeof(ztc::public_psk));
+			uint8_t data[5 + 96];
+			uint32_t timestamp = getRTCClock()->getCurrentTimeUnique();
+			memcpy(data, &timestamp, 4);
+			data[4] = TXT_TYPE_PLAIN << 2;
+			const char *fmt = _prefs.bbs.default_lang == bbs::LANG_ES
+				? "%s BBS: publicaciones nuevas: %u" : "%s BBS: new posts: %u";
+			int n = snprintf((char *)&data[5], sizeof(data) - 5, fmt, _prefs.node_name, (unsigned)posts);
+			if (n > 0 && n < (int)sizeof(data) - 5) {
+				auto *pkt = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, channel, data, 5 + n);
+				if (pkt) sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
+			}
+		}
+	}
 	bbsSyncLoop();
 }
 
@@ -960,6 +984,9 @@ uint32_t RepeaterMesh::bbsMsUntilNextMaintenance()
 	}
 	uint32_t now = (uint32_t)k_uptime_get();
 	uint32_t next = bbsSyncDeadline();
+	if (_bbs_announcements.due) {
+		next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, _bbs_announcements.due));
+	}
 	if (_bbs_next_flood_advert) {
 		next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, _bbs_next_flood_advert));
 	}
@@ -983,6 +1010,27 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 	char name[24];
 	const char *val = zcmd::splitValue(sub, name, sizeof(name));
 	if (bbsSyncCommand(p.get, name, val, reply, cap)) return true;
+	if (strcmp(name, "announce") == 0) {
+		static const char *const modes[] = {"off", "daily", "news"};
+		if (!p.get) {
+			uint8_t mode = 0;
+			while (mode < ARRAY_SIZE(modes) && strcmp(val, modes[mode])) ++mode;
+			if (mode == ARRAY_SIZE(modes)) {
+				snprintf(reply, cap, "Error: expected off|daily|news");
+				return true;
+			}
+			const auto previous = _prefs.bbs.announce;
+			_prefs.bbs.announce = mode;
+			if (!savePrefs()) {
+				_prefs.bbs.announce = previous;
+				snprintf(reply, cap, "Error: failed to save prefs");
+				return true;
+			}
+			if (mode != previous) _bbs_announcements = {};
+		}
+		snprintf(reply, cap, "%s%s", p.get ? "> " : "OK - bbs announce=", modes[_prefs.bbs.announce]);
+		return true;
+	}
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
 	if (bbsFeedsHandleCommand(p.get, name, val, reply, cap)) {
@@ -1024,8 +1072,10 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 				 (unsigned)_bbs_engine.activeSessionCount(),
 				 (unsigned)(st.fs_used_bytes / 1024),
 				 (unsigned)(st.fs_total_bytes / 1024));
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 		} else if (strcmp(name, "media") == 0 && *val == '\0') {
 			formatMediaList(_bbs_store, reply, cap);
+#endif
 		} else {
 			snprintf(reply, cap, "Error: unknown command %s", command);
 		}
@@ -1086,7 +1136,10 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			snprintf(reply, cap, "Error: failed to save prefs");
 			return true;
 		}
-		if (previous != mode) _bbs_engine.revokeSessions();
+		if (previous != mode) {
+			_bbs_announcements = {};
+			_bbs_engine.revokeSessions();
+		}
 		if (_bbs_running) {
 			bbsSendSelfAdvert(2000, true);
 		}
@@ -1229,6 +1282,7 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 		return true;
 	}
 
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	if (strcmp(name, "media.del") == 0) {
 		uint32_t id = 0;
 		bbs::MediaRecord rec;
@@ -1245,6 +1299,7 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 		}
 		return true;
 	}
+#endif
 
 	snprintf(reply, cap, "Error: unknown command %s", command);
 	return true;

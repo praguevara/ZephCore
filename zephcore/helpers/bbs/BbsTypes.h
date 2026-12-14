@@ -278,6 +278,7 @@ struct NodeSnapshot {
 };
 
 struct NotifyEvent {
+	bool new_post;
 	bool valid;
 	uint8_t to_pub[PUBKEY_LEN];
 	char text[128];

@@ -825,25 +825,14 @@ window.ZEPHTACORE_COMMANDS = [
     tags: ["meshcore", "bbs", "repetidor"]
   },
   {
-    name: "mc.bbs.media",
+    name: "mc.bbs.announce",
     category: "meshcore",
-    type: "report",
-    params: "",
-    default: "-",
-    desc: "Lista los archivos multimedia de la BBS.",
-    descEn: "List BBS media items.",
-    example: "mc.bbs.media",
-    tags: ["meshcore", "bbs", "repetidor"]
-  },
-  {
-    name: "mc.bbs.media.del",
-    category: "meshcore",
-    type: "action",
-    params: "<id>",
-    default: "-",
-    desc: "Elimina un archivo multimedia de la BBS.",
-    descEn: "Delete a BBS media item.",
-    example: "mc.bbs.media.del 1",
+    type: "setting",
+    params: "off|daily|news",
+    default: "off",
+    desc: "Anuncia en Public la cantidad de publicaciones nuevas cada 24 horas o agrupadas en cinco minutos. Excluye BBS privadas.",
+    descEn: "Announce new post counts on Public after 24 hours or in five-minute batches. Excludes private BBSes.",
+    example: "mc.bbs.announce daily",
     tags: ["meshcore", "bbs", "repetidor"]
   },
 

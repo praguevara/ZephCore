@@ -945,6 +945,23 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		renderBoardPosts(s, u, bid, (uint16_t)pg, reply, cap);
 		return;
 	}
+	if (startsWithCi(input, "/del ")) {
+		char board[12], post[12];
+		const char* rest = nextToken(input + 5, board, sizeof(board));
+		const char* tail = nextToken(rest, post, sizeof(post));
+		uint8_t bid = 0;
+		uint32_t seq = 0;
+		if (!canWrite(s, u, is_sysop)) {
+			safeFormat(reply, cap, tr(u.lang, STR_READ_ONLY));
+		} else if (*tail || !parseId8(board, bid) || !parseU32(post, seq)) {
+			safeFormat(reply, cap, tr(u.lang, STR_BAD_CMD));
+		} else if (_store->deletePost(bid, seq, u.pubkey)) {
+			safeFormat(reply, cap, "OK");
+		} else {
+			safeFormat(reply, cap, tr(u.lang, STR_POST_ERR));
+		}
+		return;
+	}
 	if (startsWithCi(input, "/post ")) {
 		if (!canWrite(s, u, is_sysop)) {
 			safeFormat(reply, cap, tr(u.lang, STR_READ_ONLY));
@@ -960,6 +977,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		bool ok = false;
 		uint32_t seq = _store->addPost(bid, u.pubkey, u.handle, text, now_secs, &ok);
 		if (ok) {
+			notify_out.new_post = true;
 			int n = snprintf(reply, cap, tr(u.lang, STR_POST_OK), (unsigned)seq);
 			finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 		} else {
@@ -1200,6 +1218,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		return;
 	}
 #endif
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	if (startsWithCi(input, "/media")) {
 		const char* arg = strchr(input, ' ');
 		uint32_t req = 1;
@@ -1259,6 +1278,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		finishReply(reply, cap, snprintf(reply, cap, "%s", art));
 		return;
 	}
+#endif
 	if (startsWithCi(input, "/sys ")) {
 		if (!is_sysop) {
 			safeFormat(reply, cap, tr(u.lang, STR_SYSOP_ONLY));
@@ -1777,6 +1797,23 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 
+	if (strcmp(cmd, "POST_DEL") == 0) {
+		char board[12];
+		const char* id = nextColonField(p, board, sizeof(board));
+		uint8_t bid = 0;
+		uint32_t post = 0;
+		if (!canWrite(s, u, is_sysop)) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "READ_ONLY");
+		} else if (!parseId8(board, bid) || !parseU32(id, post)) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_ARG");
+		} else if (!_store->deletePost(bid, post, u.pubkey)) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "POST_ERR");
+		} else {
+			formatB1Reply(reply, cap, "OK", seq, 1, 1, "deleted");
+		}
+		return;
+	}
+
 	if (strcmp(cmd, "POST") == 0) {
 		if (!canWrite(s, u, is_sysop)) {
 			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "READ_ONLY");
@@ -1796,6 +1833,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			return;
 		}
 		char payload[24];
+		notify_out.new_post = true;
 		snprintf(payload, sizeof(payload), "seq=%u", (unsigned)pseq);
 		formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 		return;
@@ -2255,6 +2293,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	if (strcmp(cmd, "MEDIA_LIST") == 0) {
 		char pg_tok[12];
 		nextColonField(p, pg_tok, sizeof(pg_tok));
@@ -2437,6 +2476,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		formatB1Reply(reply, cap, "OK", seq, 1, 1, "deleted");
 		return;
 	}
+#endif
 
 	formatB1Reply(reply, cap, "ERR", seq, 0, 0, "UNKNOWN_CMD");
 }

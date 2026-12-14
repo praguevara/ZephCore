@@ -116,16 +116,17 @@ BbsStore::BbsStore()
 	  _users_touched(false),
 	  _next_mail_id(1),
 	  _next_wall_id(1),
-	  _next_poll_id(1),
-	  _next_media_id(1)
+	  _next_poll_id(1)
 {
 	for (int i = 0; i < MAX_USERS; i++) _users[i].clear();
 	for (int i = 0; i < MAX_BOARDS; i++) _boards[i].clear();
 	for (int i = 0; i < MAX_WALL; i++) _wall[i].clear();
 	for (int i = 0; i < MAX_POLLS; i++) _polls[i].clear();
 	for (int i = 0; i < MAX_BULLETINS; i++) _bulletins[i].clear();
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	for (int i = 0; i < MAX_MEDIA_ITEMS; i++) _media[i].clear();
 	for (int i = 0; i < MAX_MEDIA_UPLOADS; i++) _uploads[i].clear();
+#endif
 }
 
 void BbsStore::safeCopy(char* dst, size_t cap, const char* src)
@@ -203,7 +204,7 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 	if (!_backend) {
 		return false;
 	}
-	if (!_backend->ensureDir("boards") || !_backend->ensureDir("games") || !_backend->ensureDir("media")) {
+	if (!_backend->ensureDir("boards") || !_backend->ensureDir("games")) {
 		return false;
 	}
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
@@ -213,16 +214,21 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 #endif
 
 	uint32_t unused = 0;
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	const bool new_media_index = !_backend->exists(MEDIA_INDEX_PATH);
+#endif
 	if (!loadOrCreate("users.dat", _users, MAX_USERS, unused, true) ||
 	    !loadOrCreate("boards.dat", _boards, MAX_BOARDS, unused, false) ||
 	    !loadOrCreate("wall.dat", _wall, MAX_WALL, _next_wall_id, true) ||
 	    !loadOrCreate("polls.dat", _polls, MAX_POLLS, _next_poll_id, true) ||
-	    !loadOrCreate("bulletins.dat", _bulletins, MAX_BULLETINS, unused, false) ||
+	    !loadOrCreate("bulletins.dat", _bulletins, MAX_BULLETINS, unused, false)) return false;
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
+	if (!_backend->ensureDir("media") ||
 	    !loadOrCreate(MEDIA_INDEX_PATH, _media, MAX_MEDIA_ITEMS, _next_media_id, true)) {
 		return false;
 	}
 	for (int i = 0; i < MAX_MEDIA_UPLOADS; i++) _uploads[i].clear();
+#endif
 	FileHeader hdr{};
 	for (auto& board : _boards) {
 		if (!board.valid) continue;
@@ -267,9 +273,11 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 
 	loadSharedBoards();
 	seedDefaults(default_lang);
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	if (new_media_index) {
 		seedMediaBanner();
 	}
+#endif
 	return true;
 }
 
@@ -312,6 +320,7 @@ void BbsStore::seedDefaults(uint8_t default_lang)
 
 }
 
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 /* The banner goes only into a new index, so deleting it is kept across boots. */
 void BbsStore::seedMediaBanner()
 {
@@ -340,6 +349,7 @@ void BbsStore::seedMediaBanner()
 		commitMediaUpload(slot, sys_pub, 0, ec);
 	}
 }
+#endif
 
 void BbsStore::flushIfDirty()
 {
@@ -974,8 +984,6 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 	int target_slot = -1;
 	int evict_non_pinned = -1;
 	uint32_t oldest_non_pinned_seq = 0xFFFFFFFFu;
-	int evict_any = -1;
-	uint32_t oldest_any_seq = 0xFFFFFFFFu;
 
 	BoardPost tmp;
 	for (int i = 0; i < slots; i++) {
@@ -990,18 +998,17 @@ uint32_t BbsStore::addPost(uint8_t board_id, const uint8_t* author_pub, const ch
 			oldest_non_pinned_seq = tmp.seq;
 			evict_non_pinned = i;
 		}
-		if (tmp.seq < oldest_any_seq) {
-			oldest_any_seq = tmp.seq;
-			evict_any = i;
-		}
 	}
 
 	if (target_slot < 0) {
-		if (slots < MAX_POSTS_PER_BOARD) {
+		uint32_t used = 0, total = 0;
+		if (slots < MAX_POSTS_PER_BOARD) _backend->getUsage(used, total);
+		const bool pressure = total && used >= total - total / 10;
+		if (slots < MAX_POSTS_PER_BOARD && !pressure) {
 			target_slot = slots;
 			hdr.count = (uint16_t)(slots + 1);
 		} else {
-			target_slot = (evict_non_pinned >= 0) ? evict_non_pinned : evict_any;
+			target_slot = evict_non_pinned;
 		}
 	}
 	if (target_slot < 0) return 0;
@@ -1125,9 +1132,9 @@ bool BbsStore::getPost(uint8_t board_id, uint32_t seq, BoardPost& out)
 	return false;
 }
 
-bool BbsStore::deletePost(uint8_t board_id, uint32_t seq)
+bool BbsStore::deletePost(uint8_t board_id, uint32_t seq, const uint8_t* author)
 {
-	if (sharedBoardId(board_id)) return accessShared(board_id, seq, nullptr, nullptr);
+	if (sharedBoardId(board_id)) return !author && accessShared(board_id, seq, nullptr, nullptr);
 	int bidx = findBoardIndex(board_id);
 	if (bidx < 0 || !_backend) return false;
 	FileHeader hdr{};
@@ -1141,6 +1148,7 @@ bool BbsStore::deletePost(uint8_t board_id, uint32_t seq)
 		size_t got = 0;
 		if (_backend->readFile(path, ofs, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
 		    tmp.valid && tmp.seq == seq) {
+			if (author && memcmp(tmp.author_pub, author, PUBKEY_LEN) != 0) return false;
 			tmp.clear();
 			if (!_backend->writeFileAt(path, ofs, &tmp, sizeof(tmp))) return false;
 			if (_boards[bidx].post_count > 0) _boards[bidx].post_count--;
@@ -2071,6 +2079,7 @@ bool BbsStore::updateFeeds(const WeatherFeed* w, const SolarFeed* s, const RssFe
 }
 #endif
 
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 /* ── Rich media ─────────────────────────────────────────────────────── */
 
 static void mediaPath(uint32_t id, char* out, size_t cap)
@@ -2341,5 +2350,6 @@ uint32_t BbsStore::commitMediaUpload(int slot, const uint8_t* author_pub, uint32
 	err_code = 0;
 	return new_id;
 }
+#endif
 
 }  // namespace bbs

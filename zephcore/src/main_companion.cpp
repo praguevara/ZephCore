@@ -6,6 +6,7 @@
  * UI to mesh actions: helpers/ui/ui_mesh_actions.cpp.
  */
 
+#include <helpers/PublicChannel.h>  // ZTC
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1101,12 +1102,8 @@ int main(void)
 
 	/* First boot: the Public channel */
 	if (companion_mesh.getNumChannels() == 0) {
-		// "izOH6cXN6mrJ5e26oRXNcg==" decoded
-		static const uint8_t public_psk[16] = {
-			0x8b, 0x33, 0x87, 0xe9, 0xc5, 0xcd, 0xea, 0x6a,
-			0xc9, 0xe5, 0xed, 0xba, 0xa1, 0x15, 0xcd, 0x72
-		};
-		companion_mesh.addChannel("Public", public_psk, 16);
+		// ZTC: Same channel as the repeater's opt-in BBS announcements.
+		companion_mesh.addChannel("Public", ztc::public_psk, sizeof(ztc::public_psk));
 		data_store.saveChannels(&companion_mesh);
 		LOG_INF("Added default Public channel");
 	}

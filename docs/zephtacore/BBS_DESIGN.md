@@ -7,6 +7,17 @@
 
 ---
 
+## Release defaults (ztc ADR 0035)
+
+Media commands, upload buffers, media metadata and banner creation require
+`CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA=y`. The phase 4 specification below describes that optional build.
+A default build leaves existing files under `/bbs/media` untouched.
+
+On a local board, use `/del <board> <post>` or `@B1:POST_DEL:<seq>:<board>:<post>`.
+The server checks write access and compares the full sender key with the stored author key.
+Success returns `OK` or an OK frame with payload `deleted`. A shared post has no verified author key.
+Only the existing local SysOp moderation action applies there.
+
 ## 1. Vision & Ecosystem Context
 
 Community LoRa BBS projects for MeshCore and Meshtastic — including `Mesh-America/supply-drop-bbs`,

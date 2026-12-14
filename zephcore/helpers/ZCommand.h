@@ -155,6 +155,7 @@ inline constexpr Help kHelp[] = {
 #endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS
 	{"mc.bbs.enable", "on|off. Enable the native repeater BBS.", Mode::Setting, "bbs.on"},
+	{"mc.bbs.announce", "off|daily|news. New post counts on Public.", Mode::Setting},
 	{"mc.bbs.access", "open|readonly|private.", Mode::Setting},
 	{"mc.bbs.password", "<pass>|clear (1-15 chars).", Mode::Setting},
 	{"mc.bbs.motd", "<text>|clear. Welcome message.", Mode::Setting},
@@ -186,8 +187,10 @@ inline constexpr Help kHelp[] = {
 	{"mc.bbs.feed.sync", "Trigger WiFi feed refresh.", Mode::Action},
 	{"mc.bbs.feed.status", "Show WiFi feed cache status.", Mode::Report},
 #endif
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	{"mc.bbs.media", "List BBS media items.", Mode::Report},
 	{"mc.bbs.media.del", "Delete media item <id>.", Mode::Required},
+#endif
 #endif
 };
 

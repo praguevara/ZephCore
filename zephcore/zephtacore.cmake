@@ -58,8 +58,10 @@ if(CONFIG_ZEPHCORE_REPEATER_BBS AND CONFIG_ZEPHCORE_ROLE_REPEATER)
     helpers/bbs/BbsChess.cpp
     helpers/bbs/BbsCheckers.cpp
     helpers/bbs/BbsDoors.cpp
-    helpers/bbs/BbsMedia.cpp
   )
+  if(CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA)
+    target_sources(app PRIVATE helpers/bbs/BbsMedia.cpp)
+  endif()
   if(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
     target_sources(app PRIVATE
       app/RepeaterBbsFeeds.cpp

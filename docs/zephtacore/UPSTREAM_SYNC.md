@@ -75,6 +75,8 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/include/mesh/Dispatcher.h` & `src/Dispatcher.cpp` | `sendForeign()`, `ForeignTail`, `onRecvForeign()`, `recontendForeign()`, `TxStall`, `3ec66041` wake guard, `ROLE-1`, `RADIO-4` and duty-budget classification for locally originated BBS sync | `TxStall.h`, `ForeignTail.h`, `Mesh` |
 | `zephcore/include/mesh/Mesh.h` & `src/Mesh.cpp` | `originFloodDelay()`, `relayForeign()`, `moveForeignWindow()`, secondary virtual identity hooks (by slot: virtual room, BBS), `MESH-13` (`n < 63`) | `helpers/meshtastic/*`, `VirtualRoom.h` |
 | `zephcore/include/mesh/Utils.h` & `src/Utils.cpp` | Exposes the existing PSA HMAC for authenticated BBS sync frames | `RepeaterBbsSync.cpp` |
+| `zephcore/helpers/BaseChatMesh.cpp` | Protect recently heard room and BBS contacts during replacement | `helpers/bbs/BbsContact.h` |
+| `zephcore/src/main_companion.cpp`, `zephcore/app/RepeaterMesh.h` | Shared Public key and BBS summary state | `helpers/PublicChannel.h`, `helpers/bbs/BbsAnnouncements.h` |
 | `zephcore/helpers/RegionMap.cpp` & `BaseChatMesh.cpp` | `MESH-4` (`MAX_REGION_ENTRIES`) & `MESH-9` (`_pendingLoopback`) bounds fixes | Upstream PR candidate |
 | `zephcore/helpers/MeshTimeSync.h` | `shiftWallStamp()` | Repeater/companion time shift |
 | `zephcore/helpers/NodePrefs.h` & `PrefsJson.cpp` | `ping`, `fw`, `mtfw`, `vroom`, `bbs`, `mt`, wake-capped `auto_shutdown_mv`, NaN-safe `saneRadio()` | `PrefsJson_ztc.h`, `AutoShutdownCli.h`, `MtConfig.h` |

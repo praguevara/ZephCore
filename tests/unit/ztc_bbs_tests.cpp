@@ -1,6 +1,7 @@
 #include "test.h"
 #include "dispatcher_fixture.h"
 #include "bbs/BbsConfig.h"
+#include "bbs/BbsAnnouncements.h"
 #include "bbs/BbsStore.h"
 #include "bbs/BbsEngine.h"
 #include "bbs/BbsChess.h"
@@ -30,6 +31,7 @@ public:
 	std::map<std::string, std::vector<uint8_t>> files;
 
 	bool mounted = true;
+	uint32_t usage_percent = 0;
 	std::string unwritable;
 	std::string interrupted_record;
 
@@ -118,6 +120,11 @@ public:
 
 	void getUsage(uint32_t &used_bytes, uint32_t &total_bytes) override
 	{
+		if (usage_percent) {
+			used_bytes = usage_percent;
+			total_bytes = 100;
+			return;
+		}
 		used_bytes = 0;
 		for (const auto &kv : files) used_bytes += (uint32_t)kv.second.size();
 		total_bytes = 4 * 1024 * 1024;
@@ -598,6 +605,8 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	NodePrefs src;
 	initNodePrefs(&src);
 	src.bbs.enabled = 1;
+	CHECK(src.bbs.announce == bbs::ANNOUNCE_OFF);
+	src.bbs.announce = bbs::ANNOUNCE_DAILY;
 	CHECK(src.bbs.sync_enabled == 0);
 	src.bbs.sync_enabled = 1;
 	memset(src.bbs.sync_links[0], 'b', bbs::SYNC_LINK_HEX);
@@ -613,6 +622,7 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	initNodePrefs(&dst);
 	CHECK(serverPrefsFromJson(dst, ms));
 	CHECK(dst.bbs.enabled == 1);
+	CHECK(dst.bbs.announce == bbs::ANNOUNCE_DAILY);
 	CHECK(dst.bbs.sync_enabled == 1);
 	CHECK(strlen(dst.bbs.sync_links[0]) == bbs::SYNC_LINK_HEX);
 	CHECK(strcmp(dst.bbs.sync_links[0], src.bbs.sync_links[0]) == 0);
@@ -628,6 +638,8 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	char routed[64] = "";
 	CHECK(zcmd::route("mc.bbs.enable on", true, false, true, routed, sizeof(routed)) == zcmd::Route::Ready);
 	CHECK(std::string(routed) == "set z.bbs.on on");
+	CHECK(zcmd::route("mc.bbs.announce news", true, false, true, routed, sizeof(routed)) == zcmd::Route::Ready);
+	CHECK(std::string(routed) == "set z.bbs.announce news");
 	CHECK(zcmd::route("mc.bbs.stats", true, false, true, routed, sizeof(routed)) == zcmd::Route::Ready);
 	CHECK(std::string(routed) == "get z.bbs.stats");
 	CHECK(zcmd::route("mc.bbs.sync.board 128", true, false, true, routed, sizeof(routed)) == zcmd::Route::Ready);
@@ -3193,3 +3205,89 @@ TEST(bbs_modem_tunnel_match, "ZTC-BBS-073", "A mesh response goes to the modem o
 	CHECK(!bbs::answersModem(binary, 0, 0, other, data, 3));
 }
 
+
+TEST(bbs_pressure, "ZTC-BBS-074", "At 90 percent volume usage the oldest unpinned local post rotates before the board limit")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	uint8_t alice[32];
+	makePub(0xA1, alice);
+	backend.usage_percent = 89;
+	CHECK(store.addPost(1, alice, "alice", "one", 1) == 1);
+	CHECK(store.addPost(1, alice, "alice", "two", 2) == 2);
+	CHECK(store.addPost(1, alice, "alice", "three", 3) == 3);
+	bool pinned = false;
+	CHECK(store.togglePin(1, 1, pinned) && pinned);
+	backend.usage_percent = 90;
+	CHECK(store.addPost(1, alice, "alice", "four", 4) == 4);
+	bbs::BoardPost post;
+	CHECK(store.getPost(1, 1, post) && post.pinned);
+	CHECK(!store.getPost(1, 2, post));
+	CHECK(store.getPost(1, 3, post));
+	CHECK(store.getPost(1, 4, post));
+	CHECK(store.deletePost(1, 3));
+	CHECK(store.addPost(1, alice, "alice", "five", 5) == 5);
+	CHECK(store.getPost(1, 4, post));
+	CHECK(store.togglePin(1, 4, pinned) && pinned);
+	CHECK(store.togglePin(1, 5, pinned) && pinned);
+	CHECK(!store.addPost(1, alice, "alice", "six", 6));
+	CHECK(store.getPost(1, 1, post) && post.pinned);
+}
+
+TEST(bbs_author_delete, "ZTC-BBS-075", "Local post deletion checks the author key and the write policy")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.enabled = 1;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+	uint8_t alice[32], bob[32];
+	makePub(0xA1, alice);
+	makePub(0xB1, bob);
+	CHECK(store.addPost(1, alice, "same", "one", 1) == 1);
+	CHECK(store.addPost(1, alice, "same", "two", 2) == 2);
+	char reply[256];
+	bbs::NotifyEvent nev;
+	bbs::BoardPost post;
+	eng.handleMessage(bob, "same", 1000, "@B1:POST_DEL:1:1:1", sampleNode(), false, reply, sizeof(reply), nev);
+	CHECK(strstr(reply, "POST_ERR") && store.getPost(1, 1, post));
+	cfg.access = bbs::ACCESS_READ_ONLY;
+	eng.handleMessage(alice, "same", 1100, "/del 1 1", sampleNode(), false, reply, sizeof(reply), nev);
+	CHECK(store.getPost(1, 1, post));
+	cfg.access = bbs::ACCESS_OPEN;
+	eng.handleMessage(alice, "same", 1200, "@B1:POST_DEL:2:1:1", sampleNode(), false, reply, sizeof(reply), nev);
+	CHECK(strstr(reply, "OK:2:1/1:deleted") && !store.getPost(1, 1, post));
+	eng.handleMessage(alice, "same", 1300, "/del 1 2", sampleNode(), false, reply, sizeof(reply), nev);
+	CHECK(!strcmp(reply, "OK") && !store.getPost(1, 2, post));
+}
+
+TEST(bbs_public_summary, "ZTC-BBS-076", "Public summaries are opt-in, aggregate from the first post and exclude private traffic")
+{
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.enabled = 1;
+	bbs::Announcements a;
+	a.record(cfg, 10);
+	CHECK(!a.due && !a.posts);
+	cfg.announce = bbs::ANNOUNCE_NEWS;
+	a.record(cfg, 10);
+	a.record(cfg, 300);
+	CHECK(a.due == 300010 && a.take(cfg) == 2);
+	CHECK(!a.due && !a.posts);
+	cfg.announce = bbs::ANNOUNCE_DAILY;
+	a.record(cfg, 50);
+	CHECK(a.due == 86400050);
+	cfg.access = bbs::ACCESS_PRIVATE;
+	CHECK(!a.take(cfg));
+	a.record(cfg, 500);
+	CHECK(!a.due && !a.posts);
+	cfg.access = bbs::ACCESS_OPEN;
+	a.record(cfg, 0u - 86400000u);
+	CHECK(a.due == 1);
+	cfg.enabled = 0;
+	CHECK(!a.take(cfg));
+}

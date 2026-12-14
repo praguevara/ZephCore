@@ -38,6 +38,7 @@
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
 #include <helpers/bbs/BbsStore.h>
 #include <helpers/bbs/BbsEngine.h>
+#include <helpers/bbs/BbsAnnouncements.h>  // ZTC
 #include "../helpers/bbs/BbsSync.h"
 #endif
 
@@ -381,6 +382,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   void bbsSyncResponse(int link, bbs::sync::Op op, const uint8_t* data, size_t size);
   void bbsSyncFinish(const char* error);
   void bbsSyncNextPost();
+  bbs::Announcements _bbs_announcements;  // ZTC
   bbs::BbsStore _bbs_store;
   bbs::BbsEngine _bbs_engine;
   uint32_t _bbs_dirty_expiry;

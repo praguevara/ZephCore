@@ -114,6 +114,7 @@ protected:
 	void structure() override
 	{
 		def("enabled", _p->bbs.enabled);
+		def("announce", _p->bbs.announce);
 		def("sync", _p->bbs.sync_enabled);
 		def("sync1", _p->bbs.sync_links[0], sizeof(_p->bbs.sync_links[0]));
 		def("sync2", _p->bbs.sync_links[1], sizeof(_p->bbs.sync_links[1]));

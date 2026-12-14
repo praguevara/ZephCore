@@ -2,6 +2,11 @@
 
 Unreleased.
 
+- **Local boards** rotate unpinned posts when the BBS volume is 90% full. Use `/del <board> <post>` to remove your own local post.
+- **Optional announcements** on MeshCore Public count locally submitted posts. Use `mc.bbs.announce daily` or `news`, and `off` to stop. Private BBSes are excluded.
+- **Media** is disabled in release builds. Existing media files remain on disk.
+- **Companions** retain rooms and BBS contacts for 72 hours after their last local update when the contact list fills up.
+
 - **Shared BBS boards:** Repeater SysOps can opt in to sharing text posts with trusted BBS peers over MeshCore LoRa.
   Each site can keep reading and publishing while it is disconnected. After reconnection, peers exchange up to
   32 retained posts per shared board. See [setup and moderation](../docs/zephtacore/BBS_DESIGN.md#shared-boards-over-lora).
@@ -12,5 +17,5 @@ Unreleased.
   BLE bonds. The release provides the merged image for this layout.
 
 - **BBS reliability:** Password changes revoke existing logins. Posts and mail commit their IDs with the record.
-  Games and moderation report storage failures. Clients can list every board and pace media transfers.
+  Games and moderation report storage failures. Clients can list every board.
   The BLE modem keeps commands and replies with their originating session.
