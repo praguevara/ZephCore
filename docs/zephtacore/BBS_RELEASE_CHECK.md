@@ -44,3 +44,47 @@ actual conserva el mapa de la V4.
   T26 conserva huecos de matriz y de cobertura de CLI.
 - Antes de publicar, asignar una versión nueva en CMake y verificar que el flujo de
   publicación no reemplaza la prerelease anterior.
+
+## T1000-E de referencia, 14 de diciembre de 2026
+
+Lectura USB de la Companion con LR11xx, sin flashear, reiniciar ni cambiar ajustes.
+La placa indica `1.19.0-ztc.1` compilada el 11 de diciembre. La versión y la fecha
+no identifican el commit. Mantenía 509/510 contactos y 104/128 KiB de almacenamiento
+ocupados en ambos extremos de la observación.
+
+| Contador | 10:55:48 CET | 13:38:44 CET | Incremento |
+|---|---:|---:|---:|
+| RX de radio | 36466 | 37112 | 646 |
+| TX de radio | 578 | 578 | 0 |
+| Errores de RX | 18221 | 18594 | 373 |
+| MeshCore flood RX | 16253 | 16693 | 440 |
+| MeshCore direct RX | 1130 | 1139 | 9 |
+| Meshtastic heard | 9388 | 9472 | 84 |
+| Meshtastic dropped | 9695 | 9808 | 113 |
+
+Se observó recepción de ambas redes. No se midió la entrega de mensajes.
+El contador de errores de LoRaRadio agrega CRC, cabecera y desbordamiento de la cola RX.
+Los descartes de Meshtastic tampoco son una medida de pérdida de radio.
+
+El UF2 local de ese día en el árbol de `bbs-full-posts` tiene SHA-256
+`f4997c5aad585d13ba862674186b5f3180c20bb6cfa5df75f6dddc48bae301b9`.
+Es un candidato sin confirmar. Con los mismos fragmentos de configuración
+(`zephtacore.conf` y `bbs_modem.conf`), el ELF local ocupa 446056 bytes de flash
+y 241284 de RAM frente a 446296 y 241284 en `8a1f8978`. El módem BLE adicional
+no convierte la Companion en servidor. La compilación estándar con solo
+`zephtacore.conf` usa 440488 bytes de flash y 232744 bytes de RAM. El coste
+del módem es de 5808 bytes de flash y 8540 bytes de RAM. Con él quedan 20860
+bytes de RAM fuera de las secciones enlazadas, sin medir el uso real de pilas.
+
+Entre `fork/bbs-full-posts` y `8a1f8978` no hay diferencias en parches de Zephyr,
+adaptadores de radio, placa T1000-E, Dispatcher, helpers Meshtastic ni MtRelayPort.
+Las referencias locales de Meshtastic (origin/develop 11e3b2801), Jentastic
+(4ecf1b210) y MeshtaCore (8d942b36c) usan RadioLib. No se han portado los modos
+GFSK ni la detección de varios factores de expansión del LR2021 al LR11xx.
+
+Para comparar sin perder la referencia, conservar esta placa y usar una segunda
+T1000-E con la misma configuración y ubicación. En una red de prueba controlada,
+enviar desde un tercer nodo una serie numerada por protocolo y comparar los números
+recibidos, duplicados, errores y descartes. Intercambiar la posición de las placas
+y repetir. Verificar TX por separado con recepción confirmada en el otro extremo.
+Repetir con conexión BLE y descarga de tablones para detectar saturación de la cola.
