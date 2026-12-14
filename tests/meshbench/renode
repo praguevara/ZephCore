@@ -18,7 +18,8 @@ if script.name == "node.resc" and script.parent.name in os.environ["ZTC_ZEPHYR_N
 		"sysbus Unregister sysbus.spi2\nsysbus Unregister sysbus.twi1")
 	replace(script.with_suffix(".repl"), "0x4002F000\n    easyDMA: true",
 		"0x40004000\n    easyDMA: false\n    -> nvic@4")
-if script.parts[-2:] == ("Bob", "node.resc") and os.environ["ZTC_ZEPHYR_NODES"] == "Alice":
+official_companions = {n for n in os.environ.get("ZTC_OFFICIAL_COMPANIONS", "").split(",") if n}
+if script.name == "node.resc" and script.parent.name in official_companions:
 	# Official USB companion reads the active-low user button on P0.09.
 	replace(script, "\nstart\n",
 		'\nsysbus SetHookAfterPeripheralRead gpio0 "value = value | 512" <0x10,0x13>\nstart\n')

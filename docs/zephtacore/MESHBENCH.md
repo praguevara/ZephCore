@@ -49,12 +49,15 @@ names. Keep the report and results together before repeating a failure.
 | --- | --- |
 | candidate, repeat | Two separate boots of the supplied UF2. One Alice flood reaches Bob through Relay per boot. |
 | off | Same image and links with forwarding disabled. Relay receives the flood, Bob does not. |
+| region_deny | Same image and links with `region denyf *`. Relay receives the flood, blocks forwarding, Bob does not receive it. |
 | isolated | All official images with Alice cut off from both other nodes. Only Alice transmits the test message. |
 | official | All official images, wildcard floods permitted. The two-hop control must work. |
 | stable, upstream | Same relay topology with the pinned ZephtaCore and ZephCore references. |
 | chain | Alice → Relay → Relay2 → Bob. Both relays run the candidate. Verify three distinct packet IDs and counters on both relays and Bob. |
+| diamond | Alice → Relay / Relay2 → Bob with Relay–Relay2 linked at 95 dB (Relay, Relay2, and Bob run candidate). Both relays receive Alice, at most one TX per relay, Bob receives without loops. |
 | companion | Two candidate USB companions exchange channel 0 ping and pong. Each receiving console must contain the sender name and text. |
 | interop | Candidate USB companion and MeshCore 1.19.0 exchange adverts, discover contacts, then send private messages both ways. Require each recipient text and the sender’s matching ACK. |
+| relayed_interop | Candidate USB companion Alice and MeshCore 1.19.0 Bob separated by 200 dB, linked only through candidate repeater Relay. Exchange `CMD_SEND_SELF_ADVERT` flood adverts (`[7, 1]`), contacts, and private messages + ACKs both ways with zero direct Alice–Bob RX. |
 | soak | Set `ZTC_SOAK=true` or select the manual Actions input. Ten distinct adverts on one boot, exactly one relay and delivery per message. |
 
 The tests verify every UF2 payload against the emulator flash dump. Automatic provisioning is disabled.

@@ -9,6 +9,7 @@ def summarize(lab):
 	print("## RAK4631 · MeshBench")
 	print("| Case | pytest | Alice TX | Relays TX | Bob RX | First delivery (engine ms) | Test image SHA-256 |")
 	print("|---|---|---:|---:|---:|---:|---|")
+	rows = {}
 	for test in ET.parse(lab / "report.xml").iter("testcase"):
 		case = test.attrib["name"].split("[")[-1].rstrip("]")
 		result = next((e.tag for e in test if e.tag in ("failure", "error", "skipped")), "passed")
@@ -17,8 +18,14 @@ def summarize(lab):
 			print(f"| {case} | {result} | — | — | — | — | — |")
 			continue
 		images = json.loads((out / "images.json").read_text())
-		if case in ("companion", "interop"):
-			print(f"| {case} | {result} | — | — | — | — | `{images['Alice']}` |")
+		if case in ("companion", "interop", "relayed_interop"):
+			if case == "relayed_interop" and (out / "events.json").exists():
+				events = json.loads((out / "events.json").read_text())
+				forwarded = sum(1 for e in events if e["kind"] == "tx" and e["from_"] == "Relay")
+				digest = f"`{images['Alice']}` / `{images['Relay']}`"
+				print(f"| {case} | {result} | — | {forwarded} | — | — | {digest} |")
+			else:
+				print(f"| {case} | {result} | — | — | — | — | `{images['Alice']}` |")
 			continue
 		digest = images["Relay"]
 		sent = forwarded = received = 0
@@ -36,9 +43,26 @@ def summarize(lab):
 						forwarded += 1
 					if e["kind"] == "rx" and e["to"] == "Bob":
 						received += 1
-						if received == 1:
+						if delay == "—":
 							delay = e["at_ms"] - tx["at_ms"]
+		rows[case] = {"result": result, "sent": sent, "forwarded": forwarded, "received": received, "delay": delay}
 		print(f"| {case} | {result} | {sent} | {forwarded} | {received} | {delay} | `{digest}` |")
+
+	cand = rows.get("candidate")
+	refs = [r for r in ("stable", "upstream") if r in rows]
+	if cand and refs:
+		print("\n### Candidate vs reference")
+		print("| Reference | Candidate | Reference status | Relays TX (cand / ref) | First delivery (cand vs ref, ms) |")
+		print("|---|---|---|---|---|")
+		for ref_name in refs:
+			ref = rows[ref_name]
+			if isinstance(cand["delay"], int) and isinstance(ref["delay"], int):
+				delta = cand["delay"] - ref["delay"]
+				sign = "+" if delta > 0 else ""
+				latency = f"{cand['delay']} vs {ref['delay']} ({sign}{delta})"
+			else:
+				latency = f"{cand['delay']} vs {ref['delay']}"
+			print(f"| {ref_name} | {cand['result']} | {ref['result']} | {cand['forwarded']} / {ref['forwarded']} | {latency} |")
 
 
 if __name__ == "__main__":
