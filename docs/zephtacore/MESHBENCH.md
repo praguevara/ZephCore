@@ -3,7 +3,7 @@
 ## Phase 1 — run the checks
 
 [The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 on Linux x86_64 or
-Apple silicon with Python 3.12. It runs two or three Renode processes per case. No board, flashing, system install
+Apple silicon with Python 3.12. It runs two to four Renode processes per case. No board, flashing, system install
 or GUI is needed. Use a short scratch path without spaces. The first run downloads MeshBench, the
 official MeshCore 1.14.1 RAK4631 repeater and 1.19.0 USB companion, ZephtaCore 1.18.2-ztc.1, ZephCore 1.19.0 and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
 checks the SHA-256 of every download before use. The Nordic licence stays beside the extracted HEX.
@@ -52,6 +52,7 @@ names. Keep the report and results together before repeating a failure.
 | isolated | All official images with Alice cut off from both other nodes. Only Alice transmits the test message. |
 | official | All official images, wildcard floods permitted. The two-hop control must work. |
 | stable, upstream | Same relay topology with the pinned ZephtaCore and ZephCore references. |
+| chain | Alice → Relay → Relay2 → Bob. Both relays run the candidate. Verify three distinct packet IDs and counters on both relays and Bob. |
 | companion | Two candidate USB companions exchange channel 0 ping and pong. Each receiving console must contain the sender name and text. |
 | interop | Candidate USB companion and MeshCore 1.19.0 exchange adverts, discover contacts, then send private messages both ways. Require each recipient text and the sender’s matching ACK. |
 | soak | Set `ZTC_SOAK=true` or select the manual Actions input. Ten distinct adverts on one boot, exactly one relay and delivery per message. |
@@ -68,6 +69,21 @@ Zephyr images. [The SAADC patch](../../tests/meshbench/saadc.patch) applies to a
 the emulator support files. Both all-official controls use the original emulator configuration.
 When upgrading MeshBench, recheck the platform template, INTEN implementation, pinned hashes,
 Python client, console provisioning and flash layout before trusting results.
+
+### Multi-hop and scale
+
+The chain pins the three adjacent pairs at 95 dB and all other pairs at 200 dB.
+In a local run the same message traversed packets 3, 4 and 5. Alice transmitted at 23710 ms,
+Relay forwarded at 25110 ms, Relay2 at 26430 ms, and Bob received at 27594 ms. Each repeater
+reported one flood transmission even though both heard traffic returning over the path.
+In a separate ten-advert run Relay reported 20 flood receptions and ten flood transmissions.
+
+This is small-scale MCU emulation. The current [Linux port](../LINUX_NATIVE.md) expects physical
+spidev and GPIO character devices. MeshBench 0.5.0 [retired the separate radio server](https://github.com/MeshBench/meshbench/blob/v0.5.0/docs/emulated-published-firmware.md).
+A native port would need to couple [virtual-sx1262](https://github.com/MeshBench/virtual-sx1262)
+to the simulated SPI, NSS, BUSY and DIO1 signals and the engine clock. Validate it against the same
+positive and negative traces before using it for scale. MeshBench native MeshCore peers alone do
+not execute ZephtaCore.
 
 ### GitHub Actions
 
@@ -133,7 +149,7 @@ route fails and repeated runs produce reproducible evidence.
 | --- | --- | --- |
 | Every PR | Existing host suite, ASan/UBSan, Python harness and web tests | Protocol bytes, parsers, prefs, dispatcher and fake-bus driver tests. Add short parser fuzz runs. |
 | Relevant PRs | Manifest builds | Nordic, ESP32, STM32WL and Linux representatives. Compare RAM, flash and warnings per role. |
-| PRs and nightly | Zephyr native_sim and pytest | Start small networks, then increase load. The [Linux port](../LINUX_NATIVE.md) has TCP and file flash but currently needs physical SPI/GPIO. Investigate a virtual radio boundary and MeshBench radioserver compatibility. |
+| PRs and nightly | Zephyr native_sim and pytest | Start small networks, then increase load. The [Linux port](../LINUX_NATIVE.md) has TCP and file flash but currently needs physical SPI/GPIO. Evaluate the virtual chip boundary described above. |
 | Nightly and release | MeshBench with Renode for nRF52840 and compatible QEMU for ESP32 | Exercise actual release images. Native MeshBench runs host MeshCore and is useful for peers. Validate each board separately. |
 | Release candidates and hardware changes | Dedicated Nordic and ESP32 nodes plus a stable MeshCore peer | Flash once per image. Verify boot, USB, BLE reconnect, RF, sleep, current, reset and persistent data. |
 

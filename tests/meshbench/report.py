@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 def summarize(lab):
 	print("## RAK4631 · MeshBench")
-	print("| Case | pytest | Alice TX | Relay TX | Bob RX | First delivery (engine ms) | Test image SHA-256 |")
+	print("| Case | pytest | Alice TX | Relays TX | Bob RX | First delivery (engine ms) | Test image SHA-256 |")
 	print("|---|---|---:|---:|---:|---:|---|")
 	for test in ET.parse(lab / "report.xml").iter("testcase"):
 		case = test.attrib["name"].split("[")[-1].rstrip("]")
@@ -32,7 +32,7 @@ def summarize(lab):
 				for e in events:
 					if e["message_id"] != tx["message_id"]:
 						continue
-					if e["kind"] == "tx" and e["from_"] == "Relay":
+					if e["kind"] == "tx" and e["from_"] in ("Relay", "Relay2"):
 						forwarded += 1
 					if e["kind"] == "rx" and e["to"] == "Bob":
 						received += 1
