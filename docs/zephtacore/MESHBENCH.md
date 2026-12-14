@@ -66,12 +66,23 @@ Python client, console provisioning and flash layout before trusting results.
 
 [Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
 to master and manual dispatch. The informational meshbench-build job builds the manifest row on Ubuntu.
-The meshbench-relay job downloads that UF2 on macOS by default. Select meshbench_linux on manual
-dispatch to run the same suite on Ubuntu 24.04 x64 with the Linux bundle instead. Both use
+The meshbench-relay job downloads that UF2 on Ubuntu 24.04 x64 by default. Select meshbench_macos on manual
+dispatch to run the same suite on macOS arm64 instead. Both use
 continue-on-error. Existing host checks remain mandatory where previously required. Publication in
 build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
 published release bytes. Inspect individual steps and download meshbench-rak4631 and meshbench-results
 within seven days. A green workflow alone does not establish that the simulation passed.
+
+### Phase 1.1 runner comparison
+
+Both builds produced UF2 SHA-256 `72a513c1c0f73f0e6cffd530c661cd9d6d6fd2b8caaf79a4f153e20e3828acd9`.
+The [Ubuntu job](https://github.com/xejarque/ZephtaCore/actions/runs/49166935120/job/151250022558)
+passed all five cases in 357 s of pytest time. The
+[macOS job](https://github.com/xejarque/ZephtaCore/actions/runs/49166754409/job/151249460412)
+passed both candidate runs and both negative controls. Its all-official control saw Alice TX and
+Relay RX but no Relay TX during observation. The cause is unknown. This comparison uses one run
+per platform. Standard hosted compute is [free for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+The choice of Ubuntu reflects the observed results and shorter job duration.
 
 ## Original investigation and proposed coverage
 
