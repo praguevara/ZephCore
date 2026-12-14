@@ -28,6 +28,8 @@ def summarize(lab):
 				print(f"| {case} | {result} | — | — | — | — | `{images['Alice']}` |")
 			continue
 		digest = images["Relay"]
+		sizes = json.loads((out / "sizes.json").read_text()) if (out / "sizes.json").exists() else {}
+		uf2_bytes = sizes.get("Relay")
 		sent = forwarded = received = 0
 		delay = "—"
 		for path in sorted(out.glob("events*.json"), key=lambda p: (len(p.name), p.name)):
@@ -45,15 +47,16 @@ def summarize(lab):
 						received += 1
 						if delay == "—":
 							delay = e["at_ms"] - tx["at_ms"]
-		rows[case] = {"result": result, "sent": sent, "forwarded": forwarded, "received": received, "delay": delay}
+		rows[case] = {"result": result, "sent": sent, "forwarded": forwarded, "received": received,
+			"delay": delay, "uf2_bytes": uf2_bytes}
 		print(f"| {case} | {result} | {sent} | {forwarded} | {received} | {delay} | `{digest}` |")
 
 	cand = rows.get("candidate")
 	refs = [r for r in ("stable", "upstream") if r in rows]
 	if cand and refs:
 		print("\n### Candidate vs reference")
-		print("| Reference | Candidate | Reference status | Relays TX (cand / ref) | First delivery (cand vs ref, ms) |")
-		print("|---|---|---|---|---|")
+		print("| Reference | Candidate | Reference status | Relays TX (cand / ref) | First delivery (cand vs ref, ms) | UF2 size (cand vs ref, B) |")
+		print("|---|---|---|---|---|---|")
 		for ref_name in refs:
 			ref = rows[ref_name]
 			if isinstance(cand["delay"], int) and isinstance(ref["delay"], int):
@@ -62,7 +65,13 @@ def summarize(lab):
 				latency = f"{cand['delay']} vs {ref['delay']} ({sign}{delta})"
 			else:
 				latency = f"{cand['delay']} vs {ref['delay']}"
-			print(f"| {ref_name} | {cand['result']} | {ref['result']} | {cand['forwarded']} / {ref['forwarded']} | {latency} |")
+			if isinstance(cand["uf2_bytes"], int) and isinstance(ref["uf2_bytes"], int):
+				sdelta = cand["uf2_bytes"] - ref["uf2_bytes"]
+				ssign = "+" if sdelta > 0 else ""
+				size_cmp = f"{cand['uf2_bytes']} vs {ref['uf2_bytes']} ({ssign}{sdelta})"
+			else:
+				size_cmp = "—"
+			print(f"| {ref_name} | {cand['result']} | {ref['result']} | {cand['forwarded']} / {ref['forwarded']} | {latency} | {size_cmp} |")
 
 
 if __name__ == "__main__":

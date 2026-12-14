@@ -6,6 +6,10 @@ on:
   push:
     branches: [master]
     paths-ignore: ['**.md', 'docs/**', 'releasenotes/**', 'img/**']
+  # ZTC
+  schedule:
+    - cron: '0 3 * * *'
+  # End ZTC
   workflow_dispatch:
     # ZTC
     inputs:
@@ -91,7 +95,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run relay and companion tests
         env:
-          ZTC_SOAK: ${{ inputs.soak }}
+          ZTC_SOAK: ${{ github.event_name == 'schedule' || inputs.soak == true }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
           ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2

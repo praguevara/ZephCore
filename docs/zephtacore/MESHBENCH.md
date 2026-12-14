@@ -54,7 +54,9 @@ names. Keep the report and results together before repeating a failure.
 | official | All official images, wildcard floods permitted. The two-hop control must work. |
 | stable, upstream | Same relay topology with the pinned ZephtaCore and ZephCore references. |
 | chain | Alice → Relay → Relay2 → Bob. Both relays run the candidate. Verify three distinct packet IDs and counters on both relays and Bob. |
+| mixed_chain | Alice (official) → Relay (candidate) → Relay2 (official 1.14.1) → Bob (candidate). Verify three distinct packet IDs and interoperability across mixed repeater generations. |
 | diamond | Alice → Relay / Relay2 → Bob with Relay–Relay2 linked at 95 dB (Relay, Relay2, and Bob run candidate). Both relays receive Alice, at most one TX per relay, Bob receives without loops. |
+| route_recovery | Same diamond topology over two rounds. Round 1 delivers normally; round 2 disables `Relay` (`set repeat off`) and verifies Alice's second advert reaches Bob solely through `Relay2`. |
 | companion | Two candidate USB companions exchange channel 0 ping and pong. Each receiving console must contain the sender name and text. |
 | interop | Candidate USB companion and MeshCore 1.19.0 exchange adverts, discover contacts, then send private messages both ways. Require each recipient text and the sender’s matching ACK. |
 | relayed_interop | Candidate USB companion Alice and MeshCore 1.19.0 Bob separated by 200 dB, linked only through candidate repeater Relay. Exchange `CMD_SEND_SELF_ADVERT` flood adverts (`[7, 1]`), contacts, and private messages + ACKs both ways with zero direct Alice–Bob RX. |
@@ -91,7 +93,7 @@ not execute ZephtaCore.
 ### GitHub Actions
 
 [Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
-to master and manual dispatch. The informational meshbench-build job builds both manifest rows on Ubuntu.
+to master, a nightly cron (`03:00 UTC`, which enables `ZTC_SOAK=true`), and manual dispatch. The informational meshbench-build job builds both manifest rows on Ubuntu.
 The meshbench-relay job downloads both UF2s on Ubuntu 24.04 x64. macOS is for local runs only. Both use
 continue-on-error. Existing host checks remain mandatory where previously required. Publication in
 build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
@@ -100,7 +102,8 @@ within seven days. A green workflow alone does not establish that the simulation
 
 ### Reading the evidence
 
-The job summary shows per-case JUnit results, image hashes and observed advert counts.
+The job summary shows per-case JUnit results, image hashes, observed advert counts, and a
+`Candidate vs reference` delta table comparing latency and UF2 size against `stable` and `upstream`.
 The first delivery is measured from Alice TX to Bob RX in engine time. It is a single sample.
 The pinned Alice name produces a 116-byte advert. An extended run also recorded independent
 127-byte transmissions from Alice and Bob. Keep all events and select the 116-byte origin before
