@@ -104,8 +104,16 @@ The pinned Alice name produces a 116-byte advert. An extended run also recorded 
 matching message and packet IDs. Recheck that discriminator when changing the official image.
 The extended run spans at least 350 simulated seconds. It does not establish long-term reliability.
 
-The official-only control also missed forwarding on [Ubuntu](https://github.com/xejarque/ZephtaCore/actions/runs/49194360905).
-Keep that failure visible. Capture both firmware counters before asserting the final route.
+The official-only control also missed forwarding on [Ubuntu](https://github.com/xejarque/ZephtaCore/actions/runs/49194360905)
+and [later runs](https://github.com/xejarque/ZephtaCore/actions/runs/49201868204).
+By default (`MESHBENCH_RENODE_LOCKSTEP` unset), Renode runs free against the engine clock:
+because Arduino MeshCore busy-loops rather than sleeping in `WFE`, its firmware `millis()`
+lags ~9x locally (and further on CI) behind engine time, stretching its 0-2.91 s random flood
+retransmit delay plus 1.16 s TX airtime past a fixed 35 s engine window. `MESHBENCH_RENODE_LOCKSTEP=1`
+is not used because it slows execution ~14x in wall-clock time and triggers `Dispatcher::outbound_expiry`
+before `TxDone` on the official firmware. The `official` case therefore extends its observation
+window until Relay's own `stats-core` `uptime_secs` advances by at least 6 s.
+Keep that historical failure documented and capture firmware counters before asserting the final route.
 The candidate and both negative controls passed that run.
 
 ### USB interoperability
@@ -143,7 +151,8 @@ The [Ubuntu job](https://github.com/xejarque/ZephtaCore/actions/runs/49166935120
 passed all five cases in 357 s of pytest time. The
 [macOS job](https://github.com/xejarque/ZephtaCore/actions/runs/49166754409/job/151249460412)
 passed both candidate runs and both negative controls. Its all-official control saw Alice TX and
-Relay RX but no Relay TX during observation. The cause is unknown. This comparison uses one run
+Relay RX but no Relay TX during the fixed 35 s engine window due to the free-running Renode CPU-clock
+lag described above. This comparison uses one run
 per platform. Standard hosted compute is [free for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
 The choice of Ubuntu reflects the observed results and shorter job duration.
 

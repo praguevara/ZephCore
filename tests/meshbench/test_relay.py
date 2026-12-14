@@ -163,6 +163,10 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 		peers[name].console.send(line)
 		return expect(log, reply, start)
 
+	def firmware_uptime(name):
+		response = command(name, "stats-core", '"uptime_secs"')
+		return json.loads(response[response.index("{"):].splitlines()[0])["uptime_secs"]
+
 	# Provision after each board has booted. The automatic script can precede USB readiness.
 	for name in peers:
 		if not name.startswith("Relay") or not zephyr:
@@ -183,11 +187,21 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 	rounds = 10 if case == "soak" else 1
 	seen = set()
 	for index in range(rounds):
+		relay_uptime = firmware_uptime("Relay") if case == "official" else None
 		start = wb.sim.state().now_ms
 		command("Alice", "advert", "OK - Advert sent")
 		# Include late duplicates in each observation window.
 		end = timedelta(milliseconds=wb.sim.state().now_ms, seconds=35)
 		wb.sim.wait_until(end, timeout=timedelta(minutes=4))
+		if case == "official":
+			# Free-running Renode stretches Arduino firmware timers behind engine time.
+			# Bound the window by Relay's own clock so the 0-2.91 s random delay + 1.16 s TX complete.
+			deadline = time.monotonic() + 240
+			while firmware_uptime("Relay") - relay_uptime < 6:
+				if time.monotonic() >= deadline:
+					pytest.fail("Relay firmware clock did not advance 6 s during observation")
+				step = timedelta(milliseconds=wb.sim.state().now_ms, seconds=10)
+				wb.sim.wait_until(step, timeout=timedelta(minutes=2))
 		events = [e for e in wb.events.recent(200) if e.at_ms >= start]
 		path = out / ("events.json" if not index else f"events-{index}.json")
 		path.write_text(json.dumps([asdict(e) for e in events], indent=2))
