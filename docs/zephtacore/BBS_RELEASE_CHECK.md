@@ -163,8 +163,7 @@ de flash y 64 de RAM respecto a la compilación anterior.
 
 ## Lista de la BBS revisada el 14 de diciembre de 2026
 
-Cliente `26efad4`. Implementado indica que el código está
-en dev. La validación entre equipos físicos sigue pendiente.
+Cliente `129d9a9`. La validación entre equipos físicos sigue pendiente.
 
 | # | Objetivo | Estado y límites |
 |---|---|---|
@@ -173,13 +172,13 @@ en dev. La validación entre equipos físicos sigue pendiente.
 | 3 | Capacidad dinámica | Se mide el uso real en cada alta y se calcula el límite según el volumen. Ver detalles debajo. |
 | 4 | Proteger ZBBS y salas | Implementado durante 72 horas según lastmod para la expulsión automática de contactos. |
 | 5 | Elegir placa y BBS al iniciar | Selección explícita en terminal, web y móvil. Cambiar BBS o :bbs. Pendiente probar BLE físico. |
-| 6 | Vecinos por red | Parcial. :mc y :mt en terminal. Falta en la interfaz web y móvil. |
-| 7 | Borrar publicaciones propias | Parcial. Disponible en tablones locales. En compartidos solo hay moderación local del SysOp. |
-| 8 | Más placas | Parcial. Se compilan cuatro repetidores nRF Lite. V4 de 16 MiB pendiente de migración. |
-| 9 | Descubrir BBS | Parcial. NUS consulta por clave los contactos guardados al recibir anuncios. Falta validar descubrimiento desde una agenda vacía. |
-| 10 | Chat en salas | Parcial. :salas y zbbs --salas en terminal por NUS sin conexión previa a BBS. Falta web y móvil. |
+| 6 | Vecinos por red | Vistas MeshCore y Meshtastic en terminal, web y móvil. Meshtastic requiere acceso administrador al repetidor. |
+| 7 | Borrar publicaciones propias | El autor puede borrar sus mensajes locales y retirar los compartidos desde la BBS de origen. La retirada se sincroniza. Moderación SysOp local. |
+| 8 | Más placas | BBS completa en todos los repetidores con el volumen externo habilitado. Lite opcional para mapas internos compatibles. V4 de 16 MiB queda como candidata de ampliación. |
+| 9 | Descubrir BBS | NUS consulta por clave los contactos al recibir anuncios. La prueba física debe empezar con agenda vacía. |
+| 10 | Chat en salas | Terminal, web y móvil por NUS sin conectar primero a una BBS. En la interfaz gráfica se actualiza la conversación con un botón. |
 | 11 | Avisos en Public | Implementados para publicaciones locales no privadas. Modos excluyentes off, daily y news. Probar recepción y tiempo de aire. |
-| 12 | Paridad entre clientes | Pendiente. Ver 6 y 10. |
+| 12 | Paridad entre clientes | Los cuatro clientes cubren selección, tablones, correo, salas y las vistas por red. El terminal conserva su consola de administración. Probar los flujos por BLE físico en cada plataforma. |
 | 13 | Seguridad en nRF | Pendiente de pruebas de almacenamiento, energía, pila, actualizaciones y cambio de rol. |
 
 ### Capacidad y fijado
@@ -206,15 +205,20 @@ Con 32 publicaciones compartidas de 8 bytes de alias y 40 de texto,
 los registros pasan de 6400 a 3264 bytes sin contar la cabecera. La prueba
 ZTC-BBS-083 también alterna entre un tablón local y uno compartido.
 
-El ThinkNode M1 admite una compilación de ensayo con los máximos completos
-y el mapa interno de Lite. Para reproducirla, usar el destino thinknode_m1,
-los fragmentos repeater.conf y zephtacore.conf y el argumento
-`-DEXTRA_DTC_OVERLAY_FILE="$PWD/zephcore/boards/common/bbs_lite.overlay"`.
-Se midieron 429092 bytes de flash y 175404 de RAM. Compartir el índice
-recupera 6400 bytes de RAM frente a los 181804 del formato compacto
-con buffers independientes. El volumen interno solo tiene 160 KiB.
-Probar montaje y margen para reemplazar el correo antes de usarlo en campo.
+### Repetidores con flash externa
 
-La QSPI del ThinkNode M1 ya dedica sus 2 MiB a /ext para datos del nodo.
-Una BBS externa requiere espacio independiente y validar el montaje tras
-el encendido de la memoria. No reformatear /ext ni recortar su partición.
+La configuración normal de repetidor selecciona la BBS completa donde el
+devicetree habilita `qspi_lfs`. Se instala en `/ext/bbs` y la capacidad se
+calcula sobre el volumen real. La M1 conserva el mapa estándar de 680 KiB
+de código. El binario combinado con Meshtastic AES-256 usa 429388 bytes de
+flash y 175340 de RAM.
+
+La matriz compila ThinkNode M1, T-Echo, T-Impulse Plus, MeshTracker X1,
+SenseCAP Solar, Wio Tracker L1 y L1 1W, y XIAO nRF52840. También compila el
+EVK nRF54LM20A LR2021 con SPI NOR. Todas arrancan con el servicio apagado.
+
+Para la prueba, partir de un volumen externo preparado por Companion.
+Después de flashear el repetidor, comprobar `mc.bbs.enable on` y
+`mc.bbs.stats`, publicar y enviar correo, apagar y encender la placa y
+verificar los datos. Desactivar y reactivar la BBS y medir el consumo en
+ambos estados. Confirmar el montaje después de un arranque en frío.
