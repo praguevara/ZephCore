@@ -7,8 +7,8 @@ de los roles. La revisión de la BBS no actualiza la pila de radio.
 
 ## Alcance del servidor
 
-Solo los repetidores con partición `bbs` habilitada pueden alojar la BBS.
-`ZEPHCORE_REPEATER_BBS` exige ambas condiciones en `Kconfig.zephtacore`.
+Pueden alojar la BBS los repetidores con partición `bbs` o volumen externo
+`qspi_lfs` habilitado. El almacenamiento dedicado tiene prioridad.
 La evaluación de una BBS reducida en nRF se limita a imágenes de repetidor.
 Las medidas de Companion solo sirven para evaluar el cliente.
 
