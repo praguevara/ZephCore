@@ -1,0 +1,16 @@
+/* ZTC: retain the application origin and carve out the last 160 KiB. */
+#ifndef ZTC_BBS_APP_START
+#error "BBS Lite requires the nRF52 SD v6 or v7 partition layout"
+#endif
+&code_partition {
+	reg = <ZTC_BBS_APP_START (0xa8000 - ZTC_BBS_APP_START)>;
+};
+&flash0 {
+	partitions {
+		bbs_partition: partition@a8000 {
+			label = "bbs";
+			reg = <0xa8000 0x28000>;
+		};
+	};
+};
+#include "bbs_filesystem.dtsi"
