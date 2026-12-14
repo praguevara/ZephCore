@@ -66,8 +66,7 @@ Python client, console provisioning and flash layout before trusting results.
 
 [Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
 to master and manual dispatch. The informational meshbench-build job builds the manifest row on Ubuntu.
-The meshbench-relay job downloads that UF2 on Ubuntu 24.04 x64 by default. Select meshbench_macos on manual
-dispatch to run the same suite on macOS arm64 instead. Both use
+The meshbench-relay job downloads that UF2 on Ubuntu 24.04 x64. macOS is for local runs only. Both use
 continue-on-error. Existing host checks remain mandatory where previously required. Publication in
 build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
 published release bytes. Inspect individual steps and download meshbench-rak4631 and meshbench-results

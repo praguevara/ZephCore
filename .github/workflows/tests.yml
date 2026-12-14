@@ -7,15 +7,9 @@ on:
     branches: [master]
     paths-ignore: ['**.md', 'docs/**', 'releasenotes/**', 'img/**']
   workflow_dispatch:
-    # ZTC: allow a macOS comparison without cancelling the Linux run.
-    inputs:
-      meshbench_macos:
-        description: Run the MeshBench relay suite on macOS arm64
-        type: boolean
-        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.meshbench_macos && '-macos' || '' }} # ZTC
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -69,7 +63,7 @@ jobs:
     needs: meshbench-build
     if: needs.meshbench-build.outputs.artifact != ''
     continue-on-error: true
-    runs-on: ${{ inputs.meshbench_macos && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
@@ -81,7 +75,6 @@ jobs:
           name: meshbench-rak4631
           path: firmware
       - name: Install Linux runtime libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
