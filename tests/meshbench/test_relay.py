@@ -287,10 +287,13 @@ def run_companions(wb, nodes, images, out):
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	for name, image in images.items():
 		verify_flash(nodes / name, image)
-		if name == "Alice":
+		if image == images["Alice"]:
 			expect(nodes / name / "console.log", "[RNG] === end")
 		elif name == "Relay":
 			expect(nodes / name / "console.log", "=== ZephCore Repeater ===")
+	# Let any ZephyrRNG 0x00/0xFF first-boot identity retry (~650 ms each) finish before USB connect.
+	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
+		timeout=timedelta(minutes=1))
 	if has_relay:
 		relay_log = nodes / "Relay" / "console.log"
 		start_pos = len(relay_log.read_text(errors="replace"))
