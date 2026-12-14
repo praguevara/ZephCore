@@ -54,21 +54,31 @@ struct Header {
 bool parseHeader(const uint8_t *raw, size_t len, Header &h);
 void writeHeader(const Header &h, uint8_t out[kHeaderLen]);
 
-/* One AES-128 block encryption (the platform's AES), key 16 bytes. */
-typedef bool (*AesBlockFn)(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]);
+static constexpr size_t kAes128KeyLen = 16;
+static constexpr size_t kAes256KeyLen = 32;
 
-/* Meshtastic's channel cipher: AES-128-CTR, IV = packet id (u64 LE) | from
+/* The cipher key of a channel. len: 0 in clear, else kAes128KeyLen or kAes256KeyLen. */
+struct ChannelKey {
+	uint8_t bytes[kAes256KeyLen];
+	uint8_t len;
+};
+
+/* One AES block encryption (the platform's AES), key of kAes128KeyLen or kAes256KeyLen bytes. */
+typedef bool (*AesBlockFn)(const uint8_t *key, size_t key_len, const uint8_t in[16],
+			   uint8_t out[16]);
+
+/* Meshtastic's channel cipher: AES-CTR, IV = packet id (u64 LE) | from
  * (u32 LE) | 0, counter in the last four bytes, big endian. Encrypts and
  * decrypts in place. False when the AES block fails: the data is then not valid. */
-bool ctrCrypt(AesBlockFn aes, const uint8_t key[16], uint32_t from, uint32_t id,
+bool ctrCrypt(AesBlockFn aes, const ChannelKey &key, uint32_t from, uint32_t id,
 	      uint8_t *data, size_t len);
 
 /* PSK of 1 byte selects a variant of the default key (0 = no encryption);
- * 16 bytes is the key itself. False for any other length. */
-bool expandPsk(const uint8_t *psk, size_t psk_len, uint8_t key[16], bool &encrypted);
+ * 16 or 32 bytes is the key itself. False for any other length. */
+bool expandPsk(const uint8_t *psk, size_t psk_len, ChannelKey &key);
 
 /* xor of the name bytes xor the key bytes (none when the channel is clear). */
-uint8_t channelHash(const char *name, const uint8_t key[16], bool encrypted);
+uint8_t channelHash(const char *name, const ChannelKey &key);
 
 /* Flags inside Data.bitfield. */
 enum : uint8_t {

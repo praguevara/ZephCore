@@ -49,7 +49,7 @@ void writeHeader(const Header &h, uint8_t out[kHeaderLen])
 	out[15] = h.relay;
 }
 
-bool ctrCrypt(AesBlockFn aes, const uint8_t key[16], uint32_t from, uint32_t id,
+bool ctrCrypt(AesBlockFn aes, const ChannelKey &key, uint32_t from, uint32_t id,
 	      uint8_t *data, size_t len)
 {
 	uint8_t ctr[16] = {0};
@@ -59,7 +59,7 @@ bool ctrCrypt(AesBlockFn aes, const uint8_t key[16], uint32_t from, uint32_t id,
 	wr32(&ctr[8], from);
 
 	while (len > 0) {
-		if (!aes(key, ctr, ks)) {
+		if (!aes(key.bytes, key.len, ctr, ks)) {
 			return false;
 		}
 
@@ -85,38 +85,34 @@ static const uint8_t kDefaultKey[16] = {
 	0xf0, 0xbc, 0xff, 0xab, 0xcf, 0x4e, 0x69, 0x01,
 };
 
-bool expandPsk(const uint8_t *psk, size_t psk_len, uint8_t key[16], bool &encrypted)
+bool expandPsk(const uint8_t *psk, size_t psk_len, ChannelKey &key)
 {
+	key = ChannelKey{};
 	if (psk_len == 1) {
-		if (psk[0] == 0) {
-			memset(key, 0, 16);
-			encrypted = false;
-			return true;
+		if (psk[0] != 0) {
+			memcpy(key.bytes, kDefaultKey, sizeof(kDefaultKey));
+			key.bytes[sizeof(kDefaultKey) - 1] += (uint8_t)(psk[0] - 1);
+			key.len = sizeof(kDefaultKey);
 		}
-		memcpy(key, kDefaultKey, 16);
-		key[15] = (uint8_t)(key[15] + psk[0] - 1);
-		encrypted = true;
 		return true;
 	}
-	if (psk_len == 16) {
-		memcpy(key, psk, 16);
-		encrypted = true;
+	if (psk_len == kAes128KeyLen || psk_len == kAes256KeyLen) {
+		memcpy(key.bytes, psk, psk_len);
+		key.len = (uint8_t)psk_len;
 		return true;
 	}
 	return false;
 }
 
-uint8_t channelHash(const char *name, const uint8_t key[16], bool encrypted)
+uint8_t channelHash(const char *name, const ChannelKey &key)
 {
 	uint8_t h = 0;
 
 	for (const char *c = name; *c; c++) {
 		h ^= (uint8_t)*c;
 	}
-	if (encrypted) {
-		for (int i = 0; i < 16; i++) {
-			h ^= key[i];
-		}
+	for (size_t i = 0; i < key.len; i++) {
+		h ^= key.bytes[i];
 	}
 	return h;
 }

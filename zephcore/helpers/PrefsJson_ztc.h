@@ -24,9 +24,22 @@
 	} while (0)
 
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+/* A channel key in two values: the first 16 bytes under the name older firmware wrote, the
+ * second half only for an AES-256 key. A stored value loads only into a field of its own size. */
+class MtKeyJson : public ConfigSerializer {
+protected:
+	void defKey(const char *low, const char *high, uint8_t (&psk)[mt::kPskMax], uint8_t psk_len)
+	{
+		def(low, (void *)psk, mt::kAes128KeyLen);
+		if (_context->op() != WRITE || psk_len == mt::kAes256KeyLen) {
+			def(high, (void *)(psk + mt::kAes128KeyLen), mt::kAes128KeyLen);
+		}
+	}
+};
+
 /* One channel of the companion's table: a value of prefs.json is at most
  * CONFIG_MAX_TOKEN_LEN long, so the table is an object per entry. */
-class MtChannelJson : public ConfigSerializer {
+class MtChannelJson : public MtKeyJson {
 	mt::ChannelEntry *_e;
 
 protected:
@@ -34,7 +47,7 @@ protected:
 	{
 		def("n", _e->name, sizeof(_e->name));
 		def("l", _e->psk_len);
-		def("k", (void *)_e->psk, sizeof(_e->psk));
+		defKey("k", "k2", _e->psk, _e->psk_len);
 	}
 
 public:
@@ -63,7 +76,7 @@ public:
 };
 
 /* mt{}: the Meshtastic side of both roles. */
-class MtJson : public ConfigSerializer {
+class MtJson : public MtKeyJson {
 	NodePrefs *_p;
 	MtChannelsJson _chs;
 
@@ -81,7 +94,7 @@ protected:
 		def("tel_s", _p->mt.telemetry_s);
 		def("ch", _p->mt.channel, sizeof(_p->mt.channel));
 		def("psk_len", _p->mt.psk_len);
-		def("psk", (void *)_p->mt.psk, sizeof(_p->mt.psk));
+		defKey("psk", "psk2", _p->mt.psk, _p->mt.psk_len);
 		def("chs", _chs);
 		def("dr", _p->mt.defaults_rev);
 	}
