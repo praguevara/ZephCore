@@ -17,7 +17,7 @@ def summarize(lab):
 			print(f"| {case} | {result} | — | — | — | — | — |")
 			continue
 		images = json.loads((out / "images.json").read_text())
-		if case == "companion":
+		if case in ("companion", "interop"):
 			print(f"| {case} | {result} | — | — | — | — | `{images['Alice']}` |")
 			continue
 		digest = images["Relay"]

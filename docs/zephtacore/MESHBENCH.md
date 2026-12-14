@@ -5,7 +5,7 @@
 [The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 on Linux x86_64 or
 Apple silicon with Python 3.12. It runs two or three Renode processes per case. No board, flashing, system install
 or GUI is needed. Use a short scratch path without spaces. The first run downloads MeshBench, the
-official MeshCore 1.14.1 RAK4631 repeater, ZephtaCore 1.18.2-ztc.1, ZephCore 1.19.0 and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
+official MeshCore 1.14.1 RAK4631 repeater and 1.19.0 USB companion, ZephtaCore 1.18.2-ztc.1, ZephCore 1.19.0 and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
 checks the SHA-256 of every download before use. The Nordic licence stays beside the extracted HEX.
 
 On Ubuntu 24.04 install the runtime dependencies before preparing the lab.
@@ -53,6 +53,7 @@ names. Keep the report and results together before repeating a failure.
 | official | All official images, wildcard floods permitted. The two-hop control must work. |
 | stable, upstream | Same relay topology with the pinned ZephtaCore and ZephCore references. |
 | companion | Two candidate USB companions exchange channel 0 ping and pong. Each receiving console must contain the sender name and text. |
+| interop | Candidate USB companion and MeshCore 1.19.0 exchange adverts, discover contacts, then send private messages both ways. Require each recipient text and the sender’s matching ACK. |
 | soak | Set `ZTC_SOAK=true` or select the manual Actions input. Ten distinct adverts on one boot, exactly one relay and delivery per message. |
 
 The tests verify every UF2 payload against the emulator flash dump. Automatic provisioning is disabled.
@@ -91,11 +92,23 @@ The official-only control also missed forwarding on [Ubuntu](https://github.com/
 Keep that failure visible. Capture both firmware counters before asserting the final route.
 The candidate and both negative controls passed that run.
 
+### USB interoperability
+
 The official RAK4631 USB companion images 1.14.1 and 1.19.0 entered CLI Rescue locally.
-Setting P0.09 and P0.31 high before startup did not resolve it. The trigger remains unconfirmed.
-The two ZephtaCore companions test channel delivery only. Private messages, ACK correlation,
-official companion interoperability, native_sim virtual radio, large networks and physical
-validation remain open. No publication gate depends on these experiments.
+Setting P0.09 and P0.31 high before startup did not resolve it. For the official 1.19.0
+companion only, the wrapper models the released active-low user button at each P0.IN read.
+The bundled platform maps gpio0 at 0x50000500, so IN at 0x50000510 is offset 0x10.
+Only bit 9 changes. This produced binary USB responses instead of the rescue banner.
+See the [pin assignment](https://github.com/meshcore-dev/MeshCore/blob/companion-v1.19.0/variants/rak4631/platformio.ini)
+and [long-press handling](https://github.com/meshcore-dev/MeshCore/blob/companion-v1.19.0/src/helpers/ui/companion-new/UITask.cpp).
+The test cannot validate the physical button or rescue mode.
+
+MeshBench sends the clock, radio and power commands on connect. Wait for the three OK responses.
+Frame 128 signals a received advert. Refresh contacts and verify each peer by name before using
+`console.cli msg`. MeshBench matches the confirmation to the ACK identifier in the send response.
+The test requires both the delivered line for the intended name and text, and the separate receiving
+transcript. Inspect `usb.json` alongside the raw console logs. Local pytest passed both directions
+with the official peer. Native simulation at scale and physical validation remain open.
 
 ### Phase 1.1 runner comparison
 
@@ -233,5 +246,4 @@ first miss cannot be attributed to one of them. Version 1.14.1 rejected the auto
 setting. Do not rely on that setting. The timings are observations, not comparative performance figures.
 
 The phase 0 scripts used wall-clock observation windows and checked recorded events after the runs.
-Phase 1 above supersedes that procedure. Private messages, persistence, BLE, real RF and other boards
-remain untested by this suite.
+Phase 1 above supersedes that procedure. Persistence, BLE, real RF and other boards remain untested by this suite.

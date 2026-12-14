@@ -56,15 +56,19 @@ def check_route(events, case):
 	return origin.message_id
 
 
+needs_usb = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requires companion UF2")
+
+
 @pytest.mark.skipif("ZTC_LAB" not in os.environ, reason="requires prepared MeshBench lab")
 @pytest.mark.parametrize("case", ["candidate", "repeat", "off", "isolated", "official", "stable", "upstream",
-	pytest.param("companion", marks=pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requires companion UF2")),
+	pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
 	pytest.param("soak", marks=pytest.mark.skipif(os.getenv("ZTC_SOAK") != "true", reason="extended run"))])
 def test_relay(case, monkeypatch, tmp_path):
 	from meshbench import Workbench
 
 	lab = Path(os.environ["ZTC_LAB"]).resolve()
-	candidate = Path(os.environ["ZTC_COMPANION" if case == "companion" else "ZTC_UF2"]).resolve()
+	usb = case in ("companion", "interop")
+	candidate = Path(os.environ["ZTC_COMPANION" if usb else "ZTC_UF2"]).resolve()
 	if case in ("stable", "upstream"):
 		candidate = lab / f"{case}.uf2"
 	official = lab / "official.uf2"
@@ -83,7 +87,7 @@ def test_relay(case, monkeypatch, tmp_path):
 		cache = home / "Library/Caches/meshbench"
 	out = lab / "results" / case
 	out.mkdir(parents=True, exist_ok=True)
-	for pattern in ("events*.json", "*-console.log", "*-emulator.log"):
+	for pattern in ("events*.json", "usb.json", "*-console.log", "*-emulator.log"):
 		for old in out.glob(pattern):
 			old.unlink()
 	nodes = cache / "nodefs"
@@ -94,9 +98,9 @@ def test_relay(case, monkeypatch, tmp_path):
 	monkeypatch.setenv("MESHBENCH_RENODE", str(renode))
 	monkeypatch.setenv("MESHBENCH_RENODE_SUPPORT", str(lab / "support" if zephyr else bin_dir / "renode-support"))
 	images = {"Alice": official, "Bob": official, "Relay": candidate if zephyr else official}
-	if case == "companion":
-		images = dict.fromkeys(("Alice", "Bob"), candidate)
-	monkeypatch.setenv("ZTC_ZEPHYR_NODES", "Alice,Bob" if case == "companion" else "Relay")
+	if usb:
+		images = {"Alice": candidate, "Bob": candidate if case == "companion" else lab / "peer.uf2"}
+	monkeypatch.setenv("ZTC_ZEPHYR_NODES", ",".join(n for n, image in images.items() if image == candidate))
 	(out / "images.json").write_text(json.dumps({
 		name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in images.items()
 	}, indent=2))
@@ -104,7 +108,7 @@ def test_relay(case, monkeypatch, tmp_path):
 		with tempfile.TemporaryDirectory(dir="/tmp") as sock, (out / "engine.log").open("w") as log:
 			with Workbench.headless(binary=str(binary),
 					socket=f"{sock}/mb.sock", stderr=log) as wb:
-				if case == "companion":
+				if usb:
 					run_companions(wb, nodes, images, out)
 				else:
 					run_mesh(wb, nodes, images, case, zephyr, out)
@@ -189,35 +193,59 @@ def run_companions(wb, nodes, images, out):
 	from meshbench import Board, Kind, Role
 
 	wb.project.new()
-	build = wb.firmware.import_(str(images["Alice"]), Role.COMPANION_RADIO_USB,
-		board=Board.RAK_4631, label="companion", dialect="none")
 	for name, lon in (("Alice", -3.18), ("Bob", -3.17)):
+		build = wb.firmware.import_(str(images[name]), Role.COMPANION_RADIO_USB,
+			board=Board.RAK_4631, label=name + "-usb", dialect="none")
 		peer = wb.nodes.place(name, kind=Kind.COMPANION, board=Board.RAK_4631, lat=56.19, lon=lon)
 		peer.set_firmware(build, apply=False)
 	wb.call("link.pin", {"a": "Alice", "b": "Bob", "loss_db": 95})
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	for name, image in images.items():
 		verify_flash(nodes / name, image)
-		expect(nodes / name / "console.log", "[RNG] === end")
+		if image == images["Alice"]:
+			expect(nodes / name / "console.log", "[RNG] === end")
 	for name in images:
 		wb.call("companion.connect", {"node": name})
 
-	def state(name):
-		return wb.call("companion.state", {"node": name})
+	def wait_state(name, matches):
+		deadline = time.monotonic() + 120
+		while time.monotonic() < deadline:
+			info = wb.call("companion.state", {"node": name})
+			if matches(info):
+				return info
+			time.sleep(0.25)
+		pytest.fail(f"{name} unexpected USB state: {info}")
+
+	def transcript(name, fragment):
+		wait_state(name, lambda info: any(fragment in line for line in info["recent"] or []))
 
 	names = {}
 	for name in images:
-		deadline = time.monotonic() + 120
-		while time.monotonic() < deadline:
-			info = state(name)
-			if info.get("name") and info.get("freq_khz") == 869618:
-				names[name] = info["name"]
-				break
-			time.sleep(0.25)
-		else:
-			pytest.fail(f"{name} USB handshake failed: {info}")
+		info = wait_state(name, lambda s: s.get("name") and s.get("freq_khz") == 869618
+			and (s["recent"] or []).count("frame 0") >= 3
+			and (images[name] == images["Alice"] or s["name"] == name))
+		names[name] = info["name"]
 	assert names["Alice"] != names["Bob"]
-	for source, dest, text in (("Alice", "Bob", "ztc-ping"), ("Bob", "Alice", "ztc-pong")):
-		wb.call("companion.send", {"node": source, "channel": 0, "text": text})
-		expect(nodes / dest / "console.log", f"{names[source]}: {text}")
-	(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
+	directions = (("Alice", "Bob", "ztc-ping"), ("Bob", "Alice", "ztc-pong"))
+	try:
+		if images["Alice"] != images["Bob"]:
+			for source, dest, _ in directions:
+				wb.call("companion.advert", {"node": source, "flood": False})
+				transcript(dest, "frame 128")
+			for source, dest, _ in directions:
+				wb.call("companion.refresh", {"node": source})
+				transcript(source, f"contact: {names[dest]}")
+			for source, dest, text in directions:
+				wb.call("console.cli", {"node": source, "command": f"msg {names[dest]} {text}"})
+				transcript(dest, f"message: {text}")
+				wait_state(source, lambda s: any(f"delivered to {names[dest]} after " in line
+					and line.endswith(f"ms: {text}") for line in s["recent"]))
+		else:
+			for source, dest, text in directions:
+				wb.call("companion.send", {"node": source, "channel": 0, "text": text})
+				expect(nodes / dest / "console.log", f"{names[source]}: {text}")
+	finally:
+		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
+		(out / "usb.json").write_text(json.dumps({
+			name: wb.call("companion.state", {"node": name}) for name in images
+		}, indent=2))
