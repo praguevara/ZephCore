@@ -293,7 +293,7 @@ void CompanionMesh::handleBbsModemFrame(uint32_t session, const uint8_t *data, s
 		uint32_t expected_ack = 0, est_timeout = 0;
 		int result = MSG_SEND_FAILED;
 		if (bbs::replaceB1Sequence(outbound, sizeof(outbound), text, field, wire)) {
-			result = sendMessage(*contact, ts, 0, outbound, expected_ack, est_timeout);
+			result = sendCompanionText(*contact, ts, 0, outbound, expected_ack, est_timeout);
 		}
 		if (result != MSG_SEND_FAILED) {
 			auto& request = _bbs_requests[_bbs_request_next];
@@ -304,7 +304,8 @@ void CompanionMesh::handleBbsModemFrame(uint32_t session, const uint8_t *data, s
 			size_t seq_len = field.end - field.start;
 			memcpy(request.client_seq, field.start, seq_len);
 			request.client_seq[seq_len] = '\0';
-			if (expected_ack) addPendingAck(expected_ack, contactIndexOf(*contact));
+			if (expected_ack) addPendingAck(expected_ack, contactIndexOf(*contact),
+							 result == MSG_SEND_SENT_DIRECT ? contact : nullptr, est_timeout);
 		}
 		uint8_t st = (result != MSG_SEND_FAILED) ? 0 : 2;
 		size_t n = bbs::encodeSendAck(ack_rsp, sizeof(ack_rsp), st, expected_ack, est_timeout);

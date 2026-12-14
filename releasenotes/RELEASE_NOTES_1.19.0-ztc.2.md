@@ -2,6 +2,9 @@
 
 Unreleased.
 
+- **BBS routing** returns a path with the ACK on discovery. A missed direct ACK can trigger rediscovery on the next B1 request.
+- **BBS Lite** is an experimental, build-only option for nRF52 SD v6/v7 repeaters. Normal images stay unchanged. Switching images may overwrite BBS data. See the [test plan](../docs/zephtacore/BBS_RELEASE_CHECK.md).
+
 - **Local boards** rotate unpinned posts when the BBS volume is 90% full. Use `/del <board> <post>` to remove your own local post.
 - **Optional announcements** on MeshCore Public count locally submitted posts. Use `mc.bbs.announce daily` or `news`, and `off` to stop. Private BBSes are excluded.
 - **Media** is disabled in release builds. Existing media files remain on disk.

@@ -732,7 +732,14 @@ void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sen
 			    peer.id.pub_key, PUB_KEY_SIZE);
 
 	uint32_t reply_delay = BBS_TXT_ACK_DELAY_MS + BBS_RESPONSE_DELAY_MS;
-	if (peer.out_path_len == OUT_PATH_UNKNOWN) {
+	if (packet->isRouteFlood()) {
+		/* Return the discovered path with the ACK and await the reciprocal path. */
+		peer.out_path_len = OUT_PATH_UNKNOWN;
+		mesh::Packet *path = createPathReturnFrom(_bbs_id, peer.id, secret, packet->path,
+							  packet->path_len, PAYLOAD_TYPE_ACK,
+							  (const uint8_t *)&ack_hash, sizeof(ack_hash));
+		if (path) sendFloodReply(path, BBS_TXT_ACK_DELAY_MS, packet->getPathHashSize());
+	} else if (is_retry || peer.out_path_len == OUT_PATH_UNKNOWN) {
 		mesh::Packet *ack = createAck(ack_hash);
 		if (ack) {
 			sendFloodReply(ack, BBS_TXT_ACK_DELAY_MS, packet->getPathHashSize());

@@ -4,6 +4,7 @@
  */
 
 #include "CompanionMesh.h"
+#include <helpers/bbs/BbsModemFraming.h>  /* ZTC */
 #include <mesh/Utils.h>
 #include <helpers/AdvertDataHelpers.h>  /* ZTC */
 #include <helpers/TxtDataHelpers.h>
@@ -621,6 +622,24 @@ bool CompanionMesh::continueContactIteration()
 	}
 }
 
+/* ZTC: recover a stale BBS route on demand, using the normal DM airtime estimate. */
+int CompanionMesh::sendCompanionText(ContactInfo &contact, uint32_t timestamp, uint8_t attempt,
+				    const char *text, uint32_t &ack, uint32_t &timeout)
+{
+	if (!bbs::isBbsClientFrame(text) || contact.out_path_len == OUT_PATH_UNKNOWN) {
+		return sendMessage(contact, timestamp, attempt, text, ack, timeout);
+	}
+	const uint32_t fp = routeFingerprint(contact.out_path, contact.out_path_len, MAX_PATH_SIZE);
+	const uint32_t now = (uint32_t)_ms->getMillis();
+	if (_bbs_direct.takeMiss(contact.id.pub_key, fp, now)) {
+		resetPathTo(contact);
+		_route_hold.release(contact.id.pub_key);
+	}
+	int result = sendMessage(contact, timestamp, attempt, text, ack, timeout);
+	if (result == MSG_SEND_SENT_DIRECT) _bbs_direct.track(contact.id.pub_key, fp, ack, now, timeout);
+	return result;
+}
+
 void CompanionMesh::addPendingAck(uint32_t expected, int contact_idx, const ContactInfo *direct_to,
 				 uint32_t wait_ms)
 {
@@ -866,6 +885,7 @@ ContactInfo *CompanionMesh::processAck(const uint8_t *data)
 
 	AckEntry e = {};
 	int contact_idx = findAndRemoveAck(ack_crc, &e);
+	_bbs_direct.confirmed(ack_crc);  /* ZTC */
 	if (contact_idx >= 0) {
 		ContactInfo ci;
 		if (getContactByIdx(contact_idx, ci)) {
@@ -2189,7 +2209,7 @@ bool CompanionMesh::handleCmdSendTxtMsg(const uint8_t *data, size_t len)
 				result = sendCommandData(*contact, msg_timestamp, attempt, txt_type, text,
 							 est_timeout);
 			} else {
-				result = sendMessage(*contact, msg_timestamp, attempt, text, expected_ack, est_timeout);
+				result = sendCompanionText(*contact, msg_timestamp, attempt, text, expected_ack, est_timeout);  /* ZTC */
 			}
 
 			LOG_DBG("CMD_SEND_TXT_MSG: sendMessage result=%d expected_ack=0x%08x", result, expected_ack);

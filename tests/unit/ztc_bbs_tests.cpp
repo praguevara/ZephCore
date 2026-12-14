@@ -3291,3 +3291,25 @@ TEST(bbs_public_summary, "ZTC-BBS-076", "Public summaries are opt-in, aggregate 
 	cfg.enabled = 0;
 	CHECK(!a.take(cfg));
 }
+
+#include "bbs/BbsRoute.h"
+
+TEST(bbs_route, "ZTC-BBS-077", "Only the pending direct BBS peer and unchanged route trigger one discovery after the ACK deadline")
+{
+	bbs::DirectRequest sent;
+	uint8_t a[32]{}, b[32]{};
+	b[31] = 1;
+	CHECK(!sent.takeMiss(a, 4, 1000));
+	sent.track(a, 4, 123, UINT32_MAX - 9, 20);
+	sent.confirmed(124);
+	CHECK(!sent.takeMiss(a, 4, 9));
+	CHECK(!sent.takeMiss(b, 4, 10));
+	CHECK(sent.takeMiss(a, 4, 10));
+	CHECK(!sent.takeMiss(a, 4, 11));
+	sent.track(a, 4, 123, 0, 100);
+	sent.confirmed(123);
+	CHECK(!sent.takeMiss(a, 4, 101));
+	sent.track(a, 4, 123, 0, 100);
+	CHECK(!sent.takeMiss(a, 5, 101));
+	CHECK(!sent.takeMiss(a, 4, 102));
+}

@@ -16,8 +16,8 @@ Las medidas de Companion solo sirven para evaluar el cliente.
 
 | Equipo y rol | Resultado | Límite de la prueba |
 |---|---|---|
-| Heltec V4.3 repetidor | Imagen de aplicación de 1.038.004 bytes frente a 1.038.596. DRAM interna de 353.024 frente a 354.720 bytes | Sysbuild y MCUboot. Multimedia desactivada. No se ha flasheado. |
-| RAK4631 Companion | 471.788 bytes de flash y 230.952 de RAM | Cliente. No aloja el servidor. |
+| Heltec V4.3 repetidor | Imagen de aplicación de 1.037.876 bytes frente a 1.038.596. DRAM interna de 353.024 frente a 354.720 bytes | Sysbuild y MCUboot. Multimedia desactivada. No se ha flasheado. |
+| RAK4631 Companion | 472.080 bytes de flash y 231.016 de RAM | Cliente. No aloja el servidor. |
 | RAK4631 repetidor | 346.648 bytes de flash y 107.748 de RAM | Sin servidor BBS. Quedan 154.396 bytes de RAM en el mapa de enlace. |
 
 El RAK4631 repetidor reserva la aplicación hasta 0xd0000, NVS desde 0xd0000, los 128 KiB de
@@ -32,10 +32,22 @@ y dedica el intervalo 0xb90000–0xf9c000 a la BBS. Adoptarlo exige actualizar
 MCUboot por USB y verificar el cambio de mapa en todos los roles. El firmware
 actual conserva el mapa de la V4.
 
-## Experimento de compilación con BBS reducida para repetidores nRF52840
+## BBS Lite opcional para repetidores nRF52840
 
-Se usaron fragmentos temporales fuera del manifiesto. El mapa de producción no
-cambia. Se reservan los últimos 160 KiB de la aplicación para un volumen LittleFS
+El fragmento experimental queda fuera del manifiesto de publicación. La CI lo
+compila con los dos mapas. La configuración normal conserva el mapa original.
+Para compilar en un árbol preparado, usar `rak4631` o `t1000_e` como destino.
+
+```sh
+west build -b rak4631 zephcore --pristine -- \
+  -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/zephtacore.conf;boards/common/bbs_lite.conf"
+```
+
+En una instalación limpia, comprobar `mc.bbs.enable` y activar con
+`mc.bbs.enable on` solo en una unidad de pruebas. Un ajuste persistido sobrevive
+a reinicios. Desactivar el servicio no devuelve el espacio al programa.
+
+Se reservan los últimos 160 KiB de la aplicación para un volumen LittleFS
 independiente en `[0xa8000, 0xd0000)` con `bbs_filesystem.dtsi`. Se mantienen
 NVS, /lfs, UF2 y el inicio de programa de cada SoftDevice. El perfil usa los mínimos
 de Kconfig, con 8 usuarios, 4 sesiones, 2 tablones locales de 8 mensajes, 8 correos,
@@ -44,11 +56,11 @@ de sincronización sigue siendo de 32 entradas por tablón compartido.
 
 | Repetidor | Aplicación | Flash sin / con BBS (bytes) | RAM sin / con BBS (bytes) |
 |---|---|---:|---:|
-| T1000-E SD v7 | 0x27000, 516 KiB | 315744 / 385140 | 109476 / 135204 |
-| RAK4631 SD v6 | 0x26000, 520 KiB | 346648 / 415856 | 107748 / 133412 |
+| T1000-E SD v7 | 0x27000, 516 KiB | 315744 / 385172 | 109476 / 135204 |
+| RAK4631 SD v6 | 0x26000, 520 KiB | 346648 / 415888 | 107748 / 133412 |
 
 Ambos enlazan. Esta prueba no valida montaje, capacidad útil, desgaste ni consumo
-en ejecución. Antes de ofrecer un perfil común opcional, probar llenado, rotación,
+en ejecución. Antes de publicar este perfil, probar llenado, rotación,
 sincronización, corte de corriente y actualización con datos reales de prueba.
 Una imagen de otro rol o versión con el mapa anterior podría escribir a partir de
 0xa8000 y destruir la BBS. Verificar que todas las imágenes de cambio de rol
@@ -121,3 +133,21 @@ enviar desde un tercer nodo una serie numerada por protocolo y comparar los núm
 recibidos, duplicados, errores y descartes. Intercambiar la posición de las placas
 y repetir. Verificar TX por separado con recepción confirmada en el otro extremo.
 Repetir con conexión BLE y descarga de tablones para detectar saturación de la cola.
+
+
+## Validación de recuperación de rutas
+
+La T1000-E Companion con módem y el nuevo seguimiento de ACK enlaza con
+446568 bytes de flash y 241284 de RAM. El RAK4631 Companion añade 292 bytes
+de flash y 64 de RAM respecto a la compilación anterior.
+
+1. Usar dos V4.3 y un Companion en una red de pruebas. Iniciar sin ruta y
+   comprobar el ACK con PATH de la identidad BBS y el retorno recíproco.
+2. Con la ruta aprendida, hacer una lectura y verificar envío directo. Retirar
+   el salto intermedio dejando disponible otra ruta. Tras caducar el ACK,
+   comprobar un solo redescubrimiento y la siguiente lectura directa.
+3. Perder solo la respuesta, conservar el ACK y verificar una segunda lectura
+   con secuencia nueva. Cambiar de BBS durante la espera y comprobar que no se
+   reenvía nada al nuevo destino.
+4. Perder la confirmación de POST y verificar que existe a lo sumo una copia.
+   Repetir con correo y bajas. Probar NUS y el módem adicional por separado.

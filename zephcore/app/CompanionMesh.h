@@ -19,6 +19,7 @@
 #include <NodePrefs.h>
 #include <helpers/OffgridPolicy.h>
 #include <helpers/RouteHold.h>
+#include <helpers/bbs/BbsRoute.h>  /* ZTC */
 #include <zephyr/kernel.h>
 #if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC */
 #include <helpers/bbs/BbsModemFraming.h>
@@ -568,6 +569,10 @@ private:
 		uint32_t wait_ms;   /* the est_timeout given to the app */
 	};
 	AckEntry _ack_table[ACK_TABLE_SIZE];
+	/* ZTC: shared by the NUS and BBS modem services. */
+	bbs::DirectRequest _bbs_direct;
+	int sendCompanionText(ContactInfo &contact, uint32_t timestamp, uint8_t attempt, const char *text,
+			      uint32_t &ack, uint32_t &timeout);
 	RouteHold _route_hold;      /* routes that delivered (LLD 06) */
 	TextRepeats _text_repeats;  /* received texts, for a lost ACK (LLD 06) */
 
