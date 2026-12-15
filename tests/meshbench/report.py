@@ -18,8 +18,8 @@ def summarize(lab):
 			print(f"| {case} | {result} | — | — | — | — | — |")
 			continue
 		images = json.loads((out / "images.json").read_text())
-		if case in ("companion", "interop", "relayed_interop"):
-			if case == "relayed_interop" and (out / "events.json").exists():
+		if case in ("companion", "interop", "relayed_interop", "remote_admin"):
+			if case in ("relayed_interop", "remote_admin") and (out / "events.json").exists():
 				events = json.loads((out / "events.json").read_text())
 				forwarded = sum(1 for e in events if e["kind"] == "tx" and e["from_"] == "Relay")
 				digest = f"`{images['Alice']}` / `{images['Relay']}`"
@@ -72,6 +72,16 @@ def summarize(lab):
 			else:
 				size_cmp = "—"
 			print(f"| {ref_name} | {cand['result']} | {ref['result']} | {cand['forwarded']} / {ref['forwarded']} | {latency} | {size_cmp} |")
+
+	mem_path = lab / "memory.json"
+	if mem_path.exists():
+		mem = json.loads(mem_path.read_text())
+		if mem:
+			print("\n### Firmware memory (RAK4631)")
+			print("| Role | Flash (B) | RAM (B) | text | data | bss | UF2 (B) |")
+			print("|---|---:|---:|---:|---:|---:|---:|")
+			for role, m in mem.items():
+				print(f"| {role} | {m['flash']} | {m['ram']} | {m['text']} | {m['data']} | {m['bss']} | {m['uf2']} |")
 
 
 if __name__ == "__main__":

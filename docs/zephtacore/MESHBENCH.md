@@ -286,5 +286,36 @@ An initial all-official run saw Relay RX only. The positive control above used `
 first miss cannot be attributed to one of them. Version 1.14.1 rejected the automatic flood.max.advert
 setting. Do not rely on that setting. The timings are observations, not comparative performance figures.
 
+## Automated CI and extended MeshBench suite
+
+`tests/meshbench/test_relay.py` covers:
+
+* **Forwarding, persistence and collision stress:** `candidate`, `repeat`, `off`, `region_deny`, `persistence` (`set name`, `set repeat`, `password`, and `region denyf *` / `region save` verified across `reboot` CLI before relaying), `collision_recovery` (dual simultaneous senders provoking `collision`/`receiver-busy` followed by a clean forwarded advert), and `isolated`.
+* **Baselines:** `official` (v1.14.1), `stable`, and `upstream` (ZephCore) controls for `Candidate vs reference` latency and UF2 size comparisons in `tests/meshbench/report.py`.
+* **Multi-hop and failover:** `chain`, `mixed_chain`, `diamond`, and `route_recovery` (failover when primary relay toggles `set repeat off`).
+* **USB companion and remote admin:** `companion`, `interop`, `relayed_interop`, and `remote_admin` (bad password rejected, valid `login`, `req_status`, and remote `cmd ZtcRelay get name`).
+* **Extended soak:** `soak` (10 consecutive rounds, enabled via `ZTC_SOAK=true` manually or by `.github/workflows/tests.yml` nightly `schedule` / `workflow_dispatch` `soak` input).
+
+### Firmware memory and release gate
+
+* `.github/workflows/tests.yml` measures `build/zephyr/zephyr.elf` with `arm-zephyr-eabi-size` for both RAK4631 `repeater` and `companion`, publishing `firmware/memory.json`; `tests/meshbench/report.py` renders `### Firmware memory (RAK4631)`.
+* `.github/workflows/build.yml` adds a `host-tests` job (`board_manifest.py check`, `tests/run.py run --sanitize`, `harness_tests`, `tests/web/*.test.*`) in `create-release` `needs:`.
+
+### Simulation constraints observed
+
+* Official Arduino repeaters lag ~9–12x behind `VirtualSX1262Engine` wall time in Renode; baseline control windows bound observation by the official relay's `stats-core` `uptime_secs` advancing >= 6 s rather than wall or engine seconds alone.
+* Zephyr nodes transmit an autonomous 88-byte `NodeInfo` broadcast ~30 s after boot (`~34–49 s` engine time); `run_mesh` waits until `52000 ms` (and `run_remote_admin` similarly settles post-boot) before originating adverts.
+* `ZephyrRNG::generateFirstBootIdentity()` retries `mixIdentitySeed()` (~650 ms virtual time) when `pub_key[0]` is `0x00` or `0xFF`; `run_companions` and `run_remote_admin` wait for `[RNG] === end` plus 3 s sim time before `companion.connect`.
+
+### ESP32-S3 (`heltec_wifi_lora32_v3`) QEMU spike
+
+* Building `heltec_wifi_lora32_v3/esp32s3/procpu` (`boards/common/repeater.conf;boards/common/zephtacore.conf`, `--sysbuild`) and merging `mcuboot/zephyr/zephyr.bin` (`0x00000`) + `zephcore/zephyr/zephyr.signed.bin` (`0x10000`) via `esptool merge-bin` succeeds (`0xfac0c` bytes).
+* MeshBench 0.5.0 bundles `qemu-system-xtensa` (`v9.2.2-meshbench-sx1262-16`) and `Board.HELTEC_V3`, but `firmware.import` currently refuses ZephCore's merged ESP32-S3 binary at import time because it requires an ESP-IDF partition table at `0x8000` (`has no partition table at 0x8000, so it is the application on its own rather than a whole flash image`), whereas Zephyr `--sysbuild` uses MCUboot at `0x00000` with fixed devicetree partitions and leaves `0x8000` empty.
+
+### Further phases
+
+* [`native_sim` + `virtual-sx1262` integration spec](NATIVE_SIM_VIRTUAL_RADIO.md)
+* [Hardware-in-the-loop (HIL) bench guide](HIL_BENCH.md) (`tests/meshbench/test_hil.py`, opt-in; **not yet executed on physical hardware**)
+
 The phase 0 scripts used wall-clock observation windows and checked recorded events after the runs.
 Phase 1 above supersedes that procedure. Persistence, BLE, real RF and other boards remain untested by this suite.
