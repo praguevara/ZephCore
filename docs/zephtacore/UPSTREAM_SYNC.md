@@ -83,8 +83,8 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/helpers/CommonCLI.{h,cpp}` | BBS flash pause/resume, `bool savePrefs()`, `replyIfUnsaved()`, `zcmd` help/dispatch hook, `lat`/`lon`/companion validation, `cli_parse` time check | `CommonCLI_ztc.cpp`, `ZCommand.h`, `cli_parse.*`, `cli_reply.h` |
 | `zephcore/helpers/ClientACL.{h,cpp}` & `boot_prefs.h` | Configurable ACL filename (`/room_acl`), boot buzzer gate restore | `VirtualRoom.h`, `RepeaterRoom.cpp` |
 | `zephcore/helpers/compat/ZephyrFS.{h,cpp}` | Atomic `.tmp` + `fs_sync` + `fs_rename` commit in `"w"` mode | Upstream PR candidate |
-| `zephcore/adapters/datastore/{IdentityFile.cpp,ZephyrFsFormat.*,ZephyrDataStore.*}` & `RepeaterDataStore.*` | Unreadable identity guard, `format_keep_settings()`, `MtKeyFile`, `RescueCopy`, room and BBS identities, `/bbs` excluded from generic format | `MtKeyFile.*`, `RescueCopy.*`, `RescuePolicy.h` |
-| `zephcore/adapters/ota/wifi_ota.c`, `build.sh` | Bound internal uploads and check packaged flash geometry | `bbs_layout.py`, ztc ADR 0042 |
+| `zephcore/adapters/datastore/{IdentityFile.cpp,ZephyrFsFormat.*,ZephyrDataStore.*}` & `RepeaterDataStore.*` | Unreadable identity guard, role-change volume preservation (ztc ADR 0042), `MtKeyFile`, `RescueCopy`, room and BBS identities, `/bbs` excluded from generic format | `MtKeyFile.*`, `RescueCopy.*`, `RescuePolicy.h` |
+| `zephcore/adapters/ota/wifi_ota.c`, `build.sh` | Bound internal uploads, check `ZTCOTA1:` board/slot0 compatibility tag, and check packaged flash geometry | `bbs_layout.py`, `OtaCompat.h`, ztc ADR 0042 |
 | `zephcore/adapters/wifi/ZephyrWiFiStation.{h,c}` | `zc_wifi_station_is_started()`; a second `zc_wifi_station_start()` is ignored (the BBS feeds share the uplink's station) | `RepeaterBbsFeeds.cpp` |
 | `zephcore/helpers/oled_power.c` | `DT_HAS_COMPAT_STATUS_OKAY` + `I2C_DT_SPEC_GET` | Upstream PR candidate |
 | `zephcore/adapters/board/zephyr_poweroff.{c,h}` & `app/PowerPolicy.{h,cpp}` | `zephcore_power_off_low_battery()`, `ZEPHCORE_BATTERY_WAKE` LPCOMP prep, `msUntilNextCheck()`, `AutoShutdownCli` | `AutoShutdownCli.h` (ADR 0017) |

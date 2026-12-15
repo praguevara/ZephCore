@@ -394,9 +394,19 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 		 * nRF52, the ROM download mode on ESP32-S3. Other platforms have no
 		 * bootloader this command can reach, so they must not reboot. */
 #if defined(CONFIG_SOC_SERIES_ESP32S3)
+		// ZTC: finish storage maintenance before entering bootloader mode.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		strcpy(reply, "OK - rebooting to ESP32 download mode");
 		scheduleReboot(REBOOT_DFU);
 #elif defined(CONFIG_SOC_SERIES_NRF52)
+		// ZTC: finish storage maintenance before entering bootloader mode.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		strcpy(reply, "OK - rebooting to UF2 DFU");
 		scheduleReboot(REBOOT_DFU);
 #elif defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
@@ -406,6 +416,10 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 #endif
 	} else if (memcmp(command, "start ota", 9) == 0) {
 #if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
+		if (wifi_ota_is_active()) {
+			strcpy(reply, "OTA already active");
+			return;
+		}
 		// ZTC: finish storage maintenance before transferring control to the updater.
 		if (!_callbacks->pauseBbsForFlash()) {
 			strcpy(reply, "Error: BBS maintenance busy");
@@ -625,6 +639,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 			snprintf(reply, CLI_REPLY_SIZE, "File system erase: OK - rebooting");
 			scheduleReboot(REBOOT_NORMAL);
 		} else {
+			_callbacks->resumeBbsAfterOta();  // ZTC
 			snprintf(reply, CLI_REPLY_SIZE, "File system erase: Err");
 		}
 	} else if (memcmp(command, "ver", 3) == 0) {

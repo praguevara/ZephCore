@@ -567,10 +567,6 @@ bool RepeaterMesh::bbsSyncCommand(bool get_command, const char* name, const char
 		if (!strcmp(name, "board.add")) {
 			getRNG()->random(id, sizeof(id));
 		} else {
-			if (_prefs.bbs.fresh_boards_only) {
-				snprintf(reply, cap, "Error: create a new shared board after reset");
-				return true;
-			}
 			char token[2 * bbs::SHARED_ID_SIZE + 1];
 			title = zcmd::splitValue(value, token, sizeof(token));
 			if (!parseHex(token, sizeof(id), id)) {

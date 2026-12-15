@@ -53,17 +53,6 @@ void RepeaterDataStore::openRescueCopy() {
 #endif
 }
 
-bool RepeaterDataStore::formatForFirstBoot() {
-#if IS_ENABLED(CONFIG_ZEPHTACORE_RESCUE_COPY)
-	bool mounted = zephcore_fs_format_keep_settings(nullptr);
-
-	_rescue.clearUnlessWorthKeeping();
-	return mounted;
-#else
-	return zephcore_fs_format_all(nullptr);
-#endif
-}
-
 void RepeaterDataStore::syncRescueCopyAtBoot(uint32_t now) {
 #if IS_ENABLED(CONFIG_ZEPHTACORE_RESCUE_COPY)
 	_rescue.atBoot(now);
@@ -90,21 +79,6 @@ void RepeaterDataStore::formatRescueReply(char *reply, size_t cap) {
 #else
 	snprintf(reply, cap, "Error: not available on this board");
 #endif
-}
-
-bool RepeaterDataStore::hasRoleData() const {
-	char path[64];
-
-	/* Only this role's files count: a repeater booting onto a companion volume
-	 * formats it. Repeater, room server and observer share the store, so
-	 * switching among them keeps the identity. */
-	static const char* const ours[] = { "prefs.json", "prefs", "_main.id" };
-	for (size_t i = 0; i < ARRAY_SIZE(ours); i++) {
-		snprintf(path, sizeof(path), "%s/%s", BASE_PATH, ours[i]);
-		if (zephcore_fs_exists(path)) return true;
-	}
-
-	return false;
 }
 
 bool RepeaterDataStore::loadIdentity(mesh::LocalIdentity& id) {

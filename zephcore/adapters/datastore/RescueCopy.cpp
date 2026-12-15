@@ -115,34 +115,10 @@ void RescueStore::erase(const char *key)
 	}
 }
 
-/* Through NVS itself: erasing the region under the mounted backend would leave
- * it writing at stale addresses. */
-void RescueStore::clear()
-{
-	void *storage;
-
-	if (!_ready || settings_storage_get(&storage) != 0) {
-		return;
-	}
-	struct nvs_fs *nvs = static_cast<struct nvs_fs *>(storage);
-
-	_ready = nvs_clear(nvs) == 0 && nvs_mount(nvs) == 0;
-	if (!_ready) {
-		LOG_ERR("settings region not cleared - no rescue copy");
-	}
-}
-
 void RescueCopy::open()
 {
 	_store.begin();
 	_copy.open();
-}
-
-void RescueCopy::clearUnlessWorthKeeping()
-{
-	if (!_copy.worthKeeping()) {
-		_store.clear();
-	}
 }
 
 bool RescueCopy::readIdentity(mesh::LocalIdentity &id)

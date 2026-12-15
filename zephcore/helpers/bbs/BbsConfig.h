@@ -35,7 +35,7 @@ struct Config {
 	uint8_t enabled;
 	uint8_t announce;
 	uint8_t sync_enabled;
-	uint8_t fresh_boards_only;
+	char publication[33];
 	uint8_t reset_pending;
 	char sync_links[SYNC_LINKS][SYNC_LINK_HEX + 1];
 	uint8_t access;
@@ -56,7 +56,7 @@ inline void init(Config& c)
 	c.enabled = 0;
 	c.announce = 0;
 	c.sync_enabled = 0;
-	c.fresh_boards_only = 0;
+	memset(c.publication, 0, sizeof(c.publication));
 	c.reset_pending = 0;
 	memset(c.sync_links, 0, sizeof(c.sync_links));
 	c.access = ACCESS_OPEN;

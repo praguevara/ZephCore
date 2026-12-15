@@ -407,7 +407,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   unsigned _bbs_repaired = 0;
   bool _bbs_ota = false;
   bool _bbs_resume = false;
-  void bbsStop();
+  void bbsStop(bool unmount = true);
   bool pauseBbsForFlash() override;
   void resumeBbsAfterOta() override;
   void bbsResetStep();

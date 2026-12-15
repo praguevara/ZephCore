@@ -100,7 +100,8 @@ public:
 	virtual BoardScratch& scratch() = 0;
 	virtual PostKey* readPostKeys(const char* path, uint16_t count) = 0;
 	virtual bool ensureDir(const char* rel_dir) = 0;
-	virtual bool exists(const char* rel_path) = 0;
+	/* Returns 1 if present, 0 if confirmed absent, or < 0 on I/O error. */
+	virtual int probe(const char* rel_path) = 0;
 	virtual bool readFile(const char* rel_path, uint32_t offset, void* out, size_t len,
 			      size_t* actual_read = nullptr) = 0;
 	/* Replaces the whole file with head then body in one power-safe write. */

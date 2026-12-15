@@ -132,7 +132,7 @@ void zephcore_fs_erase_settings(void)  /* ZTC */
 #endif
 }
 
-static bool format_storage(bool *out_ext_mounted, bool erase_settings)
+bool zephcore_fs_format_all(bool *out_ext_mounted)
 {
 	LOG_INF("format: starting...");
 
@@ -154,7 +154,7 @@ static bool format_storage(bool *out_ext_mounted, bool erase_settings)
 	flatten(PARTITION_ID(lfs_partition), "lfs_partition");
 #endif
 
-	if (erase_settings) {
+	{ /* ZTC: explicit factory reset only. */
 		/* BLE bonds or the rescue copy (NVS). A factory reset should
 		 * clear them too; the caller reboots so NVS + BT re-init clean. */
 		zephcore_fs_erase_settings();
@@ -189,14 +189,4 @@ static bool format_storage(bool *out_ext_mounted, bool erase_settings)
 #endif
 
 	return mounted;
-}
-
-bool zephcore_fs_format_all(bool *out_ext_mounted)
-{
-	return format_storage(out_ext_mounted, true);
-}
-
-bool zephcore_fs_format_keep_settings(bool *out_ext_mounted)  /* ZTC */
-{
-	return format_storage(out_ext_mounted, false);
 }

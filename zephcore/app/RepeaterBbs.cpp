@@ -16,9 +16,7 @@
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/bbs/BbsLocation.h>
 #include <helpers/bbs/BbsStorage.h>
-#if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
-#include <adapters/ota/wifi_ota.h>
-#endif
+#include <zephyr/sys/util.h>
 #include <helpers/bbs/BbsText.h>
 #include <math.h>
 #include <mesh/Utils.h>
@@ -51,7 +49,7 @@ public:
 		if (!zephcore_fs_is_mounted(BBS_MOUNT_POINT)) {
 			return false;
 		}
-		if (!zephcore_fs_exists(BBS_ROOT) && fs_mkdir(BBS_ROOT) != 0) {
+		if (!ensureDirectory(BBS_ROOT)) {
 			return false;
 		}
 		if (!rel_dir || !rel_dir[0]) {
@@ -59,17 +57,24 @@ public:
 		}
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_dir);
-		if (!zephcore_fs_exists(full)) {
-			return fs_mkdir(full) == 0;
-		}
-		return true;
+		return ensureDirectory(full);
 	}
 
-	bool exists(const char *rel_path) override
+	bool ensureDirectory(const char *path)
+	{
+		struct fs_dirent entry;
+		int rc = fs_stat(path, &entry);
+		if (!rc) return entry.type == FS_DIR_ENTRY_DIR;
+		return rc == -ENOENT && canWrite(1) && fs_mkdir(path) == 0;
+	}
+
+	int probe(const char *rel_path) override
 	{
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
-		return zephcore_fs_exists(full);
+		struct fs_dirent entry;
+		int rc = fs_stat(full, &entry);
+		return rc == -ENOENT ? 0 : rc ? rc : 1;
 	}
 
 	bool readFile(const char *rel_path, uint32_t offset, void *out, size_t len,
@@ -78,9 +83,6 @@ public:
 		if (actual_read) *actual_read = 0;
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
-		if (!zephcore_fs_exists(full)) {
-			return false;
-		}
 		struct fs_file_t f;
 		fs_file_t_init(&f);
 		if (fs_open(&f, full, FS_O_READ) < 0) {
@@ -184,7 +186,10 @@ public:
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
 		struct fs_file_t f;
 		fs_file_t_init(&f);
-		if (!canWrite(len)) return false;
+		struct fs_dirent entry;
+		int rc = fs_stat(full, &entry);
+		if ((rc && rc != -ENOENT) || len > UINT32_MAX - offset ||
+		    !canWrite(MAX(rc ? 0U : (uint32_t)entry.size, offset + len))) return false;
 		if (fs_open(&f, full, FS_O_CREATE | FS_O_RDWR) < 0) {
 			return false;
 		}
@@ -228,9 +233,6 @@ public:
 	{
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
-		if (!zephcore_fs_exists(full)) {
-			return 0;
-		}
 		struct fs_dirent ent;
 		if (fs_stat(full, &ent) != 0) {
 			return 0;
@@ -268,7 +270,7 @@ private:
 		if (!IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) return true;
 		uint32_t used, total;
 		uint32_t block = getUsage(used, total);
-		return block && total - used >= 2 * block && bytes <= total - used - 2 * block;
+		return bbs::fitsExternalWrite(used, total, block, bytes);
 	}
 
 	struct RecordUpdate {
@@ -533,7 +535,7 @@ void RepeaterMesh::onSecondaryAnonDataRecv(int slot, mesh::Packet *packet, const
 #endif
 }
 
-void RepeaterMesh::bbsStop()
+void RepeaterMesh::bbsStop(bool unmount)
 {
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (atomic_get(&s_bot_busy)) s_ignore_bot_result = true;
@@ -549,18 +551,20 @@ void RepeaterMesh::bbsStop()
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
 	bbsFeedsBegin();
 #endif
-	if (zephcore_fs_is_mounted(BBS_MOUNT_POINT)) _bbs_error = bbs::volume::close();
+	if (unmount) _bbs_error = bbs::volume::close();
 }
 
 bool RepeaterMesh::pauseBbsForFlash()
 {
-	if (_bbs_resetting || _bbs_repairing) return false;
-	if (!_bbs_ota) {
-		_bbs_resume = _bbs_running;
-		_bbs_ota = true;
-		bbsStop();
-		_bbs_state = "ota";
+	if (!bbs::flashAvailable(_bbs_resetting, _bbs_repairing, _bbs_ota)) return false;
+	_bbs_resume = _bbs_running;
+	_bbs_ota = true;
+	bbsStop();
+	if (_bbs_error) {
+		resumeBbsAfterOta();
+		return false;
 	}
+	_bbs_state = "ota";
 	return true;
 }
 
@@ -640,7 +644,15 @@ bool RepeaterMesh::bbsBegin()
 	bbsSyncPeersFromStore();
 	_bbs_running = true;
 	_bbs_state = "online";
-	_bbs_store.setSharedOrigin(_bbs_id.pub_key);
+	uint8_t origin[sizeof(_bbs_id.pub_key)];
+	memcpy(origin, _bbs_id.pub_key, sizeof(origin));
+	if (_prefs.bbs.publication[0]) {
+		uint8_t seed[sizeof(origin) + 32];
+		memcpy(seed, origin, sizeof(origin));
+		memcpy(seed + sizeof(origin), _prefs.bbs.publication, 32);
+		mesh::Utils::sha256(origin, sizeof(origin), seed, sizeof(seed));
+	}
+	_bbs_store.setSharedOrigin(origin);
 	bbsSyncReset(true);
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
 	bbsKickBot();
@@ -1102,9 +1114,6 @@ void RepeaterMesh::bbsLoop()
 		bbsResetStep();
 		return;
 	}
-#if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
-	if (_bbs_ota && !wifi_ota_is_active()) resumeBbsAfterOta();
-#endif
 	if (!_bbs_running) {
 		return;
 	}
@@ -1262,26 +1271,36 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			snprintf(reply, cap, "Error: unsafe storage layout");
 			return true;
 		}
+		if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) {
+			struct fs_dirent entry;
+			int rc = bbs::volume::mount();
+			if (!rc) {
+				rc = fs_stat(BBS_ROOT, &entry);
+				if (!rc && entry.type != FS_DIR_ENTRY_DIR) rc = -ENOTDIR;
+				if (rc == -ENOENT) rc = 0;
+			}
+			if (rc) {
+				if (!_bbs_running) bbs::volume::close();
+				snprintf(reply, cap, "Error: check external volume (%d)", rc);
+				return true;
+			}
+		}
 		const auto previous = _prefs.bbs;
 		_prefs.bbs.enabled = 0;
 		_prefs.bbs.sync_enabled = 0;
-		_prefs.bbs.fresh_boards_only = 1;
+		uint8_t nonce[16];
+		getRNG()->random(nonce, sizeof(nonce));
+		bin2hex(nonce, sizeof(nonce), _prefs.bbs.publication, sizeof(_prefs.bbs.publication));
 		_prefs.bbs.reset_pending = 1;
 		memset(_prefs.bbs.sync_links, 0, sizeof(_prefs.bbs.sync_links));
 		if (!savePrefs()) {
 			_prefs.bbs = previous;
+			if (!_bbs_running) bbs::volume::close();
 			snprintf(reply, cap, "Error: cannot persist BBS off");
 			return true;
 		}
-		bbsStop();
+		bbsStop(false);
 		_bbs_error = 0;
-		if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) _bbs_error = bbs::volume::mount();
-		if (_bbs_error) {
-			bbs::volume::close();
-			_bbs_state = "reset-failed";
-			snprintf(reply, cap, "Error: check external volume");
-			return true;
-		}
 		_bbs_state = "resetting";
 		_bbs_resetting = true;
 		bbsResetStep();

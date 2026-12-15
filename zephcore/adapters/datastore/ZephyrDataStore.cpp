@@ -402,19 +402,11 @@ bool ZephyrDataStore::hasOldSettingsFile() const
 
 void ZephyrDataStore::adoptVolume()
 {
-	/* Runs once per volume (/lfs/_zc_init marks a clean first boot): no prefs or
-	 * implausible prefs = format everything; our prefs plus /lfs/settings (an
-	 * upgrade from <= 1.16.1 on nRF52) = erase the bond NVS only; our prefs and no
-	 * /lfs/settings = keep all. See docs/ARCHITECTURE.md 7.2. */
+	/* ZTC: a new role does not own the other roles’ files. */
 	if (hasInitMarker()) {
 		return;
 	}
-	if (!hasPrefs() || prefsRadioImplausible()) {
-		LOG_WRN("First ZephCore boot (%s) - formatting LFS + NVS",
-			hasPrefs() ? "foreign prefs" : "no prefs");
-		formatFileSystem();
-		begin();
-	} else if (hasOldSettingsFile()) {
+	if (hasPrefs() && !prefsRadioImplausible() && hasOldSettingsFile()) {
 		LOG_WRN("Pre-NVS ZephCore upgrade (found /lfs/settings) - erasing NVS");
 		formatNVSOnly();
 	} else {

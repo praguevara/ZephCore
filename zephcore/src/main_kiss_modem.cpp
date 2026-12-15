@@ -264,12 +264,7 @@ int main(void)
 	oled_sleep();
 #endif
 
-	if (!data_store.hasRoleData()) {
-		LOG_WRN("Volume holds no data for this role - formatting before first boot");
-		if (!zephcore_fs_format_all(nullptr)) {
-			LOG_ERR("First-boot format failed - /lfs is not mounted");
-		}
-	}
+	/* ZTC: changing roles must preserve all volumes (ztc ADR 0042). */
 	if (!data_store.begin()) {
 		LOG_ERR("RepeaterDataStore init failed");
 	}

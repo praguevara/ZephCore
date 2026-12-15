@@ -65,7 +65,13 @@ def check_esp(build, folder, layout):
     loader = partitions(boot)
     for name in ("slot0_partition", "slot1_partition", "storage_partition", "lfs_partition"):
         require(layout[name] == loader[name], f"MCUboot/app mismatch for {name}")
+    if "boot_partition" in layout and "boot_partition" in loader:
+        require(layout["boot_partition"] == loader["boot_partition"],
+                "MCUboot/app mismatch for boot_partition")
     start, size = layout["slot0_partition"]
+    if "boot_partition" in layout:
+        boot_start, boot_size = layout["boot_partition"]
+        require(boot_start == 0 and boot_start + boot_size <= start, "boot_partition moved")
     require(start == 0x10000 and layout["slot1_partition"] == (start + size, size), "OTA slots")
     require(size in (0x1C6000, 0x1C8000, 0x3C6000, 0x7C6000), "unknown slot geometry")
     nvs = 0x3E0000 if size == 0x1C8000 else start + 2 * size
@@ -74,8 +80,15 @@ def check_esp(build, folder, layout):
             "historical settings or filesystem moved")
     require((boot / "zephyr.bin").stat().st_size <= start, "loader overlaps primary")
     limit = size - 4096
+    expected_bbs = {
+        0x1C6000: (0x190000, 0x30000),
+        0x1C8000: (0x190000, 0x30000),
+        0x3C6000: (0x210000, 0x1B0000),
+        0x7C6000: (0x310000, 0x4B0000),
+    }
     if "bbs_data" in layout:
         offset, length = layout["bbs_data"]
+        require((offset, length) == expected_bbs[size], "unexpected ESP bbs_data interval")
         limit = offset - start
         require(limit > 0 and length > 0 and (offset | length) % 4096 == 0 and
                 limit + length + 0x10000 <= size, "BBS alignment or trailer")

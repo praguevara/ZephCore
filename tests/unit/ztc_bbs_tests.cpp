@@ -4,6 +4,7 @@
 #include "bbs/BbsAnnouncements.h"
 #include "bbs/BbsStore.h"
 #include "bbs/BbsStorage.h"
+#include "bbs/OtaCompat.h"
 #include "bbs/BbsEngine.h"
 #include "bbs/BbsChess.h"
 #include "bbs/BbsCheckers.h"
@@ -36,10 +37,20 @@ public:
 	uint32_t capacity = 4 * 1024 * 1024;
 	std::string unwritable;
 	std::string interrupted_record;
+	std::string probe_error_path;
+	int probe_error = -5;
 
 	bool ensureDir(const char *) override { return mounted; }
 
-	bool exists(const char *rel_path) override { return files.count(rel_path) > 0; }
+	bool exists(const char *rel_path) const { return files.count(rel_path) > 0; }
+
+	int probe(const char *rel_path) override
+	{
+		if (!probe_error_path.empty() && probe_error_path == rel_path) {
+			return probe_error;
+		}
+		return files.count(rel_path) > 0 ? 1 : 0;
+	}
 
 	bool readFile(const char *rel_path, uint32_t offset, void *out, size_t len,
 		      size_t *actual_read) override
@@ -641,7 +652,7 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	src.bbs.announce = bbs::ANNOUNCE_DAILY;
 	CHECK(src.bbs.sync_enabled == 0);
 	src.bbs.sync_enabled = 1;
-	src.bbs.fresh_boards_only = 1;
+	strcpy(src.bbs.publication, "0123456789abcdef0123456789abcdef");
 	memset(src.bbs.sync_links[0], 'b', bbs::SYNC_LINK_HEX);
 	src.bbs.access = bbs::ACCESS_PRIVATE;
 	src.bbs.default_lang = bbs::LANG_EN;
@@ -657,7 +668,7 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	CHECK(dst.bbs.enabled == 1);
 	CHECK(dst.bbs.announce == bbs::ANNOUNCE_DAILY);
 	CHECK(dst.bbs.sync_enabled == 1);
-	CHECK(dst.bbs.fresh_boards_only == 1);
+	CHECK(strcmp(dst.bbs.publication, "0123456789abcdef0123456789abcdef") == 0);
 	CHECK(strlen(dst.bbs.sync_links[0]) == bbs::SYNC_LINK_HEX);
 	CHECK(strcmp(dst.bbs.sync_links[0], src.bbs.sync_links[0]) == 0);
 	CHECK(dst.bbs.access == bbs::ACCESS_PRIVATE);
@@ -3637,4 +3648,179 @@ TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdr
 		CHECK(stores[i].addPost(board, alice, "ana", "next", 43) == 2);
 		CHECK(stores[i].sharedKeys(board, keys) == 2 && keys[0].counter == 2);
 	}
+}
+
+TEST(bbs_probe_io_error, "ZTC-BBS-PROBE-001", "A probe I/O error fails begin without creating or overwriting files")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	const auto orig_users = backend.files["users.dat"];
+
+	backend.probe_error_path = "users.dat";
+	CHECK(!store.begin(&backend, bbs::LANG_ES));
+	CHECK(std::string(store.failedFile()) == "users.dat");
+	CHECK(backend.files["users.dat"] == orig_users);
+
+	backend.probe_error_path = "mail.dat";
+	CHECK(!store.begin(&backend, bbs::LANG_ES));
+	CHECK(std::string(store.failedFile()) == "mail.dat");
+
+	backend.probe_error_path = "boards/b1.dat";
+	CHECK(!store.begin(&backend, bbs::LANG_ES));
+	CHECK(std::string(store.failedFile()) == "boards/b1.dat");
+}
+
+TEST(bbs_repair_partial_and_aux, "ZTC-BBS-REPAIR-003", "Partial packed repair salvages valid leading posts, drops duplicates, and recovers auxiliary temp files")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	uint8_t alice[32];
+	makePub(0xAA, alice);
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	CHECK(store.addPost(1, alice, "Alice", "first", 100) == 1);
+	const size_t after_first = backend.files["boards/b1.dat"].size();
+	CHECK(store.addPost(1, alice, "Alice", "second", 101) == 2);
+
+	// Truncate inside the second post: repair must salvage post 1 and trim the tail.
+	backend.files["boards/b1.dat"].pop_back();
+	unsigned verified = 0, repaired = 0;
+	CHECK(store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(verified == 1);
+	CHECK(repaired == 1);
+	CHECK(backend.files["boards/b1.dat"].size() == after_first);
+	bbs::BoardPost post{};
+	CHECK(store.getPost(1, 1, post));
+	CHECK(std::string(post.text) == "first");
+	CHECK(!store.getPost(1, 2, post));
+
+	// Next sequence must advance past the prior high-water mark (3) without colliding.
+	CHECK(store.addPost(1, alice, "Alice", "third", 102) == 3);
+
+	// Duplicate seq in second record: keep first record, drop duplicate.
+	const size_t first_end = after_first;
+	auto &raw = backend.files["boards/b1.dat"];
+	uint32_t dup_seq = 1;
+	memcpy(raw.data() + first_end + offsetof(bbs::BoardPost, seq), &dup_seq, sizeof(dup_seq));
+	CHECK(store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(verified == 1 && repaired == 1);
+	CHECK(raw.size() == first_end);
+
+	// Corrupt header is preserved untouched and rejected.
+	raw[0] ^= 0xFF;
+	const auto bad_header = raw;
+	CHECK(!store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(backend.files["boards/b1.dat"] == bad_header);
+
+	// Restore valid store and verify full-BBS auxiliary wall.dat.tmp recovery.
+	MemBackend aux_backend;
+	bbs::BbsStore aux_store;
+	CHECK(aux_store.begin(&aux_backend, bbs::LANG_ES));
+	CHECK(aux_backend.renameFile("wall.dat", "wall.dat.tmp"));
+	CHECK(aux_store.repair(&aux_backend, bbs::LANG_ES, verified, repaired));
+	CHECK(aux_backend.exists("wall.dat"));
+	CHECK(!aux_backend.exists("wall.dat.tmp"));
+}
+
+TEST(bbs_post_reset_rejoin_shared, "ZTC-BBS-PUB-001", "A new publication nonce derives a distinct shared origin so a reset node can rejoin")
+{
+	MemBackend peer_b, reset_b;
+	bbs::BbsStore peer, node;
+	const uint8_t board_id[bbs::SHARED_ID_SIZE] = {42};
+	const uint8_t peer_key[32] = {0x11};
+	const uint8_t bbs_id[32] = {0x22};
+	const uint8_t post_origin_v1[32] = {0x33};
+	const uint8_t post_origin_v2[32] = {0x44};
+	const uint8_t alice[32] = {0xAA};
+
+	peer.setSharedOrigin(peer_key);
+	CHECK(peer.begin(&peer_b, bbs::LANG_EN));
+	const int b_peer = peer.addSharedBoard(board_id, "Commons");
+	CHECK(b_peer == bbs::SHARED_FIRST_ID);
+
+	node.setSharedOrigin(post_origin_v1);
+	CHECK(node.begin(&reset_b, bbs::LANG_EN));
+	const int b_node = node.addSharedBoard(board_id, "Commons");
+	CHECK(b_node == bbs::SHARED_FIRST_ID);
+
+	CHECK(node.addPost(b_node, alice, "ana", "before-reset", 10) == 1);
+	bbs::SharedKey keys[bbs::SHARED_POSTS];
+	CHECK(node.sharedKeys(b_node, keys) == 1);
+	bbs::SharedPost old_post{};
+	CHECK(node.sharedGet(b_node, keys[0], old_post));
+	CHECK(peer.sharedImport(b_peer, old_post) == bbs::BbsStore::Import::Stored);
+
+	// Simulate reset with fresh publication origin while retaining the board ID.
+	MemBackend fresh_b;
+	bbs::BbsStore rejoined;
+	rejoined.setSharedOrigin(post_origin_v2);
+	CHECK(rejoined.begin(&fresh_b, bbs::LANG_EN));
+	CHECK(rejoined.addSharedBoard(board_id, "Commons") == bbs::SHARED_FIRST_ID);
+	CHECK(rejoined.sharedImport(bbs::SHARED_FIRST_ID, old_post) == bbs::BbsStore::Import::Stored);
+	CHECK(rejoined.addPost(bbs::SHARED_FIRST_ID, alice, "ana", "after-reset", 20) == 2);
+	CHECK(rejoined.sharedKeys(bbs::SHARED_FIRST_ID, keys) == 2);
+	bbs::SharedPost new_post{};
+	CHECK(rejoined.sharedGet(bbs::SHARED_FIRST_ID, keys[0], new_post));
+	CHECK(memcmp(bbs_id, post_origin_v2, sizeof(bbs_id)) != 0);
+	CHECK(memcmp(new_post.key.origin, old_post.key.origin, 32) != 0);
+	CHECK(peer.sharedImport(b_peer, new_post) == bbs::BbsStore::Import::Stored);
+}
+
+TEST(bbs_storage_guards, "ZTC-BBS-STOR-001", "Flash availability and external write fit helpers enforce bounds")
+{
+	CHECK(bbs::flashAvailable(false, false, false));
+	CHECK(!bbs::flashAvailable(true, false, false));
+	CHECK(!bbs::flashAvailable(false, true, false));
+	CHECK(!bbs::flashAvailable(false, false, true));
+
+	CHECK(!bbs::fitsExternalWrite(0, 4096 * 10, 16, 100));
+	CHECK(!bbs::fitsExternalWrite(4096 * 10, 4096 * 10, 4096, 100));
+	CHECK(!bbs::fitsExternalWrite(4096 * 8, 4096 * 10, 4096, 100));
+	CHECK(bbs::fitsExternalWrite(4096 * 7, 4096 * 10, 4096, 4000));
+	CHECK(!bbs::fitsExternalWrite(4096 * 7, 4096 * 10, 4096, 8192));
+}
+
+TEST(bbs_ota_compat_tag, "ZTC-OTA-001", "OTA compatibility scanner validates board and slot0 size across split chunks")
+{
+	const uint32_t expected_slot0 = 0x7c6000u;
+	struct ztc_ota_tag good_tag = {
+		{'Z', 'T', 'C', 'O', 'T', 'A', '1', ':'},
+		{
+			(uint8_t)(expected_slot0 & 0xffu),
+			(uint8_t)((expected_slot0 >> 8) & 0xffu),
+			(uint8_t)((expected_slot0 >> 16) & 0xffu),
+			(uint8_t)((expected_slot0 >> 24) & 0xffu),
+		},
+		"heltec_wifi_lora32_v43",
+	};
+
+	std::vector<uint8_t> image(128, 0xA5);
+	// Partial prefix before real tag must not confuse the scanner.
+	image[10] = 'Z';
+	image[11] = 'T';
+	memcpy(image.data() + 30, &good_tag, sizeof(good_tag));
+
+	// Feed 1 byte at a time to test boundary splitting.
+	struct ztc_ota_scan_state st;
+	ztc_ota_scan_init(&st, expected_slot0, "heltec_wifi_lora32_v43");
+	for (uint8_t b : image) {
+		ztc_ota_scan_feed(&st, &b, 1);
+	}
+	CHECK(st.result == ZTC_OTA_TAG_MATCH);
+
+	// Wrong board must be rejected.
+	ztc_ota_scan_init(&st, expected_slot0, "heltec_wifi_lora32_v3");
+	ztc_ota_scan_feed(&st, image.data(), image.size());
+	CHECK(st.result == ZTC_OTA_TAG_MISMATCH);
+
+	// Wrong slot0 size must be rejected.
+	ztc_ota_scan_init(&st, 0x3c6000u, "heltec_wifi_lora32_v43");
+	ztc_ota_scan_feed(&st, image.data(), image.size());
+	CHECK(st.result == ZTC_OTA_TAG_MISMATCH);
+
+	// Legacy image without tag returns NONE (allowed with warning).
+	std::vector<uint8_t> legacy(256, 0x5A);
+	ztc_ota_scan_init(&st, expected_slot0, "heltec_wifi_lora32_v43");
+	ztc_ota_scan_feed(&st, legacy.data(), legacy.size());
+	CHECK(st.result == ZTC_OTA_TAG_NONE);
 }

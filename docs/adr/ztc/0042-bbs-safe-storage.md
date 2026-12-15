@@ -42,10 +42,11 @@ marker before deleting data. Repeating the confirmed command completes interrupt
 work. The external backend removes one entry per maintenance turn under /ext/bbs.
 The internal backend uses LittleFS mkfs on the validated view.
 
-Reset retains the BBS identity and discards sync links. Persist freshBoards to
-prevent local sequence reuse when joining a previously known shared board.
-After reset this node may originate new shared board IDs. Other peers join those IDs.
-Rejoining arbitrary IDs remains blocked until a safe high-water recovery exists.
+Reset retains the BBS identity and discards sync links. Persist a fresh `publication`
+nonce (hashed with the BBS identity to derive the local shared-post origin) to prevent
+local sequence reuse when rejoining a previously known shared board. After reset this
+node may originate new shared board IDs or rejoin existing ones with distinct post keys.
+Ensure role switching preserves all existing volumes (only explicit `erase` formats).
 
 This supersedes internal layout and persistence assumptions of ztc ADRs 0033 and 0036.
 Keep the packed formats and external provisioning of ADRs 0038, 0040 and 0041.

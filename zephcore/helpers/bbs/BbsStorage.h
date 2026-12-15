@@ -5,6 +5,18 @@
 
 namespace bbs {
 
+inline bool flashAvailable(bool resetting, bool repairing, bool updating)
+{
+	return !resetting && !repairing && !updating;
+}
+
+inline bool fitsExternalWrite(uint32_t used, uint32_t total, uint32_t block, uint64_t bytes)
+{
+	if (block <= 16 || used >= total || bytes > total) return false;
+	// Allow for LittleFS CTZ pointers, rounding and a metadata pair.
+	return (bytes + block - 17) / (block - 16) + 2 <= (total - used) / block;
+}
+
 struct Reservation {
 	uint32_t start;
 	uint32_t size;

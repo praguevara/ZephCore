@@ -1427,16 +1427,13 @@ Codes `0x80`–`0x90` (`PUSH_CODE_*` in `app/CompanionMesh.h`). Most used:
 | `/lfs/repeater/regions2` | Region map | Header + 164B × N entries |
 | `storage_partition` (NVS, 0xD0000 nRF52) | BLE bonds + Zephyr settings | NVS settings backend (≥1.16.2; old `/lfs/settings` file detected by self-heal) |
 
-> **Roles are not interchangeable.** Each role formats the whole volume on its first boot if the
-> volume holds no data for that role: the companion checks `/lfs/prefs.json` and `/lfs/new_prefs`
-> (`ZephyrDataStore::hasPrefs()`), the repeater/room-server/observer/KISS modem check `/lfs/repeater/prefs.json`,
-> `/lfs/repeater/prefs` and `/lfs/repeater/_main.id` (`RepeaterDataStore::hasRoleData()`). So flashing a repeater over
-> a companion — or the reverse — erases the previous role's identity, prefs and contacts, plus
-> `storage_partition` and QSPI. Export your identity before switching roles. The roles' files
-> never overlap physically (one LittleFS volume, one allocator); the reason for the wipe is that
-> they share 128 KB and the other role's data crowds out writes. Repeater, room server and
-> observer share `/lfs/repeater/` and the same prefs layout, so switching among *those three*
-> (or to the KISS modem, which keeps only the identity there) preserves the identity.
+> **Roles are not interchangeable, but ZephtaCore preserves volumes on switch.** In upstream
+> ZephCore each role formatted the volume on first boot if its role data was absent.
+> ZephtaCore (ztc ADR 0042) disables automatic formatting on role switch so `/lfs`, `storage_partition`,
+> and `/ext` are preserved across Companion/Repeater/Observer/KISS-modem transitions; explicit `erase`
+> still performs a factory wipe. Repeater, room server and observer share `/lfs/repeater/` and the
+> same prefs layout, so switching among *those three* (or to the KISS modem, which keeps only the
+> identity there) preserves the identity.
 
 ### Preferences (`prefs.json`)
 

@@ -130,7 +130,11 @@ bool readable(const MediaRecord& media)
 template <typename T>
 Load loadArrayFile(Backend* b, const char* path, T* arr, int cap, uint32_t& next_id_out)
 {
-	if (!b->exists(path)) {
+	const int p = b->probe(path);
+	if (p < 0) {
+		return Load::Bad;
+	}
+	if (p == 0) {
 		return Load::Absent;
 	}
 	FileHeader hdr{};
@@ -257,7 +261,7 @@ bool BbsStore::loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id
 	case Load::Absent: {
 		char temporary[48];
 		snprintf(temporary, sizeof(temporary), "%s.tmp", path);
-		if (_backend->exists(temporary)) {
+		if (_backend->probe(temporary) != 0) {
 			_failed_file = path;
 			return false;
 		}
@@ -273,15 +277,18 @@ bool BbsStore::loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id
 	}
 }
 
-// Rebuild counts only when the entire record stream has unambiguous boundaries.
-// Never replace a damaged committed file with a possibly older temporary copy.
+// Rebuild counts only when record boundaries are unambiguous.
+// Never replace a damaged committed file with a possibly older temporary copy,
+// and preserve files whose header or first record cannot be validated.
 static bool recoverPacked(Backend* backend, const char* path, bool mail,
 			  unsigned& verified, unsigned& repaired)
 {
 	char temporary[48];
 	snprintf(temporary, sizeof(temporary), "%s.tmp", path);
-	const bool pending = !backend->exists(path);
-	if (pending && !backend->exists(temporary)) return false;
+	const int p = backend->probe(path);
+	if (p < 0) return false;
+	const bool pending = (p == 0);
+	if (pending && backend->probe(temporary) <= 0) return false;
 	const char* source = pending ? temporary : path;
 	FileHeader header{};
 	size_t got = 0;
@@ -291,33 +298,61 @@ static bool recoverPacked(Backend* backend, const char* path, bool mail,
 
 	uint32_t offset = sizeof(header);
 	const uint32_t end = backend->fileSize(source);
+	if (end < sizeof(header)) return false;
 	uint32_t next = 1;
 	unsigned count = 0;
+	const unsigned limit = mail ? MAX_MAIL : MAX_POSTS_PER_BOARD;
+	auto* seen = backend->scratch().local();
+	bool truncated = false;
 	while (offset < end) {
-		if (count >= (mail ? MAX_MAIL : MAX_POSTS_PER_BOARD)) return false;
-		size_t bytes;
-		uint32_t id;
+		if (count >= limit) {
+			truncated = true;
+			break;
+		}
+		size_t bytes = 0;
+		uint32_t id = 0;
+		bool flags_ok = false;
 		if (mail) {
 			MailRecord item{};
 			bytes = readMessage(backend, source, offset, item, item.from_name);
-			if (item.unread > 1 || item.valid > 1) return false;
+			flags_ok = item.unread <= 1 && item.valid <= 1;
 			id = item.id;
 		} else {
 			BoardPost post{};
 			bytes = readMessage(backend, source, offset, post, post.author_name);
-			if (post.pinned > 1 || post.valid > 1) return false;
+			flags_ok = post.pinned <= 1 && post.valid <= 1;
 			id = post.seq;
 		}
-		if (!bytes || bytes > end - offset || id == UINT32_MAX) return false;
+		bool dup = false;
+		if (bytes && flags_ok && bytes <= end - offset && id != UINT32_MAX) {
+			for (unsigned i = 0; i < count; ++i) {
+				if (seen[i].seq == id) {
+					dup = true;
+					break;
+				}
+			}
+		}
+		if (!bytes || !flags_ok || bytes > end - offset || id == UINT32_MAX || dup) {
+			if (pending || count == 0) return false;
+			truncated = true;
+			break;
+		}
+		seen[count].seq = id;
 		offset += bytes;
 		if (id >= next) next = id + 1;
 		++count;
 	}
-	if (offset != end) return false;
+	if (pending && offset != end) return false;
 	verified += count;
 	if (pending) {
 		if (count != header.count || header.next_id < next ||
 		    !backend->renameFile(temporary, path)) return false;
+		++repaired;
+	} else if (truncated) {
+		header.count = count;
+		if (header.next_id < next) header.next_id = next;
+		if (!backend->replaceRecord(path, &header, sizeof(header), offset,
+					    &header, 0, end, end - offset)) return false;
 		++repaired;
 	} else if (count != header.count || header.next_id < next) {
 		header.count = count;
@@ -335,7 +370,10 @@ static bool recoverArray(Backend* backend, const char* path, T* records, int cap
 {
 	char temporary[48];
 	snprintf(temporary, sizeof(temporary), "%s.tmp", path);
-	const bool pending = !backend->exists(path);
+	const int p = backend->probe(path);
+	if (p < 0) return false;
+	const bool pending = (p == 0);
+	if (pending && backend->probe(temporary) <= 0) return false;
 	const char* source = pending ? temporary : path;
 	uint32_t next = 0;
 	if (loadArrayFile(backend, source, records, capacity, next) != Load::Ok ||
@@ -345,6 +383,22 @@ static bool recoverArray(Backend* backend, const char* path, T* records, int cap
 		++repaired;
 	}
 	return true;
+}
+
+template <typename T>
+static bool recoverOptionalArray(Backend* backend, const char* path, T* records, int capacity,
+				 unsigned& repaired)
+{
+	const int p = backend->probe(path);
+	if (p < 0) return false;
+	if (p == 0) {
+		char temporary[48];
+		snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+		const int tp = backend->probe(temporary);
+		if (tp < 0) return false;
+		if (tp == 0) return true;
+	}
+	return recoverArray(backend, path, records, capacity, repaired);
 }
 
 bool BbsStore::repair(Backend* backend, uint8_t lang, unsigned& verified, unsigned& repaired)
@@ -360,6 +414,20 @@ bool BbsStore::repair(Backend* backend, uint8_t lang, unsigned& verified, unsign
 		_failed_file = "boards.dat";
 		return false;
 	}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+	if (!recoverOptionalArray(backend, "wall.dat", _wall, MAX_WALL, repaired)) {
+		_failed_file = "wall.dat";
+		return false;
+	}
+	if (!recoverOptionalArray(backend, "polls.dat", _polls, MAX_POLLS, repaired)) {
+		_failed_file = "polls.dat";
+		return false;
+	}
+	if (!recoverOptionalArray(backend, "bulletins.dat", _bulletins, MAX_BULLETINS, repaired)) {
+		_failed_file = "bulletins.dat";
+		return false;
+	}
+#endif
 	for (const auto& board : _boards) {
 		if (!board.valid) continue;
 		boardPath(board.id, _failed_path, sizeof(_failed_path));
@@ -397,7 +465,12 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 
 	uint32_t unused = 0;
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
-	const bool new_media_index = !_backend->exists(MEDIA_INDEX_PATH);
+	const int media_probe = _backend->probe(MEDIA_INDEX_PATH);
+	if (media_probe < 0) {
+		_failed_file = MEDIA_INDEX_PATH;
+		return false;
+	}
+	const bool new_media_index = (media_probe == 0);
 #endif
 	if (!loadOrCreate("users.dat", _users, MAX_USERS, unused, true) ||
 	    !loadOrCreate("boards.dat", _boards, MAX_BOARDS, unused, false)) return false;
@@ -914,7 +987,12 @@ void BbsStore::loadSharedBoards()
 		uint8_t board = SHARED_FIRST_ID + i;
 		char path[24];
 		sharedPath(board, path);
-		if (!_backend->exists(path)) continue;
+		const int sp = _backend->probe(path);
+		if (sp == 0) continue;
+		if (sp < 0) {
+			_shared_faults |= 1U << i;
+			continue;
+		}
 
 		BoardMeta* meta = nullptr;
 		for (auto& b : _boards) {
@@ -1215,10 +1293,12 @@ bool BbsStore::readBoardHeader(uint8_t board_id, FileHeader& hdr)
 	if (!_backend) return false;
 	char path[32];
 	boardPath(board_id, path, sizeof(path));
-	if (!_backend->exists(path)) {
+	const int p = _backend->probe(path);
+	if (p < 0) return false;
+	if (p == 0) {
 		char temporary[48];
 		snprintf(temporary, sizeof(temporary), "%s.tmp", path);
-		if (_backend->exists(temporary)) return false;
+		if (_backend->probe(temporary) != 0) return false;
 		hdr = emptyHeader(PACKED_BOARD);
 		return _backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0);
 	}
@@ -1431,8 +1511,10 @@ bool BbsStore::togglePin(uint8_t board_id, uint32_t seq, bool& pinned_out)
 bool BbsStore::ensureMailHeader(FileHeader& hdr)
 {
 	if (!_backend) return false;
-	if (!_backend->exists("mail.dat")) {
-		if (_backend->exists("mail.dat.tmp")) return false;
+	const int p = _backend->probe("mail.dat");
+	if (p < 0) return false;
+	if (p == 0) {
+		if (_backend->probe("mail.dat.tmp") != 0) return false;
 		hdr = emptyHeader(PACKED_MAIL);
 		return _backend->replaceFile("mail.dat", &hdr, sizeof(hdr), nullptr, 0);
 	}
@@ -1960,7 +2042,9 @@ void BbsStore::getStats(BbsStats& out) const
 bool BbsStore::ensureGameHeader(const char* path, size_t record_size, FileHeader& hdr)
 {
 	if (!_backend) return false;
-	if (!_backend->exists(path)) {
+	const int p = _backend->probe(path);
+	if (p < 0) return false;
+	if (p == 0) {
 		hdr = emptyHeader(record_size);
 		return _backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0);
 	}
