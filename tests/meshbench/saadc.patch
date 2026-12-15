@@ -1,0 +1,18 @@
+--- a/peripherals/NRF52840_SAADC.cs
++++ b/peripherals/NRF52840_SAADC.cs
+@@ -99,2 +99,7 @@
+                 .WithWriteCallback((_, __) => UpdateInterrupt());
++            Registers.InterruptEnable.Define(this)
++                .WithValueField(0, 32, FieldMode.Read | FieldMode.Write,
++                                writeCallback: (_, value) => interruptEnabled = (uint)value,
++                                valueProviderCallback: _ => interruptEnabled, name: "INTEN")
++                .WithWriteCallback((_, __) => UpdateInterrupt());
+             Registers.InterruptEnableClear.Define(this)
+@@ -178,6 +183,7 @@
+             ResultDone = 0x10C,
+             CalibrateDone = 0x110,
+             Stopped = 0x114,
++            InterruptEnable = 0x300,
+             InterruptEnableSet = 0x304,
+             InterruptEnableClear = 0x308,
+             Status = 0x400,

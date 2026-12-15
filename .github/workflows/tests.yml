@@ -6,7 +6,18 @@ on:
   push:
     branches: [master]
     paths-ignore: ['**.md', 'docs/**', 'releasenotes/**', 'img/**']
+  # ZTC
+  schedule:
+    - cron: '0 3 * * *'
+  # End ZTC
   workflow_dispatch:
+    # ZTC
+    inputs:
+      soak:
+        description: Run ten consecutive adverts on one boot
+        type: boolean
+        default: false
+    # End ZTC
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,3 +36,110 @@ jobs:
       - run: python3 tests/run.py run --sanitize
       - run: python3 -m unittest discover -s tests/harness_tests -v
       - run: node --test tests/web/*.test.*
+
+  # ZTC: Informational RAK4631 checks, independent of release publication.
+  meshbench-build:
+    continue-on-error: true
+    outputs:
+      artifact: ${{ steps.uf2.outputs.artifact-id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a
+        with:
+          app-path: zephcore
+          toolchains: arm-zephyr-eabi
+          sdk-version: 1.0.1
+          enable-ccache: 'false'
+      - name: Build RAK4631 manifest rows
+        run: |
+          mkdir firmware
+          size_tool=$(command -v arm-zephyr-eabi-size || find "${ZEPHYR_SDK_INSTALL_DIR:-$HOME}" /opt -maxdepth 5 -name arm-zephyr-eabi-size -print -quit 2>/dev/null || true)
+          python3 -c 'import json; open("firmware/memory.json", "w").write("{}")'
+          for role in repeater companion; do
+            row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep "^rak4631|$role|zephtacore|")
+            IFS='|' read -r board role variant confs rest <<< "$row"
+            west build -b "$board" zephcore --pristine -- -DEXTRA_CONF_FILE="$confs"
+            cp build/zephyr/zephyr.uf2 "firmware/$role.uf2"
+            if [ -n "$size_tool" ] && [ -f build/zephyr/zephyr.elf ]; then
+              SIZE_LINE=$("$size_tool" -B build/zephyr/zephyr.elf | awk 'NR==2 {print $1, $2, $3}')
+              if [ -n "$SIZE_LINE" ]; then
+                python3 - "$role" "$SIZE_LINE" "firmware/$role.uf2" <<'PY'
+          import json, os, sys
+          role, line, uf2 = sys.argv[1], sys.argv[2], sys.argv[3]
+          text, data, bss = (int(x) for x in line.split()[:3])
+          mem = json.loads(open("firmware/memory.json").read())
+          mem[role] = {"text": text, "data": data, "bss": bss, "flash": text + data, "ram": data + bss, "uf2": os.path.getsize(uf2)}
+          open("firmware/memory.json", "w").write(json.dumps(mem, indent=2))
+          PY
+              fi
+            fi
+          done
+          sha256sum firmware/*.uf2
+          cat firmware/memory.json
+      - id: uf2
+        uses: actions/upload-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: |
+            firmware/*.uf2
+            firmware/memory.json
+          if-no-files-found: error
+          retention-days: 7
+
+  meshbench-relay:
+    needs: meshbench-build
+    if: needs.meshbench-build.outputs.artifact != ''
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run relay and companion tests
+        env:
+          ZTC_SOAK: ${{ github.event_name == 'schedule' || inputs.soak == true }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
+          ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          if [ -f firmware/memory.json ]; then
+            cp firmware/memory.json "$ZTC_LAB/memory.json"
+          fi
+          python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
+      - name: Summarize relay evidence
+        if: always()
+        run: |
+          lab="$RUNNER_TEMP/meshbench"
+          if test -f "$lab/report.xml"; then
+            python tests/meshbench/report.py "$lab" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "MeshBench did not produce JUnit results." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/memory.json
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+  # End ZTC
