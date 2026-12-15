@@ -28,7 +28,7 @@ formato de los registros. No activar sobre `/lfs` ni mover UF2.
 
 La V4.3 recupera los slots históricos. Las cifras de esta página son anteriores a
 la rama de almacenamiento seguro. Para las nuevas pruebas consultar la
-[entrega de validación](BBS_STORAGE_HANDOFF.md).
+[entrega de validación](BBS_STORAGE_VALIDATION.md).
 
 ## BBS Lite opcional para repetidores nRF52840
 
