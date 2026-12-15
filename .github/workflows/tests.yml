@@ -59,7 +59,7 @@ jobs:
       - name: Build RAK4631 manifest rows
         run: |
           mkdir firmware
-          size_tool=$(command -v arm-zephyr-eabi-size || find "${ZEPHYR_SDK_INSTALL_DIR:-/opt}" -name arm-zephyr-eabi-size -print -quit || true)
+          size_tool=$(command -v arm-zephyr-eabi-size || find "${ZEPHYR_SDK_INSTALL_DIR:-$HOME}" /opt -maxdepth 5 -name arm-zephyr-eabi-size -print -quit 2>/dev/null || true)
           python3 -c 'import json; open("firmware/memory.json", "w").write("{}")'
           for role in repeater companion; do
             row=$(python3 zephcore/scripts/board_manifest.py matrix nrf | grep "^rak4631|$role|zephtacore|")
@@ -68,7 +68,8 @@ jobs:
             cp build/zephyr/zephyr.uf2 "firmware/$role.uf2"
             if [ -n "$size_tool" ] && [ -f build/zephyr/zephyr.elf ]; then
               SIZE_LINE=$("$size_tool" -B build/zephyr/zephyr.elf | awk 'NR==2 {print $1, $2, $3}')
-              python3 - "$role" "$SIZE_LINE" "firmware/$role.uf2" <<'PY'
+              if [ -n "$SIZE_LINE" ]; then
+                python3 - "$role" "$SIZE_LINE" "firmware/$role.uf2" <<'PY'
           import json, os, sys
           role, line, uf2 = sys.argv[1], sys.argv[2], sys.argv[3]
           text, data, bss = (int(x) for x in line.split()[:3])
@@ -76,6 +77,7 @@ jobs:
           mem[role] = {"text": text, "data": data, "bss": bss, "flash": text + data, "ram": data + bss, "uf2": os.path.getsize(uf2)}
           open("firmware/memory.json", "w").write(json.dumps(mem, indent=2))
           PY
+              fi
             fi
           done
           sha256sum firmware/*.uf2
