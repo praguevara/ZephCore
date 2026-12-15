@@ -6,10 +6,6 @@ on:
   push:
     branches: [master]
     paths-ignore: ['**.md', 'docs/**', 'releasenotes/**', 'img/**']
-  # ZTC
-  schedule:
-    - cron: '0 3 * * *'
-  # End ZTC
   workflow_dispatch:
     # ZTC
     inputs:
@@ -37,8 +33,9 @@ jobs:
       - run: python3 -m unittest discover -s tests/harness_tests -v
       - run: node --test tests/web/*.test.*
 
-  # ZTC: Informational RAK4631 checks, independent of release publication.
+  # ZTC: Informational RAK4631 checks, manual dispatch only, independent of release publication.
   meshbench-build:
+    if: github.event_name == 'workflow_dispatch'
     continue-on-error: true
     outputs:
       artifact: ${{ steps.uf2.outputs.artifact-id }}
@@ -94,7 +91,7 @@ jobs:
 
   meshbench-relay:
     needs: meshbench-build
-    if: needs.meshbench-build.outputs.artifact != ''
+    if: github.event_name == 'workflow_dispatch' && needs.meshbench-build.outputs.artifact != ''
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -113,7 +110,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run relay and companion tests
         env:
-          ZTC_SOAK: ${{ github.event_name == 'schedule' || inputs.soak == true }}
+          ZTC_SOAK: ${{ inputs.soak == true }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
           ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2

@@ -92,8 +92,9 @@ not execute ZephtaCore.
 
 ### GitHub Actions
 
-[Host tests](../../.github/workflows/tests.yml) runs on non-documentation PRs, non-documentation pushes
-to master, a nightly cron (`03:00 UTC`, which enables `ZTC_SOAK=true`), and manual dispatch. The informational meshbench-build job builds both manifest rows on Ubuntu.
+[Host tests](../../.github/workflows/tests.yml) runs the `quick` host job on non-documentation PRs and pushes to master. The MeshBench jobs run **only on manual
+dispatch** (`workflow_dispatch`, optional `soak` input) until the suite is complete; see [MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md).
+The informational meshbench-build job builds both manifest rows on Ubuntu.
 The meshbench-relay job downloads both UF2s on Ubuntu 24.04 x64. macOS is for local runs only. Both use
 continue-on-error. Existing host checks remain mandatory where previously required. Publication in
 build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
@@ -174,7 +175,7 @@ route fails and repeated runs produce reproducible evidence.
 | --- | --- | --- |
 | Every PR | Existing host suite, ASan/UBSan, Python harness and web tests | Protocol bytes, parsers, prefs, dispatcher and fake-bus driver tests. Add short parser fuzz runs. |
 | Relevant PRs | Manifest builds | Nordic, ESP32, STM32WL and Linux representatives. Compare RAM, flash and warnings per role. |
-| PRs and nightly | Zephyr native_sim and pytest | Start small networks, then increase load. The [Linux port](../LINUX_NATIVE.md) has TCP and file flash but currently needs physical SPI/GPIO. Evaluate the virtual chip boundary described above. |
+| Manual dispatch (later PRs and nightly) | Zephyr native_sim and pytest | Start small networks, then increase load. The [Linux port](../LINUX_NATIVE.md) has TCP and file flash but currently needs physical SPI/GPIO. Evaluate the virtual chip boundary described above. |
 | Nightly and release | MeshBench with Renode for nRF52840 and compatible QEMU for ESP32 | Exercise actual release images. Native MeshBench runs host MeshCore and is useful for peers. Validate each board separately. |
 | Release candidates and hardware changes | Dedicated Nordic and ESP32 nodes plus a stable MeshCore peer | Flash once per image. Verify boot, USB, BLE reconnect, RF, sleep, current, reset and persistent data. |
 
@@ -294,12 +295,12 @@ setting. Do not rely on that setting. The timings are observations, not comparat
 * **Baselines:** `official` (v1.14.1), `stable`, and `upstream` (ZephCore) controls for `Candidate vs reference` latency and UF2 size comparisons in `tests/meshbench/report.py`.
 * **Multi-hop and failover:** `chain`, `mixed_chain`, `diamond`, and `route_recovery` (failover when primary relay toggles `set repeat off`).
 * **USB companion and remote admin:** `companion`, `interop`, `relayed_interop`, and `remote_admin` (bad password rejected, valid `login`, `req_status`, and remote `cmd ZtcRelay get name`).
-* **Extended soak:** `soak` (10 consecutive rounds, enabled via `ZTC_SOAK=true` manually or by `.github/workflows/tests.yml` nightly `schedule` / `workflow_dispatch` `soak` input).
+* **Extended soak:** `soak` (10 consecutive rounds, enabled via `ZTC_SOAK=true` locally or by the `soak` input of a manual `workflow_dispatch` of `.github/workflows/tests.yml`).
 
 ### Firmware memory and release gate
 
 * `.github/workflows/tests.yml` measures `build/zephyr/zephyr.elf` with `arm-zephyr-eabi-size` for both RAK4631 `repeater` and `companion`, publishing `firmware/memory.json`; `tests/meshbench/report.py` renders `### Firmware memory (RAK4631)`.
-* `.github/workflows/build.yml` adds a `host-tests` job (`board_manifest.py check`, `tests/run.py run --sanitize`, `harness_tests`, `tests/web/*.test.*`) in `create-release` `needs:`.
+* No release gate: the `host-tests` job that the MeshBench branch added to `build.yml` was **not** merged, because `ZTC-BBS-037` fails on `dev` too and would block every release. Reconsider it once that test is fixed (roadmap item R1).
 
 ### Simulation constraints and spikes observed
 
@@ -337,6 +338,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 
 ### Further phases
 
+* [Roadmap, decisions and pending work](MESHBENCH_ROADMAP.md).
 * [`native_sim` + `virtual-sx1262` integration spec](NATIVE_SIM_VIRTUAL_RADIO.md) (ABI 1.7–1.9 `VsxState`/`VsxCounters`, TCP `0x01..0x0C`, `linux_native_setup.c` `--rt` clock constraint).
 * [Hardware-in-the-loop (HIL) bench guide](HIL_BENCH.md) (`tests/meshbench/test_hil.py`, opt-in; **not yet executed on physical hardware**).
 
