@@ -1,9 +1,11 @@
-# Entrega de almacenamiento BBS para Claude
+# Entrega y estado de validación de almacenamiento BBS
 
-Rama `codex/bbs-safe-storage` desde `dev` en `83eedb0f`. Referencia publicada
-`1.19.0-ztc.1` en `3ab96427`. El desarrollo de esta rama se entrega sin compilar,
-sin ejecutar los tests y sin tocar placas. Todas las comprobaciones siguientes quedan pendientes.
-Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos.
+Rama `codex/bbs-safe-storage` rebasada sobre `dev` (`f62a933d`, incluyendo MeshBench).
+Referencia publicada `1.19.0-ztc.1` en `3ab96427`. Se han cerrado los hallazgos de revisión
+R02–R12 y ejecutado las pruebas de host, empaquetado, compilación y simulación MeshBench;
+la validación en placas físicas de laboratorio sigue pendiente.
+Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos y
+[BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) para el plan inicial.
 
 ## Orden de trabajo
 
@@ -80,7 +82,8 @@ en la aplicación no identifica el bootloader instalado. No usar nodos de monta�
   no puede iniciar mantenimiento. Interrumpir el reset y repetirlo tras reiniciar.
   Confirmar que el reset desactiva BBS y sync, elimina cuentas y enlaces BBS,
   conserva identidad y contraseña, y permite crear tablones compartidos nuevos.
-  Tras reset la incorporación a IDs externos queda bloqueada para evitar reutilizar secuencias.
+  Tras reset se genera un nuevo nonce `publication` (derivado con la identidad BBS) que
+  permite reincorporarse a tablones compartidos existentes sin reutilizar secuencias previas.
 - Corromper solo datos BBS de laboratorio. Probar registros truncados, contadores
   erróneos, archivos temporales completos e incompletos, nombres sin terminador y
   volumen lleno. `mc.bbs.repair` funciona con el servicio parado. Consultar
@@ -94,10 +97,66 @@ en la aplicación no identifica el bootloader instalado. No usar nodos de monta�
 ## Límites para la revisión
 
 La protección de una reserva interna depende del bootloader concreto. La guarda OTA
-de laboratorio comprueba tamaño y cabecera. La autenticación sigue delegada en MCUboot.
-No existe identificación universal de la placa de destino en las imágenes antiguas.
-El reset interno usa mkfs lógico. La reparación conserva archivos ambiguos y no intenta
-adivinar los bytes de un registro roto. Los errores en otros archivos pueden impedir
-que termine. Verificar el comportamiento de roles y borrado general con /ext.
+de ESP32 (`wifi_ota.c` + `OtaCompat.h`) comprueba tamaño, cabecera MCUboot y la etiqueta
+de compatibilidad `ZTCOTA1:` (placa y tamaño de `slot0_partition`), permitiendo imágenes
+heredadas sin etiqueta para conservar la ruta de retorno desde `1.19.0-ztc.1`. La autenticación
+criptográfica sigue delegada en MCUboot.
+El reset interno usa mkfs lógico. La reparación conserva archivos con cabecera o primer
+registro dañados, y recorta colas truncadas o identificadores duplicados cuando existen
+registros iniciales válidos. Los errores en otros archivos pueden impedir que termine.
+Verificar el comportamiento de roles y borrado general con /ext.
 Si falla el aislamiento, mantener el perfil interno excluido y discutir por separado
 la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
+
+## Resultados de validación por software (pre-hardware)
+
+### Correcciones cerradas (R02–R12)
+
+- **R02**: Etiqueta `ZTCOTA1:` (`OtaCompat.h`, `wifi_ota.c`) verificada en streaming durante
+  la subida HTTP OTA para rechazar firmwares de otra placa o mapa de `slot0_partition`.
+- **R03**: Eliminado el formateo automático al cambiar de rol en `ZephyrDataStore`,
+  `RepeaterDataStore`, `main_observer`, `main_kiss_modem` y `server_main_common`; `erase`
+  explícito conserva el borrado completo de fábrica.
+- **R04**: `Backend::probe()` distingue archivo ausente (`0`), presente (`1`) y error de
+  E/S (`< 0`), impidiendo crear o sobrescribir datos ante fallos de montaje/lectura.
+- **R05 / R06**: `mc.bbs.reset confirm` valida primero `/ext` en QSPI antes de persistir
+  preferencias; el nonce `publication` permite volver a unirse a tablones compartidos tras reset.
+- **R07**: `recoverPacked()` detecta duplicados y recupera prefijos válidos ante colas
+  truncadas en archivos confirmados; `BbsStore::repair()` cubre también `wall.dat`,
+  `polls.dat` y `bulletins.dat` en perfil completo.
+- **R08**: `pauseBbsForFlash()` / `resumeBbsAfterOta()` aplicados también a `start dfu`,
+  `start ota` repetido y error en `erase`.
+- **R09 / R11**: `fitsExternalWrite()` acota escrituras LittleFS en `/ext`; `bbs_layout.py`
+  exige los intervalos exactos de `bbs_data` de ADR 0042 y `boot_partition` en `0x0`.
+- **R12**: Añadidos tests unitarios `ZTC-BBS-PROBE-001`, `ZTC-BBS-REPAIR-003`,
+  `ZTC-BBS-PUB-001`, `ZTC-BBS-STOR-001`, `ZTC-OTA-001` y `tests/unit/test_bbs_layout.py`.
+
+### Tests automáticos ejecutados
+
+- Host C++ (`python3 tests/run.py run` y `ASAN_OPTIONS=detect_leaks=0 python3 tests/run.py run --sanitize` en macOS arm64): **628/628** superados (`detect_leaks=1` aborta en Clang macOS; ejecutar `--sanitize` completo con LSan en Linux).
+- Validación de mapa (`tests/unit/test_bbs_layout.py`): **2/2** suites (casos positivos y negativos nRF52 + ESP32) superadas.
+- Manifiestos (`python3 zephcore/scripts/board_manifest.py check`): **47 manifiestos, 0 errores**.
+- Auditoría (`sync_audit.py` contra `1.19.0-zephcore` / `dev`): **0 líneas upstream perdidas, 0 tests perdidos**.
+
+### Compilaciones y comprobación `bbs_layout.py`
+
+| Placa / Perfil | Flash usada | RAM usada | Límite / Resultado `bbs_layout.py` |
+|---|---:|---:|---|
+| `rak4631` repetidor (`zephtacore`) | 346,628 B | 108,132 B | `0x7aa04 < 0xd0000` (OK) |
+| `rak4631` companion (`zephtacore`) | 472,344 B | 231,400 B | `0x99518 < 0xd0000` (OK) |
+| `promicro_sx1262` repetidor estándar | 346,940 B | 108,708 B | `0x7ab3c < 0xd0000` (OK) |
+| `promicro_sx1262` repetidor `bbs_lite.conf` (experimental) | 386,376 B | 119,972 B | `0x84548 < 0xa8000` (OK) |
+| `thinknode_m1` repetidor QSPI (`zephtacore`) | 435,748 B | 176,492 B | `0x90624 < 0xd0000` (OK) |
+| `heltec_wifi_lora32_v43` repetidor estándar (sysbuild) | 961,940 B (962,108 B firmada) | 301,352 B (`dram0_0_seg`) | límite 8,146,944 B (OK) |
+| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | 1,038,756 B (1,038,924 B firmada) | 348,304 B (`dram0_0_seg`, 91.50%) | límite 3,145,728 B (OK) |
+
+### Simulación MeshBench (`rak4631` en Renode)
+
+Ejecutado con los artefactos compilados `rak4631` repetidor (`1af9d7fd...`) y companion (`4cdf208d...`): **7/7 casos seleccionados superados** (`candidate`, `persistence`, `chain`, `mixed_chain`, `companion`, `relayed_interop`, `remote_admin`).
+
+### Pendiente exclusivamente en hardware real
+
+- Doble ciclo OTA consecutivo en Heltec V4.3 física (desde `1.19.0-ztc.1` y entre builds nuevos, con WiFi OTA y reserva interna activa/llena).
+- Auditoría de bootloaders reales en ProMicro (Adafruit DFU single-bank / dual-bank, GDFU, retorno a imágenes `> 0xa8000`).
+- Pruebas físicas de QSPI en ThinkNode M1 (archivo testigo fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación en `repair`/`reset`/`compact`).
+- Compilación adicional de placas P1/P2 (`promicro_lr2021`, `rak4631`, `t1000_e`, Heltec V3 8 MiB, XIAO S3/C3/C6 4 MiB) y medición de pila/consumo en laboratorio.
