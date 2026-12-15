@@ -15,6 +15,10 @@
 #include <helpers/PublicChannel.h>
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/bbs/BbsLocation.h>
+#include <helpers/bbs/BbsStorage.h>
+#if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
+#include <adapters/ota/wifi_ota.h>
+#endif
 #include <helpers/bbs/BbsText.h>
 #include <math.h>
 #include <mesh/Utils.h>
@@ -158,6 +162,7 @@ public:
 	{
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		if (!canWrite(head_len + body_len)) return false;
 		Parts parts = {{head, body}, {head_len, body_len}, body == &scratch()};
 		return zephcore_fs_atomic_write(full, writeParts, &parts, "bbs");
 	}
@@ -168,6 +173,7 @@ public:
 	{
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
+		if (!canWrite(removed ? end - removed + record_len : end)) return false;
 		RecordUpdate update{full, head, head_len, offset, record, record_len, end, removed};
 		return zephcore_fs_atomic_write(full, writeRecord, &update, "bbs");
 	}
@@ -178,6 +184,7 @@ public:
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
 		struct fs_file_t f;
 		fs_file_t_init(&f);
+		if (!canWrite(len)) return false;
 		if (fs_open(&f, full, FS_O_CREATE | FS_O_RDWR) < 0) {
 			return false;
 		}
@@ -241,12 +248,29 @@ public:
 			total_bytes = (uint32_t)(sbuf.f_blocks * sbuf.f_frsize);
 			uint32_t free_bytes = (uint32_t)(sbuf.f_bfree * sbuf.f_frsize);
 			used_bytes = (total_bytes >= free_bytes) ? (total_bytes - free_bytes) : 0;
+			if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) {
+				const uint32_t reserve = MAX(total_bytes / 20, 2U * (uint32_t)sbuf.f_frsize);
+				if (total_bytes <= reserve) {
+					used_bytes = total_bytes = 0;
+					return 0;
+				}
+				total_bytes -= reserve;
+				used_bytes = MIN(used_bytes, total_bytes);
+			}
 			return sbuf.f_frsize;
 		}
 		return 0;
 	}
 
 private:
+	bool canWrite(size_t bytes)
+	{
+		if (!IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) return true;
+		uint32_t used, total;
+		uint32_t block = getUsage(used, total);
+		return block && total - used >= 2 * block && bytes <= total - used - 2 * block;
+	}
+
 	struct RecordUpdate {
 		const char *path;
 		const void *head;
@@ -340,6 +364,7 @@ void formatMediaList(const bbs::BbsStore &store, char *reply, size_t cap)
 }
 #endif
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 struct BotJob {
 	bbs::PendingBotTask task;
 	bbs::ChessMatch chess;
@@ -351,6 +376,7 @@ struct BotJob {
 static BotJob s_bot_job;
 static char s_bot_result_move[24];
 static bool s_bot_result_ok;
+static bool s_ignore_bot_result;
 static atomic_t s_bot_busy;
 static atomic_t s_bot_result_ready;
 
@@ -373,26 +399,46 @@ static void bbs_bot_work_fn(struct k_work *work)
 }
 
 K_WORK_DEFINE(s_bbs_bot_work, bbs_bot_work_fn);
+#endif
 
-/* The search peaks near 2.3 KB (chess: three alphabeta frames with a board
- * copy each, under chessGenerateLegalMoves' pseudo-move array). It runs at
- * the lowest preemptible priority so the main loop and the BLE/system work
- * items always preempt it. */
-static constexpr size_t BBS_BOT_STACK_SIZE = 3072;
-K_THREAD_STACK_DEFINE(s_bbs_bot_stack, BBS_BOT_STACK_SIZE);
-static struct k_work_q s_bbs_bot_wq;
-static bool s_bbs_bot_wq_started;
+// The storage worker only owns the offline store. All mesh state stays on the main thread.
+K_THREAD_STACK_DEFINE(s_bbs_stack, 4096);
+static struct k_work_q s_bbs_wq;
+static bool s_queue_started;
 
-static void bbsBotQueueStart()
+static void startBbsWorker()
 {
-	if (s_bbs_bot_wq_started) {
-		return;
-	}
-	const struct k_work_queue_config cfg = { .name = "bbs_bot", .no_yield = false };
-	k_work_queue_start(&s_bbs_bot_wq, s_bbs_bot_stack, K_THREAD_STACK_SIZEOF(s_bbs_bot_stack),
+	if (s_queue_started) return;
+	const struct k_work_queue_config cfg = { .name = "bbs", .no_yield = false };
+	k_work_queue_start(&s_bbs_wq, s_bbs_stack, K_THREAD_STACK_SIZEOF(s_bbs_stack),
 			   K_LOWEST_APPLICATION_THREAD_PRIO, &cfg);
-	s_bbs_bot_wq_started = true;
+	s_queue_started = true;
 }
+
+struct RepairJob {
+	RepeaterMesh *mesh;
+	bbs::BbsStore *store;
+	uint8_t language;
+	unsigned verified;
+	unsigned repaired;
+	int error;
+};
+static RepairJob repair;
+static atomic_t repairDone;
+
+static void repairStore(struct k_work *)
+{
+	repair.error = bbs::volume::mount();
+	if (!repair.error && !repair.store->repair(&s_bbs_backend, repair.language,
+						  repair.verified, repair.repaired)) {
+		repair.error = -EIO;
+	}
+	int rc = bbs::volume::close();
+	if (!repair.error) repair.error = rc;
+	atomic_set(&repairDone, 1);
+	repair.mesh->notifyWake();
+}
+K_WORK_DEFINE(repairWork, repairStore);
 
 static uint32_t bbsFutureMillis(uint32_t delta_ms)
 {
@@ -487,6 +533,63 @@ void RepeaterMesh::onSecondaryAnonDataRecv(int slot, mesh::Packet *packet, const
 #endif
 }
 
+void RepeaterMesh::bbsStop()
+{
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+	if (atomic_get(&s_bot_busy)) s_ignore_bot_result = true;
+#endif
+	if (_bbs_running) _bbs_store.flush();
+	_bbs_running = false;
+	_bbs_state = "off";
+	_bbs_announcements = {};
+	_bbs_dirty_expiry = 0;
+	_bbs_next_local_advert = 0;
+	_bbs_next_flood_advert = 0;
+	bbsSyncReset(false);
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
+	bbsFeedsBegin();
+#endif
+	if (zephcore_fs_is_mounted(BBS_MOUNT_POINT)) _bbs_error = bbs::volume::close();
+}
+
+bool RepeaterMesh::pauseBbsForFlash()
+{
+	if (_bbs_resetting || _bbs_repairing) return false;
+	if (!_bbs_ota) {
+		_bbs_resume = _bbs_running;
+		_bbs_ota = true;
+		bbsStop();
+		_bbs_state = "ota";
+	}
+	return true;
+}
+
+void RepeaterMesh::resumeBbsAfterOta()
+{
+	if (!_bbs_ota) return;
+	_bbs_ota = false;
+	_bbs_state = "off";
+	if (_bbs_resume) bbsBegin();
+	_bbs_resume = false;
+}
+
+void RepeaterMesh::bbsResetStep()
+{
+	int rc = bbs::volume::resetStep();
+	if (rc > 0) return;
+	_bbs_resetting = false;
+	int closed = bbs::volume::close();
+	_bbs_error = rc ? rc : closed;
+	if (!_bbs_error) {
+		_prefs.bbs.reset_pending = 0;
+		if (!savePrefs()) {
+			_prefs.bbs.reset_pending = 1;
+			_bbs_error = -EIO;
+		}
+	}
+	_bbs_state = _bbs_error ? "reset-failed" : "reset-ok";
+}
+
 bool RepeaterMesh::bbsBegin()
 {
 	_bbs_announcements = {};
@@ -503,28 +606,28 @@ bool RepeaterMesh::bbsBegin()
 		_bbs_peers[i].last_activity = 0;
 	}
 
-	if (!_prefs.bbs.enabled || !_store) {
+	if (_prefs.bbs.reset_pending) {
+		_bbs_state = "repeat-reset";
 		return false;
 	}
+	if (!_prefs.bbs.enabled || !_store || _bbs_resetting || _bbs_repairing || _bbs_ota) {
+		return false;
+	}
+	_bbs_error = 0;
 	if (!bbsEnsureIdentity()) {
+		_bbs_state = "identity";
 		LOG_ERR("BBS: failed to initialize secondary identity");
 		return false;
 	}
-#if IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)
-	FS_FSTAB_DECLARE_ENTRY(DT_NODELABEL(qspi_lfs));
-	auto &ext = FS_FSTAB_ENTRY(DT_NODELABEL(qspi_lfs));
-	const auto flags = ext.flags;
-	ext.flags |= FS_MOUNT_FLAG_NO_FORMAT;
-	const bool mounted = zephcore_fs_mount_ext();
-	ext.flags = flags;
-	if (!mounted) {
-		LOG_ERR("BBS: external volume unavailable");
-		zephcore_fs_ext_power_down();
+	_bbs_error = bbs::volume::mount();
+	if (_bbs_error) {
+		_bbs_state = _bbs_error == -ERANGE ? "unsafe" : "mount-failed";
+		bbs::volume::close();
 		return false;
 	}
-#endif
 	if (!_bbs_store.begin(&s_bbs_backend, _prefs.bbs.default_lang)) {
-		if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) zephcore_fs_ext_power_down();
+		_bbs_state = "store-failed";
+		bbs::volume::close();
 		const char *bad = _bbs_store.failedFile();
 		if (bad) {
 			LOG_ERR("BBS: not started, %s/%s cannot be read back and is left as it is", BBS_ROOT, bad);
@@ -536,9 +639,12 @@ bool RepeaterMesh::bbsBegin()
 	_bbs_engine.begin(&_bbs_store, &_prefs.bbs);
 	bbsSyncPeersFromStore();
 	_bbs_running = true;
+	_bbs_state = "online";
 	_bbs_store.setSharedOrigin(_bbs_id.pub_key);
 	bbsSyncReset(true);
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	bbsKickBot();
+#endif
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
 	bbsFeedsBegin();
 #endif
@@ -704,6 +810,7 @@ int RepeaterMesh::bbsSearchPeersByHash(const uint8_t *hash)
 			_bbs_matching_peers[n++] = i;
 		}
 	}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (_prefs.bbs.sync_enabled) {
 		for (unsigned i = 0; i < bbs::SYNC_LINKS; ++i) {
 			const auto& link = _bbs_sync.links[i];
@@ -715,16 +822,19 @@ int RepeaterMesh::bbsSearchPeersByHash(const uint8_t *hash)
 			if (!duplicate) _bbs_matching_peers[n++] = bbs::MAX_USERS + i;
 		}
 	}
+#endif
 	return n;
 }
 
 void RepeaterMesh::bbsGetPeerSharedSecret(uint8_t *dest_secret, int peer_idx)
 {
 	int i = _bbs_matching_peers[peer_idx];
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (i >= bbs::MAX_USERS) {
 		memcpy(dest_secret, _bbs_sync.links[i - bbs::MAX_USERS].secret, PUB_KEY_SIZE);
 		return;
 	}
+#endif
 	if (i >= 0 && i < bbs::MAX_USERS && _bbs_peers[i].valid) {
 		memcpy(dest_secret, _bbs_peers[i].shared_secret, PUB_KEY_SIZE);
 	}
@@ -762,11 +872,13 @@ void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sen
 	}
 	int i = _bbs_matching_peers[sender_idx];
 	if (type == PAYLOAD_TYPE_REQ || type == PAYLOAD_TYPE_RESPONSE) {
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		if (_prefs.bbs.sync_enabled && i >= 0) {
 			const mesh::Identity& id = i < bbs::MAX_USERS ? _bbs_peers[i].id :
 				_bbs_sync.links[i - bbs::MAX_USERS].id;
 			bbsSyncReceive(id, secret, packet, type, data, len);
 		}
+#endif
 		return;
 	}
 
@@ -916,11 +1028,14 @@ void RepeaterMesh::bbsOnPeerDataRecv(mesh::Packet *packet, uint8_t type, int sen
 		bbsSendDirectNotify(notify_ev);
 	}
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (bot_task.valid) {
 		bbsSubmitBot(bot_task, packet->getPathHashSize());
 	}
+#endif
 }
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 /* A task met while the bot is busy is dropped: the bot's turn stays in the
  * match file, and bbsKickBot() or the player's next GAME_STATE/GAME_MOVE
  * brings it back. */
@@ -944,8 +1059,8 @@ void RepeaterMesh::bbsSubmitBot(const bbs::PendingBotTask &task, uint8_t path_ha
 	s_bot_job.task = task;
 	s_bot_job.mesh = this;
 	s_bot_job.reply_path_hash_size = path_hash_size;
-	bbsBotQueueStart();
-	k_work_submit_to_queue(&s_bbs_bot_wq, &s_bbs_bot_work);
+	startBbsWorker();
+	k_work_submit_to_queue(&s_bbs_wq, &s_bbs_bot_work);
 }
 
 void RepeaterMesh::bbsKickBot()
@@ -955,6 +1070,7 @@ void RepeaterMesh::bbsKickBot()
 		bbsSubmitBot(task, 1);
 	}
 }
+#endif
 
 bool RepeaterMesh::bbsOnPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t *secret,
 				     uint8_t *path, uint8_t path_len, uint8_t extra_type,
@@ -974,15 +1090,31 @@ bool RepeaterMesh::bbsOnPeerPathRecv(mesh::Packet *packet, int sender_idx, const
 
 void RepeaterMesh::bbsLoop()
 {
+	if (_bbs_repairing) {
+		if (!atomic_cas(&repairDone, 1, 0)) return;
+		_bbs_repairing = false;
+		_bbs_error = repair.error;
+		_bbs_state = _bbs_error ? "repair-failed" : "repaired";
+		_bbs_verified = repair.verified;
+		_bbs_repaired = repair.repaired;
+	}
+	if (_bbs_resetting) {
+		bbsResetStep();
+		return;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
+	if (_bbs_ota && !wifi_ota_is_active()) resumeBbsAfterOta();
+#endif
 	if (!_bbs_running) {
 		return;
 	}
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
 	bbsFeedsDrain();
 #endif
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (atomic_cas(&s_bot_result_ready, 1, 0)) {
 		bool moved = false;
-		if (s_bot_result_ok) {
+		if (s_bot_result_ok && !s_ignore_bot_result) {
 			uint8_t temp[5 + bbs::MAX_REPLY_BYTES + 1];
 			char *reply_text = (char *)&temp[5];
 			uint32_t rtc_now = getRTCClock()->getCurrentTime();
@@ -1012,10 +1144,12 @@ void RepeaterMesh::bbsLoop()
 			}
 		}
 		atomic_set(&s_bot_busy, 0);
-		if (moved) {
+		if (moved || s_ignore_bot_result) {
+			s_ignore_bot_result = false;
 			bbsKickBot();
 		}
 	}
+#endif
 	if (_bbs_next_flood_advert && bbsMillisPassed(_bbs_next_flood_advert)) {
 		_bbs_next_flood_advert = 0;
 		bbsSendSelfAdvert(0, true);
@@ -1064,6 +1198,7 @@ void RepeaterMesh::bbsScheduleFlush()
 
 uint32_t RepeaterMesh::bbsMsUntilNextMaintenance()
 {
+	if (_bbs_resetting) return 1;
 	if (!_bbs_running) {
 		return mesh::MAINTENANCE_IDLE;
 	}
@@ -1094,6 +1229,87 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 	const char *sub = p.key + 4;
 	char name[24];
 	const char *val = zcmd::splitValue(sub, name, sizeof(name));
+	if (p.get && !strcmp(name, "status") && !*val) {
+		if (!strcmp(_bbs_state, "repaired") || !strcmp(_bbs_state, "repair-failed")) {
+			snprintf(reply, cap, "%s err=%d checked=%u fixed=%u %s", _bbs_state,
+				 _bbs_error, _bbs_verified, _bbs_repaired,
+				 _bbs_error ? "mc.bbs.reset" : "mc.bbs.enable on");
+			return true;
+		}
+		uint32_t used = 0, total = 0;
+		if (_bbs_running && !s_bbs_backend.getUsage(used, total)) used = total = 0;
+		const char *action = "";
+		if (!strcmp(_bbs_state, "store-failed")) action = " mc.bbs.repair";
+		if (!strcmp(_bbs_state, "repeat-reset") || !strcmp(_bbs_state, "reset-failed")) action = " mc.bbs.reset";
+		if (!strcmp(_bbs_state, "mount-failed"))
+			action = IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI) ? " check /ext" : " mc.bbs.reset";
+		snprintf(reply, cap, "%s %s cfg=%u state=%s err=%d used=%u/%uKiB free=%uKiB rot=90%%%s",
+			 IS_ENABLED(CONFIG_ZEPHCORE_BBS_LITE) ? "lite" : "full", BBS_ROOT,
+			 (unsigned)_prefs.bbs.enabled, _bbs_state, _bbs_error, used / 1024,
+			 total / 1024, (total - used) / 1024, action);
+		return true;
+	}
+	if (_bbs_resetting || _bbs_repairing || _bbs_ota) {
+		snprintf(reply, cap, "Error: busy (%s)", _bbs_state);
+		return true;
+	}
+	if (!strcmp(name, "reset")) {
+		if (p.get || strcmp(val, "confirm")) {
+			snprintf(reply, cap, "Erase all BBS data and disable sync: mc.bbs.reset confirm");
+			return true;
+		}
+		if (!bbs::volume::canReset()) {
+			snprintf(reply, cap, "Error: unsafe storage layout");
+			return true;
+		}
+		const auto previous = _prefs.bbs;
+		_prefs.bbs.enabled = 0;
+		_prefs.bbs.sync_enabled = 0;
+		_prefs.bbs.fresh_boards_only = 1;
+		_prefs.bbs.reset_pending = 1;
+		memset(_prefs.bbs.sync_links, 0, sizeof(_prefs.bbs.sync_links));
+		if (!savePrefs()) {
+			_prefs.bbs = previous;
+			snprintf(reply, cap, "Error: cannot persist BBS off");
+			return true;
+		}
+		bbsStop();
+		_bbs_error = 0;
+		if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) _bbs_error = bbs::volume::mount();
+		if (_bbs_error) {
+			bbs::volume::close();
+			_bbs_state = "reset-failed";
+			snprintf(reply, cap, "Error: check external volume");
+			return true;
+		}
+		_bbs_state = "resetting";
+		_bbs_resetting = true;
+		bbsResetStep();
+		snprintf(reply, cap, "%s; BBS off. mc.bbs.status", _bbs_state);
+		return true;
+	}
+	if (_prefs.bbs.reset_pending) {
+		snprintf(reply, cap, "Reset incomplete; mc.bbs.reset confirm");
+		return true;
+	}
+	if (!strcmp(name, "repair") && !p.get && !*val) {
+		if (_bbs_running) {
+			snprintf(reply, cap, "Disable BBS first: mc.bbs.enable off");
+			return true;
+		}
+		startBbsWorker();
+		repair = {this, &_bbs_store, _prefs.bbs.default_lang, 0, 0, 0};
+		_bbs_repairing = k_work_submit_to_queue(&s_bbs_wq, &repairWork) > 0;
+		_bbs_state = _bbs_repairing ? "repairing" : "repair-failed";
+		_bbs_error = _bbs_repairing ? 0 : -EBUSY;
+		snprintf(reply, cap, "%s; mc.bbs.status", _bbs_state);
+		return true;
+	}
+	if (!_bbs_running && (!strcmp(name, "boards") || !strcmp(name, "stats") ||
+			      !strncmp(name, "media", 5))) {
+		snprintf(reply, cap, "Error: BBS off; mc.bbs.status");
+		return true;
+	}
 	if (bbsSyncCommand(p.get, name, val, reply, cap)) return true;
 	if (strcmp(name, "announce") == 0) {
 		static const char *const modes[] = {"off", "daily", "news"};
@@ -1175,13 +1391,20 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 			return true;
 		}
 		if (en) {
+			if (_bbs_running) {
+				snprintf(reply, cap, "OK - bbs ON");
+				return true;
+			}
+			const auto previous = _prefs.bbs.enabled;
 			_prefs.bbs.enabled = 1;
 			if (!bbsBegin()) {
-				_prefs.bbs.enabled = 0;
-				snprintf(reply, cap, "Error: BBS store unavailable, see the log");
+				_prefs.bbs.enabled = previous;
+				snprintf(reply, cap, "Error: %s; mc.bbs.status", _bbs_state);
 				return true;
 			}
 			if (!savePrefs()) {
+				_prefs.bbs.enabled = previous;
+				bbsStop();
 				snprintf(reply, cap, "Error: failed to save prefs");
 				return true;
 			}
@@ -1190,21 +1413,14 @@ bool RepeaterMesh::bbsHandleCommand(uint32_t sender_timestamp, const char *comma
 				 bbs::accessName(_prefs.bbs.access),
 				 bbs::langName(_prefs.bbs.default_lang));
 		} else {
-			_bbs_store.flush();
-			if (IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI)) zephcore_fs_ext_power_down();
+			const auto previous = _prefs.bbs.enabled;
 			_prefs.bbs.enabled = 0;
-			_bbs_running = false;
-			bbsSyncReset(false);
-			_bbs_dirty_expiry = 0;
-			_bbs_next_local_advert = 0;
-			_bbs_next_flood_advert = 0;
-#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS)
-			bbsFeedsBegin();
-#endif
 			if (!savePrefs()) {
+				_prefs.bbs.enabled = previous;
 				snprintf(reply, cap, "Error: failed to save prefs");
 				return true;
 			}
+			bbsStop();
 			snprintf(reply, cap, "OK - bbs OFF");
 		}
 		return true;

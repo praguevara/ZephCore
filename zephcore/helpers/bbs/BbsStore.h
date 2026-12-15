@@ -133,6 +133,7 @@ struct FileHeader {
 
 class BbsStore {
 public:
+	bool repair(Backend* backend, uint8_t lang, unsigned& verified, unsigned& repaired);
 	static constexpr uint32_t FILE_MAGIC = 0x5A424253;  // "ZBBS"
 	static constexpr uint16_t SCHEMA_VERSION = 3;
 	/* Oldest version still loaded; an array file from it with a shorter record is migrated. */
@@ -338,9 +339,11 @@ private:
 	bool indexBoard(uint8_t board, const char* path, const FileHeader& hdr);
 	bool findPost(uint8_t board, uint32_t seq, BoardPost& post, char (&path)[32], uint32_t& offset);
 	PostKey* _post_keys = nullptr;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	WallEntry _wall[MAX_WALL];
 	PollRecord _polls[MAX_POLLS];
 	BulletinRecord _bulletins[MAX_BULLETINS];
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	FeedCache _feeds;
 #endif

@@ -333,7 +333,7 @@ void RepeaterMesh::bbsFeedsBegin()
 {
 	k_mutex_lock(&s_feeds_lock, K_FOREVER);
 	s_feeds_mesh = this;
-	s_feeds_enabled = (_prefs.bbs.enabled != 0 && _prefs.bbs.feeds_enabled != 0);
+	s_feeds_enabled = (_bbs_running && _prefs.bbs.enabled != 0 && _prefs.bbs.feeds_enabled != 0);
 	s_interval_min = _prefs.bbs.feed_interval_min;
 	s_lat = _prefs.node_lat;
 	s_lon = _prefs.node_lon;

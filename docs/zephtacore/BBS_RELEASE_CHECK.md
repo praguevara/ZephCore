@@ -12,7 +12,7 @@ Pueden alojar la BBS los repetidores con partición `bbs` o volumen externo
 La evaluación de una BBS reducida en nRF se limita a imágenes de repetidor.
 Las medidas de Companion solo sirven para evaluar el cliente.
 
-## Compilaciones de manifiesto
+## Compilaciones de manifiesto anteriores a ADR 0042
 
 | Equipo y rol | Resultado | Límite de la prueba |
 |---|---|---|
@@ -26,11 +26,9 @@ Reducir los máximos de mensajes no crea ese volumen. En una variante con almace
 independiente se podrían reducir usuarios, sesiones, tablones y correo, conservando el
 formato de los registros. No activar sobre `/lfs` ni mover UF2.
 
-La Heltec V4 de 16 MiB en rol repetidor es candidata para una prueba separada. Sus dos ranuras OTA
-de 0x7c6000 llegan hasta NVS en 0xf9c000. El mapa de la V4.3 usa dos de 0x5c0000
-y dedica el intervalo 0xb90000–0xf9c000 a la BBS. Adoptarlo exige actualizar
-MCUboot por USB y verificar el cambio de mapa en todos los roles. El firmware
-actual conserva el mapa de la V4.
+La V4.3 recupera los slots históricos. Las cifras de esta página son anteriores a
+la rama de almacenamiento seguro. Para las nuevas pruebas consultar la
+[entrega de validación](BBS_STORAGE_HANDOFF.md).
 
 ## BBS Lite opcional para repetidores nRF52840
 
@@ -51,8 +49,10 @@ Se reservan los últimos 160 KiB de la aplicación para un volumen LittleFS
 independiente en `[0xa8000, 0xd0000)` con `bbs_filesystem.dtsi`. Se mantienen
 NVS, /lfs, UF2 y el inicio de programa de cada SoftDevice. El perfil admite
 8 usuarios, 4 sesiones, 8 tablones (cuatro locales iniciales y cuatro plazas libres), 32 correos,
-8 entradas de muro, 2 encuestas y 2 boletines. Sin multimedia ni feeds. La ventana
-de sincronización sigue siendo de 32 entradas por tablón compartido.
+con tablones y correo. Se excluyen muro, encuestas, boletines, juegos, multimedia, feeds y sincronización.
+En un volumen interno virgen inicializar con `mc.bbs.reset confirm` antes de activar el servicio.
+
+Medidas anteriores al cambio de perfil, pendientes de repetir.
 
 | Repetidor | Aplicación | Flash sin / con BBS (bytes) | RAM sin / con BBS (bytes) |
 |---|---|---:|---:|

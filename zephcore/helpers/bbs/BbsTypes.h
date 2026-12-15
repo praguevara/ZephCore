@@ -169,7 +169,11 @@ struct BoardPost {
 
 constexpr uint8_t SHARED_FIRST_ID = 128;
 constexpr size_t SHARED_ID_SIZE = 16;
+#ifdef CONFIG_ZEPHCORE_BBS_LITE
+constexpr size_t SHARED_POSTS = 1; // No shared boards or sync buffers in Lite.
+#else
 constexpr size_t SHARED_POSTS = 32;
+#endif
 
 /* A rebooted peer may catch up years of activity without accepting arbitrary
  * jumps from a malformed retained record. */

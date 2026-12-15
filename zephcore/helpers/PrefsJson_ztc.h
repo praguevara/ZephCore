@@ -129,6 +129,8 @@ protected:
 		def("enabled", _p->bbs.enabled);
 		def("announce", _p->bbs.announce);
 		def("sync", _p->bbs.sync_enabled);
+		def("freshBoards", _p->bbs.fresh_boards_only);
+		def("resetPending", _p->bbs.reset_pending);
 		def("sync1", _p->bbs.sync_links[0], sizeof(_p->bbs.sync_links[0]));
 		def("sync2", _p->bbs.sync_links[1], sizeof(_p->bbs.sync_links[1]));
 		def("sync3", _p->bbs.sync_links[2], sizeof(_p->bbs.sync_links[2]));

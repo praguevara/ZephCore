@@ -87,13 +87,18 @@ config ZEPHCORE_REPEATER_BBS
 	  Adds a secondary virtual chat identity (ADV_TYPE_CHAT) inside the
 	  Repeater role hosting a persistent bilingual BBS (boards, private
 	  mail, user directory, node status, bulletins, wall, polls) on the
-	  board's own /bbs LittleFS volume (devicetree node "bbs"); a board
+	  experimental /bbs LittleFS volume (devicetree node "bbs"); a board
 	  without one requires the external LittleFS volume. Off at runtime until "mc.bbs.enable on".
 
 if ZEPHCORE_REPEATER_BBS
 
+config ZEPHCORE_BBS_LITE
+	bool "Boards and private mail only"
+	depends on !ZEPHCORE_BBS_QSPI
+
 config ZEPHCORE_BBS_MAX_USERS
 	int "BBS: max persisted user records"
+	default 8 if ZEPHCORE_BBS_LITE
 	default 64
 	range 8 128
 
@@ -104,42 +109,50 @@ config ZEPHCORE_BBS_MAX_BOARDS
 
 config ZEPHCORE_BBS_MAX_POSTS_PER_BOARD
 	int "BBS: maximum local post index entries per board"
+	default 160 if ZEPHCORE_BBS_LITE
 	default 2048
 	range 8 2048
 
 config ZEPHCORE_BBS_MAX_MAIL
 	int "BBS: max private mail records"
+	default 32 if ZEPHCORE_BBS_LITE
 	default 128
 	range 8 256
 
 config ZEPHCORE_BBS_MAX_WALL
 	int "BBS: max wall shoutbox entries"
+	default 8 if ZEPHCORE_BBS_LITE
 	default 32
 	range 8 64
 
 config ZEPHCORE_BBS_MAX_POLLS
 	int "BBS: max community polls"
+	default 2 if ZEPHCORE_BBS_LITE
 	default 8
 	range 2 16
 
 config ZEPHCORE_BBS_MAX_BULLETINS
 	int "BBS: max static bulletins"
+	default 2 if ZEPHCORE_BBS_LITE
 	default 8
 	range 2 16
 
 config ZEPHCORE_BBS_MAX_SESSIONS
 	int "BBS: max concurrent LRU sessions"
+	default 4 if ZEPHCORE_BBS_LITE
 	default 16
 	range 4 32
 
 config ZEPHCORE_REPEATER_BBS_MEDIA
 	bool "BBS: media storage and chunked transfers"
+	depends on !ZEPHCORE_BBS_LITE
 	help
 	  Adds the media index, upload slots and transfer commands. Disabling
 	  this leaves existing media on the BBS volume untouched.
 
 config ZEPHCORE_REPEATER_BBS_FEEDS
 	bool "BBS: autonomous WiFi HTTP/HTTPS feeds worker"
+	depends on !ZEPHCORE_BBS_LITE
 	depends on WIFI && NET_SOCKETS && DNS_RESOLVER
 	help
 	  Polls Open-Meteo weather, HamQSL solar propagation, and an optional

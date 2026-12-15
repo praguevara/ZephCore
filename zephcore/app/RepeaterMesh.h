@@ -36,6 +36,7 @@
 #endif
 // ZTC: repeater-native BBS
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+#include <mesh/Maintenance.h>
 #include <helpers/bbs/BbsStore.h>
 #include <helpers/bbs/BbsEngine.h>
 #include <helpers/bbs/BbsAnnouncements.h>  // ZTC
@@ -323,6 +324,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   bool _bbs_running;  // identity loaded and store readable
   BbsPeer _bbs_peers[bbs::MAX_USERS];
   int _bbs_matching_peers[bbs::MAX_USERS + bbs::SYNC_LINKS];
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
   struct BbsSyncLink {
     mesh::Identity id;
     uint8_t secret[PUB_KEY_SIZE];
@@ -382,6 +384,13 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   void bbsSyncResponse(int link, bbs::sync::Op op, const uint8_t* data, size_t size);
   void bbsSyncFinish(const char* error);
   void bbsSyncNextPost();
+#else
+  void bbsSyncOnTx(const mesh::Packet*) {}
+  void bbsSyncReset(bool) {}
+  void bbsSyncLoop() {}
+  uint32_t bbsSyncDeadline() const { return mesh::MAINTENANCE_IDLE; }
+  bool bbsSyncCommand(bool, const char*, const char*, char*, size_t) { return false; }
+#endif
   bbs::Announcements _bbs_announcements;  // ZTC
   bbs::BbsStore _bbs_store;
   bbs::BbsEngine _bbs_engine;
@@ -389,6 +398,19 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t _bbs_next_local_advert;
   uint32_t _bbs_next_flood_advert;
 
+  // ZTC: maintenance is serialized with OTA on the mesh thread.
+  const char* _bbs_state = "off";
+  int _bbs_error = 0;
+  bool _bbs_resetting = false;
+  bool _bbs_repairing = false;
+  unsigned _bbs_verified = 0;
+  unsigned _bbs_repaired = 0;
+  bool _bbs_ota = false;
+  bool _bbs_resume = false;
+  void bbsStop();
+  bool pauseBbsForFlash() override;
+  void resumeBbsAfterOta() override;
+  void bbsResetStep();
   bool bbsBegin();
   bool bbsEnsureIdentity();
   void bbsSyncPeersFromStore();

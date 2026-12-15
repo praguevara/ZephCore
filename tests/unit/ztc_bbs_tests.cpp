@@ -3,6 +3,7 @@
 #include "bbs/BbsConfig.h"
 #include "bbs/BbsAnnouncements.h"
 #include "bbs/BbsStore.h"
+#include "bbs/BbsStorage.h"
 #include "bbs/BbsEngine.h"
 #include "bbs/BbsChess.h"
 #include "bbs/BbsCheckers.h"
@@ -640,6 +641,7 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	src.bbs.announce = bbs::ANNOUNCE_DAILY;
 	CHECK(src.bbs.sync_enabled == 0);
 	src.bbs.sync_enabled = 1;
+	src.bbs.fresh_boards_only = 1;
 	memset(src.bbs.sync_links[0], 'b', bbs::SYNC_LINK_HEX);
 	src.bbs.access = bbs::ACCESS_PRIVATE;
 	src.bbs.default_lang = bbs::LANG_EN;
@@ -655,6 +657,7 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	CHECK(dst.bbs.enabled == 1);
 	CHECK(dst.bbs.announce == bbs::ANNOUNCE_DAILY);
 	CHECK(dst.bbs.sync_enabled == 1);
+	CHECK(dst.bbs.fresh_boards_only == 1);
 	CHECK(strlen(dst.bbs.sync_links[0]) == bbs::SYNC_LINK_HEX);
 	CHECK(strcmp(dst.bbs.sync_links[0], src.bbs.sync_links[0]) == 0);
 	CHECK(dst.bbs.access == bbs::ACCESS_PRIVATE);
@@ -717,6 +720,82 @@ TEST(bbs_secondary_mac_fail_once, "ZTC-BBS-007", "A packet that self, the room a
 	radio.incoming.push_back(packet(0x77));
 	mesh.loop();
 	CHECK(calls == 3 * mesh::MacFailThrottle::BUDGET);
+}
+
+TEST(bbs_reservation_bounds, "ZTC-BBS-REGION-001", "Only aligned reservations outside code and trailer can mount")
+{
+	bbs::Reservation esp{0x310000, 0x4b0000, 0x10000, 0x7c6000, 0x10000};
+	CHECK(esp.fits(0x300000));
+	CHECK(!esp.fits(0x300001));
+	CHECK(!esp.fits(0));
+	esp.size += 0x7000;
+	CHECK(!esp.fits(1));
+	esp.size = UINT32_MAX;
+	CHECK(!esp.fits(1));
+	bbs::Reservation lite{0xa8000, 0x28000, 0x26000, 0xaa000, 0};
+	CHECK(lite.fits(520 * 1024));
+	CHECK(!lite.fits(520 * 1024 + 1));
+	lite.application = 0x27000;
+	lite.slot = 0xa9000;
+	CHECK(lite.fits(516 * 1024));
+	CHECK(!lite.fits(517 * 1024));
+	lite.start--;
+	CHECK(!lite.fits(1));
+}
+
+TEST(bbs_repair_packed, "ZTC-BBS-REPAIR-001", "Repair reconstructs counts, preserves pins and refuses a truncated stream")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	uint8_t alice[32];
+	makePub(0xAA, alice);
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	CHECK(store.addPost(1, alice, "Alice", "test", 100) == 1);
+	bool pinned = false;
+	CHECK(store.togglePin(1, 1, pinned) && pinned);
+	const char* path = "boards/b1.dat";
+	bbs::FileHeader header{};
+	memcpy(&header, backend.files[path].data(), sizeof(header));
+	header.count = 0;
+	memcpy(backend.files[path].data(), &header, sizeof(header));
+	unsigned verified, repaired;
+	CHECK(store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(verified == 1 && repaired == 1);
+	bbs::BoardPost post{};
+	CHECK(store.getPost(1, 1, post) && post.pinned);
+	backend.files[path].pop_back();
+	const auto damaged = backend.files[path];
+	CHECK(!store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(backend.files[path] == damaged);
+}
+
+TEST(bbs_repair_tmp, "ZTC-BBS-REPAIR-002", "Recover only complete temporary files when committed data is missing")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+	CHECK(backend.renameFile("mail.dat", "mail.dat.tmp"));
+	CHECK(!store.begin(&backend, bbs::LANG_ES));
+	unsigned verified, repaired;
+	CHECK(store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(repaired == 1 && backend.exists("mail.dat"));
+	CHECK(backend.renameFile("users.dat", "users.dat.tmp"));
+	backend.files["users.dat.tmp"].pop_back();
+	CHECK(!store.repair(&backend, bbs::LANG_ES, verified, repaired));
+	CHECK(!backend.exists("users.dat") && backend.exists("users.dat.tmp"));
+}
+
+TEST(bbs_admin_routes, "ZTC-BBS-ADMIN-001", "Route maintenance through the repeater admin command handler")
+{
+	char out[64];
+	CHECK(zcmd::route("mc.bbs.status", true, false, true, out, sizeof(out)) == zcmd::Route::Ready);
+	CHECK(!strcmp(out, "get z.bbs.status"));
+	CHECK(zcmd::route("mc.bbs.repair", true, false, true, out, sizeof(out)) == zcmd::Route::Ready);
+	CHECK(!strcmp(out, "set z.bbs.repair"));
+	CHECK(zcmd::route("mc.bbs.reset", true, false, true, out, sizeof(out)) == zcmd::Route::Ready);
+	CHECK(!strcmp(out, "get z.bbs.reset"));
+	CHECK(zcmd::route("mc.bbs.reset confirm", true, false, true, out, sizeof(out)) == zcmd::Route::Ready);
+	CHECK(!strcmp(out, "set z.bbs.reset confirm"));
 }
 
 TEST(bbs_store_unreadable_kept, "ZTC-BBS-008", "A truncated or foreign-sized store file stops the store and is never overwritten")

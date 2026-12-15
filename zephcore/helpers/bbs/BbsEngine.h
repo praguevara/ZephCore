@@ -97,7 +97,9 @@ private:
 	enum class Pass : uint8_t { Ok, Bad, Limited };
 	Pass tryPassword(Session& s, const char* pw, uint32_t now_secs);
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	BbsDoors _doors;
+#endif
 	ReplyBurst _burst;
 
 	void sendBoardPage(const char* seq, uint8_t board, int page, uint32_t now_secs,

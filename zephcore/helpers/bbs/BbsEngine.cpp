@@ -93,7 +93,9 @@ void BbsEngine::begin(BbsStore* store, const Config* cfg)
 {
 	_store = store;
 	_cfg = cfg;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	_doors.reset();
+#endif
 	for (int i = 0; i < MAX_SESSIONS; i++) {
 		_sessions[i].clear();
 	}
@@ -408,6 +410,7 @@ void BbsEngine::renderMainMenu(Session& s, const UserRecord& u, char* reply, siz
 {
 	s.menu_state = MENU_ROOT;
 	uint16_t unread = _store->countUnreadMail(u.pubkey);
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	uint16_t turns = _store->countPendingTurns(u.pubkey);
 	char hdr[64];
 	snprintf(hdr, sizeof(hdr), tr(u.lang, STR_MENU_HDR), (unsigned)unread, (unsigned)turns);
@@ -430,6 +433,11 @@ void BbsEngine::renderMainMenu(Session& s, const UserRecord& u, char* reply, siz
 			     hdr, tr(u.lang, STR_MENU_L1),
 			     tr(u.lang, STR_MENU_L2), tr(u.lang, STR_MENU_L3));
 	}
+#else
+	int n = snprintf(reply, cap, "BBS Lite (%u)\n%s\n%s", (unsigned)unread,
+			 u.lang == LANG_EN ? "1 Boards 2 Mail 0 Users" : "1 Tablones 2 Correo 0 Usuarios",
+			 _cfg->motd);
+#endif
 	finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 }
 
@@ -580,6 +588,7 @@ void BbsEngine::renderNode(const UserRecord& u, const NodeSnapshot& node, char* 
 	finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 }
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 void BbsEngine::renderWall(Session& s, const UserRecord& u, uint16_t page, char* reply, size_t cap)
 {
 	WallEntry entries[2];
@@ -651,6 +660,7 @@ void BbsEngine::renderBulletins(Session& s, const UserRecord& u, char* reply, si
 	finishReply(reply, cap, used);
 }
 
+#endif
 void BbsEngine::renderWho(Session& s, const UserRecord& u, uint16_t page, char* reply, size_t cap)
 {
 	int idxs[4];
@@ -736,6 +746,7 @@ bool BbsEngine::handleSysOpText(UserRecord& u, uint32_t now_secs, const char* ar
 		}
 		return true;
 	}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (strcmp(sub, "poll") == 0) {
 		/* Format: question|opt1|opt2[|opt3|opt4] */
 		char buf[140];
@@ -781,6 +792,7 @@ bool BbsEngine::handleSysOpText(UserRecord& u, uint32_t now_secs, const char* ar
 								  : tr(u.lang, STR_BAD_CMD));
 		return true;
 	}
+#endif
 	safeFormat(reply, cap, tr(u.lang, STR_BAD_CMD));
 	return true;
 }
@@ -824,7 +836,11 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 
 	if (strcmp(input, "?") == 0 || strcmp(input, "help") == 0 ||
 	    strcmp(input, "/help") == 0 || strcmp(input, "h") == 0) {
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		int n = snprintf(reply, cap, "%s\n%s", tr(u.lang, STR_HELP_1), tr(u.lang, STR_HELP_2));
+#else
+		int n = snprintf(reply, cap, "/boards /readpost /post /mail /who /nick /lang");
+#endif
 		finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 		return;
 	}
@@ -844,9 +860,11 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		case MENU_MAIL:
 			renderInbox(s, u, pg, reply, cap);
 			return;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		case MENU_WALL:
 			renderWall(s, u, pg, reply, cap);
 			return;
+#endif
 		case MENU_WHO:
 			renderWho(s, u, pg, reply, cap);
 			return;
@@ -876,6 +894,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 			}
 			return;
 		}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		if (s.menu_state == MENU_INFO) {
 			const BulletinRecord* bul = is_id ? _store->getBulletin(id8) : nullptr;
 			if (bul) {
@@ -886,10 +905,12 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 			}
 			return;
 		}
+#endif
 		switch (num) {
 		case 1: renderBoards(s, u, 1, reply, cap); return;
 		case 2: renderInbox(s, u, 1, reply, cap); return;
 		case 3: renderNode(u, node, reply, cap); return;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		case 4: renderWall(s, u, 1, reply, cap); return;
 		case 5: renderGamesSummary(u, reply, cap); return;
 		case 6: renderBulletins(s, u, reply, cap); return;
@@ -901,6 +922,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 			safeFormat(reply, cap, tr(u.lang, STR_FEEDS_MSG));
 #endif
 			return;
+#endif
 		case 0: renderWho(s, u, 1, reply, cap); return;
 		default: break;
 		}
@@ -1051,6 +1073,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		renderNode(u, node, reply, cap);
 		return;
 	}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (startsWithCi(input, "/wall")) {
 		const char* txt = skipSpaces(input + 5);
 		if (!txt[0]) {
@@ -1109,6 +1132,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		}
 		return;
 	}
+#endif
 	if (startsWithCi(input, "/who")) {
 		uint32_t pg = 1;
 		const char* arg = skipSpaces(input + 4);
@@ -1159,6 +1183,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
 		return;
 	}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (startsWithCi(input, "/games")) {
 		renderGamesSummary(u, reply, cap);
 		return;
@@ -1184,6 +1209,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		renderHallOfFame(u, kind, reply, cap);
 		return;
 	}
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	if (startsWithCi(input, "/feeds")) {
 		s.menu_state = MENU_ROOT;
@@ -1291,6 +1317,7 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 	safeFormat(reply, cap, tr(u.lang, STR_BAD_CMD));
 }
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 bool BbsEngine::playDoor(const char* game, const UserRecord& u, int user_idx, uint32_t now_secs,
 			 const char* arg, char* out, size_t cap)
 {
@@ -1460,6 +1487,7 @@ void BbsEngine::queueBotTurn(PendingBotTask* out, uint8_t kind, uint32_t match_i
 	snprintf(out->seq, sizeof(out->seq), "%s", seq);
 }
 
+#endif
 /* ── @B1: Structured Client Protocol ────────────────────────────────── */
 
 void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t now_secs,
@@ -1498,7 +1526,11 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 	if (strcmp(cmd, "HELLO") == 0) {
 		s.mode = MODE_CLIENT_B1;
 		uint16_t unread = _store->countUnreadMail(u.pubkey);
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		uint16_t turns = _store->countPendingTurns(u.pubkey);
+#else
+		uint16_t turns = 0;
+#endif
 		char motd_clean[44];
 		copyField(_cfg->motd, motd_clean, sizeof(motd_clean));
 		char payload[128];
@@ -1588,6 +1620,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			formatB1Reply(reply, cap, "OK", seq, (int)pg, total_pages, payload);
 			return;
 		}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		if (strcmp(what, "wall") == 0) {
 			WallEntry entries[2];
 			int total = 0, total_pages = 1;
@@ -1706,6 +1739,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 			return;
 		}
+#endif
 		formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_LIST");
 		return;
 	}
@@ -1773,6 +1807,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 			return;
 		}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 		if (strcmp(what, "bulletin") == 0) {
 			uint8_t bid = 0;
 			const BulletinRecord* bul = toId8(id, bid) ? _store->getBulletin(bid) : nullptr;
@@ -1793,6 +1828,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 			return;
 		}
+#endif
 		formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_ARG");
 		return;
 	}
@@ -1880,6 +1916,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (strcmp(cmd, "WALL_POST") == 0) {
 		if (!canWrite(s, u, is_sysop)) {
 			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "READ_ONLY");
@@ -1922,6 +1959,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 
+#endif
 	if (strcmp(cmd, "PROFILE") == 0) {
 		char key[12];
 		const char* val = nextColonField(p, key, sizeof(key));
@@ -1960,6 +1998,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (strcmp(cmd, "GAME_NEW") == 0) {
 		if (!canWrite(s, u, is_sysop)) {
 			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "READ_ONLY");
@@ -2253,6 +2292,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	if (strcmp(cmd, "FEEDS") == 0) {
 		char what[16], pg_tok[12];

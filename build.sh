@@ -109,6 +109,10 @@ build_row() {
 
     echo "Now building $target $tag"
     "${cmd[@]}" || return 1
+    # ZTC: guard published images before moving any artifact.
+    if [[ $GROUP == nrf || ( $GROUP == esp32 && -n $sysbuild ) ]]; then
+        python3 zephcore/scripts/bbs_layout.py "$GROUP" || return 1
+    fi
     package "$GROUP" "$target" "$stem" "$tag" || return 1
 }
 

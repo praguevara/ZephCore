@@ -64,7 +64,7 @@ flowchart TD
     ModSocial --> Store
     ModGames --> Store
     ModFeeds --> Store
-    Store -->|"devicetree node bbs"| PartBBS["/bbs (4.05 MB OTA-safe)"]
+    Store -->|"devicetree node bbs"| PartBBS["/bbs (experimental)"]
 
     Radio <-->|"LoRa Air Link"| Companion["ZephCore Companion"]
     Companion -->|"BLE #1 (NUS)"| OfficialApp["Official MeshCore App"]
@@ -82,21 +82,13 @@ flowchart TD
 
 ## 3. Flash Partition Layout & Storage Design
 
-### 3.1 Heltec V4.3 16 MB Flash Map (OTA-Safe)
+### 3.1 Published maps and optional storage
 
-In `zephcore/boards/esp32/heltec_wifi_lora32_v43/partitions.overlay`, `slot0_partition` and `slot1_partition` currently
-span `0x7C6000` (~7.77 MB) each. Resizing both equal-size MCUboot slots to `0x5C0000` (5.75 MB) frees `0x40C000`
-(**4,144 KB ≈ 4.05 MB**) for `bbs_partition` while keeping `storage_partition` and `lfs_partition` at their **exact
-existing flash addresses**:
-
-| Partition | Start | Size | Purpose | Survival Across Reflash / OTA |
-|---|---|---|---|---|
-| MCUboot | `0x000000` | `64 KB` | Bootloader | Preserved |
-| `slot0_partition` | `0x010000` | `5.75 MB` (`0x5C0000`) | Active app image | Swapped on OTA |
-| `slot1_partition` | `0x5D0000` | `5.75 MB` (`0x5C0000`) | Staging OTA image | Swapped on OTA |
-| `bbs_partition` | `0xB90000` | `4.05 MB` (`0x40C000`) | Dedicated LittleFS `/bbs` | **Survives all MCUboot OTAs** |
-| `storage_partition` | `0xF9C000` | `16 KB` (`0x4000`) | BLE bond / settings NVS | Unchanged offset — preserved |
-| `lfs_partition` | `0xFA0000` | `384 KB` (`0x60000`) | Repeater identity, `prefs.json`, ACL | Unchanged offset — preserved |
+See [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md). V4.3 retains the original
+0x7c6000-byte slots at 0x10000 and 0x7d6000. The optional 16 MiB laboratory profile
+limits the signed application to 3 MiB and places a 4800 KiB LittleFS view below
+the primary trailer. Updating may discard this volume. Internal builds require
+explicit initialization with `mc.bbs.reset confirm` on blank media.
 
 ### 3.2 Capability Gating
 
@@ -336,7 +328,7 @@ Built as a static single-page PWA with **zero backend**:
 ## 8. Four-Phase Implementation Roadmap & Verification
 
 ### Phase 1 — Repeater BBS Core & OTA-Safe Storage *(Implemented)*
-- Resize `heltec_wifi_lora32_v43/partitions.overlay` to add 4.05 MB `bbs_partition` at `0xB90000` (preserving `storage`/`lfs` offsets).
+- Keep historical slots and qualify the compile-only internal profile under ztc ADR 0042.
 - Add `CONFIG_ZEPHCORE_REPEATER_BBS` Kconfig (depends on the `bbs` mount), `BbsStore` on `/bbs`, `prefs.json` `bbs{}` persistence, `_bbs_id` (`ADV_TYPE_CHAT`), and `mc.bbs.*` CLI.
 - Implement `BbsEngine` (LRU sessions, ES/EN i18n, `TEXT` mode + initial `@B1:` parser, rate limiter) and core modules: **Boards, Private Mail, Directory, Repeater Status/Telemetry/Neighbors/SNR, Bulletins, Wall, Polls**, and opt-in notifications.
 - **Verification**: host unit tests in `tests/unit/ztc_bbs_tests.cpp` (`ZTC-BBS-*`: store, limits, session router, i18n, B1 fields), build + flash on Heltec V4.3, verify OTA preservation of `/bbs` and `/lfs`.
@@ -383,7 +375,7 @@ Built as a static single-page PWA with **zero backend**:
 ### Alignment with `AGENTS.md` Invariants
 - Upstream-ported files stay untouched; new BBS code lives in dedicated `zephcore/app/bbs/` and `zephcore/helpers/bbs/` modules.
 - Zero heap allocation in the packet path; event-driven main loop; bounded work items for AI and network I/O.
-- Capability-gated (`CONFIG_ZEPHCORE_REPEATER_BBS`, `DT_NODE_EXISTS(DT_NODELABEL(bbs_partition))`), never `CONFIG_BOARD_*` / `CONFIG_SOC_*`.
+- Capability-gated (`CONFIG_ZEPHCORE_REPEATER_BBS`, `DT_NODE_EXISTS(DT_NODELABEL(bbs))`), never `CONFIG_BOARD_*` / `CONFIG_SOC_*`.
 - Settings persisted strictly in `prefs.json`; legacy `PrefsCodec` binary format untouched.
 
 ## Shared boards over LoRa

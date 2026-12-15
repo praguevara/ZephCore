@@ -406,6 +406,11 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 #endif
 	} else if (memcmp(command, "start ota", 9) == 0) {
 #if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
+		// ZTC: finish storage maintenance before transferring control to the updater.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		/* ESP32: Start WiFi AP + HTTP OTA server (no reboot) */
 		int ota_ret = wifi_ota_start(_prefs->node_name, _board->getManufacturerName());
 		if (ota_ret == 0) {
@@ -414,6 +419,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 		} else if (ota_ret == -EALREADY) {
 			strcpy(reply, "OTA already active");
 		} else {
+			_callbacks->resumeBbsAfterOta();  // ZTC
 			snprintf(reply, CLI_REPLY_SIZE, "Error starting OTA: %d", ota_ret);
 		}
 #elif IS_ENABLED(CONFIG_ZEPHCORE_BLE_OTA)
@@ -429,6 +435,11 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 			snprintf(reply, CLI_REPLY_SIZE, "Error starting BLE OTA: %d", ota_ret);
 		}
 #elif defined(CONFIG_SOC_SERIES_NRF52)
+		// ZTC: finish storage maintenance before transferring control to the updater.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		/* nRF52: GPREGRET 0xA8 enters the Adafruit bootloader's BLE OTA DFU, or the
 		 * GFSK radio DFU of the GDFU bootloader (https://github.com/jbrazio/gdfu-bootloader).
 		 * GDFU gets the target ID it beacons, FICR DEVICEADDR[0], as the reply. */
@@ -449,6 +460,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 #if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
 		if (wifi_ota_is_active()) {
 			wifi_ota_stop();
+			_callbacks->resumeBbsAfterOta();  // ZTC
 			strcpy(reply, "OTA stopped");
 		} else {
 			strcpy(reply, "OTA not active");
@@ -600,6 +612,11 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 	} else if (memcmp(command, "set ", 4) == 0) {
 		handleSetCmd(sender_timestamp, command, reply);
 	} else if (sender_timestamp == 0 && strcmp(command, "erase") == 0) {
+		// ZTC: the offline repair worker may own the external filesystem.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		bool s = _callbacks->formatFileSystem();
 		if (s) {
 			/* formatFileSystem() flattens the mounted NVS bonds partition,

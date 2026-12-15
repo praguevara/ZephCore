@@ -81,6 +81,52 @@ bool headerValid(const FileHeader& hdr, size_t record_size)
 	return headerKnown(hdr) && hdr.record_size == record_size;
 }
 
+template <size_t N>
+bool terminated(const char (&value)[N])
+{
+	return memchr(value, 0, N) != nullptr;
+}
+
+bool readable(const UserRecord& user)
+{
+	return terminated(user.handle) && terminated(user.bio) &&
+	       (user.lang == LANG_EN || user.lang == LANG_ES);
+}
+
+bool readable(const BoardMeta& board)
+{
+	return board.id && board.id < SHARED_FIRST_ID && terminated(board.name);
+}
+
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+bool readable(const WallEntry& entry)
+{
+	return terminated(entry.author_name) && terminated(entry.text);
+}
+
+bool readable(const BulletinRecord& entry)
+{
+	return terminated(entry.key) && terminated(entry.title) && terminated(entry.body);
+}
+
+bool readable(const PollRecord& poll)
+{
+	if (!terminated(poll.question) || poll.option_count > POLL_MAX_OPTIONS ||
+	    poll.voter_count > POLL_MAX_VOTERS) return false;
+	for (unsigned i = 0; i < poll.option_count; ++i) {
+		if (!terminated(poll.options[i].label)) return false;
+	}
+	return true;
+}
+#endif
+
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
+bool readable(const MediaRecord& media)
+{
+	return media.valid <= 1;
+}
+#endif
+
 template <typename T>
 Load loadArrayFile(Backend* b, const char* path, T* arr, int cap, uint32_t& next_id_out)
 {
@@ -103,7 +149,7 @@ Load loadArrayFile(Backend* b, const char* path, T* arr, int cap, uint32_t& next
 	for (int i = 0; i < count; i++) {
 		size_t got = 0;
 		if (!b->readFile(path, (uint32_t)(sizeof(hdr) + (size_t)i * old_size), &arr[i], old_size, &got) ||
-		    got != old_size) {
+		    got != old_size || arr[i].valid > 1 || (arr[i].valid && !readable(arr[i]))) {
 			for (int k = 0; k < cap; k++) {
 				arr[k].clear();
 			}
@@ -143,9 +189,11 @@ BbsStore::BbsStore()
 {
 	for (int i = 0; i < MAX_USERS; i++) _users[i].clear();
 	for (int i = 0; i < MAX_BOARDS; i++) _boards[i].clear();
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	for (int i = 0; i < MAX_WALL; i++) _wall[i].clear();
 	for (int i = 0; i < MAX_POLLS; i++) _polls[i].clear();
 	for (int i = 0; i < MAX_BULLETINS; i++) _bulletins[i].clear();
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	for (int i = 0; i < MAX_MEDIA_ITEMS; i++) _media[i].clear();
 	for (int i = 0; i < MAX_MEDIA_UPLOADS; i++) _uploads[i].clear();
@@ -206,16 +254,125 @@ bool BbsStore::loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id
 		return true;
 	case Load::Migrated:
 		return saveArrayFile(_backend, path, arr, cap, next_id);
-	case Load::Absent:
+	case Load::Absent: {
+		char temporary[48];
+		snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+		if (_backend->exists(temporary)) {
+			_failed_file = path;
+			return false;
+		}
 		for (int i = 0; i < cap; i++) {
 			arr[i].clear();
 		}
 		next_id = 1;
 		return !create || saveArrayFile(_backend, path, arr, cap, next_id);
+	}
 	default:
 		_failed_file = path;
 		return false;
 	}
+}
+
+// Rebuild counts only when the entire record stream has unambiguous boundaries.
+// Never replace a damaged committed file with a possibly older temporary copy.
+static bool recoverPacked(Backend* backend, const char* path, bool mail,
+			  unsigned& verified, unsigned& repaired)
+{
+	char temporary[48];
+	snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+	const bool pending = !backend->exists(path);
+	if (pending && !backend->exists(temporary)) return false;
+	const char* source = pending ? temporary : path;
+	FileHeader header{};
+	size_t got = 0;
+	if (!backend->readFile(source, 0, &header, sizeof(header), &got) ||
+	    got != sizeof(header) || !headerValid(header, mail ? PACKED_MAIL : PACKED_BOARD))
+		return false;
+
+	uint32_t offset = sizeof(header);
+	const uint32_t end = backend->fileSize(source);
+	uint32_t next = 1;
+	unsigned count = 0;
+	while (offset < end) {
+		if (count >= (mail ? MAX_MAIL : MAX_POSTS_PER_BOARD)) return false;
+		size_t bytes;
+		uint32_t id;
+		if (mail) {
+			MailRecord item{};
+			bytes = readMessage(backend, source, offset, item, item.from_name);
+			if (item.unread > 1 || item.valid > 1) return false;
+			id = item.id;
+		} else {
+			BoardPost post{};
+			bytes = readMessage(backend, source, offset, post, post.author_name);
+			if (post.pinned > 1 || post.valid > 1) return false;
+			id = post.seq;
+		}
+		if (!bytes || bytes > end - offset || id == UINT32_MAX) return false;
+		offset += bytes;
+		if (id >= next) next = id + 1;
+		++count;
+	}
+	if (offset != end) return false;
+	verified += count;
+	if (pending) {
+		if (count != header.count || header.next_id < next ||
+		    !backend->renameFile(temporary, path)) return false;
+		++repaired;
+	} else if (count != header.count || header.next_id < next) {
+		header.count = count;
+		if (header.next_id < next) header.next_id = next;
+		if (!backend->replaceRecord(path, &header, sizeof(header), sizeof(header),
+					    &header, 0, end)) return false;
+		++repaired;
+	}
+	return true;
+}
+
+template <typename T>
+static bool recoverArray(Backend* backend, const char* path, T* records, int capacity,
+			 unsigned& repaired)
+{
+	char temporary[48];
+	snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+	const bool pending = !backend->exists(path);
+	const char* source = pending ? temporary : path;
+	uint32_t next = 0;
+	if (loadArrayFile(backend, source, records, capacity, next) != Load::Ok ||
+	    backend->fileSize(source) != sizeof(FileHeader) + capacity * sizeof(T)) return false;
+	if (pending) {
+		if (!backend->renameFile(temporary, path)) return false;
+		++repaired;
+	}
+	return true;
+}
+
+bool BbsStore::repair(Backend* backend, uint8_t lang, unsigned& verified, unsigned& repaired)
+{
+	verified = repaired = 0;
+	if (!backend) return false;
+	_indexed_board = 0;
+	if (!recoverArray(backend, "users.dat", _users, MAX_USERS, repaired)) {
+		_failed_file = "users.dat";
+		return false;
+	}
+	if (!recoverArray(backend, "boards.dat", _boards, MAX_BOARDS, repaired)) {
+		_failed_file = "boards.dat";
+		return false;
+	}
+	for (const auto& board : _boards) {
+		if (!board.valid) continue;
+		boardPath(board.id, _failed_path, sizeof(_failed_path));
+		if (!recoverPacked(backend, _failed_path, false, verified, repaired)) {
+			_failed_file = _failed_path;
+			return false;
+		}
+	}
+	if (!recoverPacked(backend, "mail.dat", true, verified, repaired)) {
+		_failed_file = "mail.dat";
+		return false;
+	}
+	return begin(backend, lang);
 }
 
 bool BbsStore::begin(Backend* backend, uint8_t default_lang)
@@ -228,9 +385,10 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 	if (!_backend) {
 		return false;
 	}
-	if (!_backend->ensureDir("boards") || !_backend->ensureDir("games")) {
-		return false;
-	}
+	if (!_backend->ensureDir("boards")) return false;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+	if (!_backend->ensureDir("games")) return false;
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	if (!_backend->ensureDir("feeds")) {
 		return false;
@@ -242,10 +400,12 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 	const bool new_media_index = !_backend->exists(MEDIA_INDEX_PATH);
 #endif
 	if (!loadOrCreate("users.dat", _users, MAX_USERS, unused, true) ||
-	    !loadOrCreate("boards.dat", _boards, MAX_BOARDS, unused, false) ||
-	    !loadOrCreate("wall.dat", _wall, MAX_WALL, _next_wall_id, true) ||
+	    !loadOrCreate("boards.dat", _boards, MAX_BOARDS, unused, false)) return false;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+	if (!loadOrCreate("wall.dat", _wall, MAX_WALL, _next_wall_id, true) ||
 	    !loadOrCreate("polls.dat", _polls, MAX_POLLS, _next_poll_id, true) ||
 	    !loadOrCreate("bulletins.dat", _bulletins, MAX_BULLETINS, unused, false)) return false;
+#endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	if (!_backend->ensureDir("media") ||
 	    !loadOrCreate(MEDIA_INDEX_PATH, _media, MAX_MEDIA_ITEMS, _next_media_id, true)) {
@@ -289,6 +449,7 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 		return false;
 	}
 	_next_mail_id = hdr.next_id ? hdr.next_id : 1;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	if (!ensureGameHeader("games/chess.dat", sizeof(ChessMatch), hdr)) {
 		_failed_file = "games/chess.dat";
 		return false;
@@ -297,12 +458,18 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 		_failed_file = "games/checkers.dat";
 		return false;
 	}
+#endif
 
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	loadFeeds();
 #endif
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	loadSharedBoards();
+#else
+	memset(_shared_ids, 0, sizeof(_shared_ids));
+	_shared_faults = 0;
+#endif
 	seedDefaults(default_lang);
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
 	if (new_media_index) {
@@ -323,6 +490,7 @@ void BbsStore::seedDefaults(uint8_t default_lang)
 		}
 	}
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	bool has_bulletin = false;
 	for (int i = 0; i < MAX_BULLETINS; i++) {
 		if (_bulletins[i].valid) {
@@ -343,6 +511,7 @@ void BbsStore::seedDefaults(uint8_t default_lang)
 				    "Usa #emerg o el Tablon 2 para trafico off-grid prioritario.", 0);
 		}
 	}
+#endif
 
 }
 
@@ -406,6 +575,7 @@ bool BbsStore::saveBoards()
 	return saveArrayFile(_backend, "boards.dat", local, MAX_BOARDS, 0);
 }
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 bool BbsStore::saveWall()
 {
 	return saveArrayFile(_backend, "wall.dat", _wall, MAX_WALL, _next_wall_id);
@@ -420,6 +590,7 @@ bool BbsStore::saveBulletins()
 {
 	return saveArrayFile(_backend, "bulletins.dat", _bulletins, MAX_BULLETINS, 0);
 }
+#endif
 
 /* ── Users ──────────────────────────────────────────────────────────── */
 
@@ -1045,6 +1216,9 @@ bool BbsStore::readBoardHeader(uint8_t board_id, FileHeader& hdr)
 	char path[32];
 	boardPath(board_id, path, sizeof(path));
 	if (!_backend->exists(path)) {
+		char temporary[48];
+		snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+		if (_backend->exists(temporary)) return false;
 		hdr = emptyHeader(PACKED_BOARD);
 		return _backend->replaceFile(path, &hdr, sizeof(hdr), nullptr, 0);
 	}
@@ -1258,6 +1432,7 @@ bool BbsStore::ensureMailHeader(FileHeader& hdr)
 {
 	if (!_backend) return false;
 	if (!_backend->exists("mail.dat")) {
+		if (_backend->exists("mail.dat.tmp")) return false;
 		hdr = emptyHeader(PACKED_MAIL);
 		return _backend->replaceFile("mail.dat", &hdr, sizeof(hdr), nullptr, 0);
 	}
@@ -1471,6 +1646,7 @@ bool BbsStore::deleteMail(const uint8_t* to_pub, uint32_t mail_id)
 	return false;
 }
 
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 /* ── Wall ───────────────────────────────────────────────────────────── */
 
 uint32_t BbsStore::addWall(const uint8_t* author_pub, const char* author_name,
@@ -1709,6 +1885,7 @@ const BulletinRecord* BbsStore::getBulletinByKey(const char* key) const
 	return nullptr;
 }
 
+#endif
 /* ── Stats ──────────────────────────────────────────────────────────── */
 
 void BbsStore::getStats(BbsStats& out) const
@@ -1721,6 +1898,7 @@ void BbsStore::getStats(BbsStats& out) const
 			out.posts += _boards[i].post_count;
 		}
 	}
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	for (int i = 0; i < MAX_WALL; i++) {
 		if (_wall[i].valid) out.wall++;
 	}
@@ -1730,6 +1908,7 @@ void BbsStore::getStats(BbsStats& out) const
 	for (int i = 0; i < MAX_BULLETINS; i++) {
 		if (_bulletins[i].valid) out.bulletins++;
 	}
+#endif
 	if (_backend) {
 		FileHeader hdr{};
 		size_t n = 0;

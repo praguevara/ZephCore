@@ -830,7 +830,7 @@ Autonomous operation features:
 - **Temporary radio params**: `tempradio` command applies freq/bw/sf/cr via `LoRaRadio::setRadioOverride()` (does not mutate `_prefs`); auto-revert timer calls `clearRadioOverride()` to fall back to saved prefs
 - **WiFi+MQTT uplink** (ESP32, `CONFIG_ZEPHCORE_REPEATER_UPLINK`): `RepeaterUplink.cpp` reports packets observer-style while still repeating; configured via `set uplink.*` CLI
 
-The optional nRF52 SD v6/v7 repeater profile `bbs_lite.conf` reserves 160 KiB at 0xa8000 for /bbs. It leaves 520 or 516 KiB for code respectively. See [ztc ADR 0036](adr/ztc/0036-bbs-lite.md) before changing roles.
+[ztc ADR 0042](adr/ztc/0042-bbs-safe-storage.md) describes the historical OTA maps, experimental internal reservations and offline BBS recovery. Lite retains boards, mail, discovery and administration. The internal filesystem mounts on demand without automatic formatting. A pending reset blocks activation until confirmed again.
 
 The Companion remembers the latest direct B1 request on either BLE service. After a missed ACK deadline the next B1 request for the same key and unchanged path uses scoped discovery. The BBS replies to a flooded request with PATH carrying its ACK and learns the reciprocal path. Duplicate timestamps are acknowledged without repeating the command. No autonomous firmware retransmission occurs.
 

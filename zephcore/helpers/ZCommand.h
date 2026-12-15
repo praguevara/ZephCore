@@ -154,6 +154,9 @@ inline constexpr Help kHelp[] = {
 	{"mc.room.acl", "virtual room access list.", Mode::Report},
 #endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS
+	{"mc.bbs.status", "BBS availability, capacity and last storage error.", Mode::Report},
+	{"mc.bbs.repair", "Verify storage and rebuild BBS indexes.", Mode::Action},
+	{"mc.bbs.reset", "Erase BBS data with confirm. Leaves service off.", Mode::Setting},
 	{"mc.bbs.enable", "on|off. Enable the native repeater BBS.", Mode::Setting, "bbs.on"},
 	{"mc.bbs.announce", "off|daily|news. New post counts on Public.", Mode::Setting},
 	{"mc.bbs.access", "open|readonly|private.", Mode::Setting},
@@ -168,6 +171,7 @@ inline constexpr Help kHelp[] = {
 	{"mc.bbs.del", "Delete <board_id> <seq>.", Mode::Required},
 	{"mc.bbs.advert", "Send a flood advert for the BBS.", Mode::Action, "bbs.advert", "flood"},
 	{"mc.bbs.advert.zerohop", "Send a direct advert for the BBS.", Mode::Action, "bbs.advert"},
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
 	{"mc.bbs.sync.enable", "on|off. Exchange shared boards (default off).", Mode::Setting},
 	{"mc.bbs.sync.key", "Show the full BBS public key.", Mode::Report},
 	{"mc.bbs.sync.status", "Show shared-board sync status.", Mode::Report},
@@ -177,6 +181,7 @@ inline constexpr Help kHelp[] = {
 	{"mc.bbs.sync.peer", "Show the peer in <slot 1-4>.", Mode::Paged},
 	{"mc.bbs.sync.peer.add", "Authorize <local board> <64 hex key>.", Mode::Required},
 	{"mc.bbs.sync.peer.remove", "Revoke <local board> <64 hex key>.", Mode::Required},
+#endif
 	{"mc.bbs.stats", "BBS storage and usage statistics.", Mode::Report},
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 	{"mc.bbs.feeds", "on|off. WiFi feeds; HTTPS server not verified.", Mode::Setting},

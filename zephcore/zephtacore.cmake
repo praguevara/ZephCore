@@ -52,13 +52,21 @@ endif()
 if(CONFIG_ZEPHCORE_REPEATER_BBS AND CONFIG_ZEPHCORE_ROLE_REPEATER)
   target_sources(app PRIVATE
     app/RepeaterBbs.cpp
-    app/RepeaterBbsSync.cpp
+    app/BbsVolume.cpp
     helpers/bbs/BbsStore.cpp
     helpers/bbs/BbsEngine.cpp
-    helpers/bbs/BbsChess.cpp
-    helpers/bbs/BbsCheckers.cpp
-    helpers/bbs/BbsDoors.cpp
   )
+  if(CONFIG_BOOTLOADER_MCUBOOT AND NOT CONFIG_ZEPHCORE_BBS_QSPI)
+    zephyr_linker_sources(SECTIONS ${CMAKE_CURRENT_SOURCE_DIR}/app/bbs_reservation.ld)
+  endif()
+  if(NOT CONFIG_ZEPHCORE_BBS_LITE)
+    target_sources(app PRIVATE
+      app/RepeaterBbsSync.cpp
+      helpers/bbs/BbsChess.cpp
+      helpers/bbs/BbsCheckers.cpp
+      helpers/bbs/BbsDoors.cpp
+    )
+  endif()
   if(CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA)
     target_sources(app PRIVATE helpers/bbs/BbsMedia.cpp)
   endif()

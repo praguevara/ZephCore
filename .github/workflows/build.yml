@@ -105,6 +105,7 @@ jobs:
         for board in rak4631 t1000_e promicro_sx1262 promicro_lr2021; do
           west build -b "$board" zephcore --pristine -- \
             -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/zephtacore.conf;boards/common/bbs_lite.conf"
+          python3 zephcore/scripts/bbs_layout.py nrf --experimental
         done
         for conf in \
           kiss_modem \
@@ -267,7 +268,13 @@ jobs:
           -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/repeater_uplink.conf"
         # ZTC: repeater BBS WiFi feeds fragment (ztc ADR 0032)
         west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild \
-          -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/bbs_feeds.conf"
+          -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/bbs_internal_16.conf;boards/common/bbs_feeds.conf"
+        python3 zephcore/scripts/bbs_layout.py esp32 --experimental
+        for profile in xiao_esp32s3:4 heltec_wifi_lora32_v3:8; do
+          west build -b "${profile%:*}/esp32s3/procpu" zephcore --pristine --sysbuild \
+            -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/bbs_internal_${profile#*:}.conf"
+          python3 zephcore/scripts/bbs_layout.py esp32 --experimental
+        done
 
     - name: ccache stats
       if: always()
