@@ -154,6 +154,14 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 
 Ejecutado con los artefactos compilados `rak4631` repetidor (`1af9d7fd...`) y companion (`4cdf208d...`): **7/7 casos seleccionados superados** (`candidate`, `persistence`, `chain`, `mixed_chain`, `companion`, `relayed_interop`, `remote_admin`).
 
+### Prueba MCUboot ESP32-S3 en QEMU (`heltec_wifi_lora32_v43` + `bbs_internal_16.conf`)
+
+Ejecutado directamente con `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`) del paquete MeshBench sobre una imagen raw de 16 MiB (`mcuboot` en `0x00000` + `zephyr.signed.bin` en `0x10000` y `0x7D6000`):
+
+- **Arranque y actualización real MCUboot (`OVERWRITE_ONLY_FAST`)**: ROM ESP32-S3 + MCUboot detectó 16 MiB, ejecutó `slot1 -> slot0` (`0xfda4c` bytes), escribió el trailer exclusivamente en `6 / 22` sectores de la reserva `[0x7C0000, 0x7D6000)` y saltó a `slot0` (`0x10000`).
+- **Aislamiento de particiones verificado byte a byte**: `bbs_data` (`[0x310000, 0x7C0000)`, 1200 sectores de 4 KiB), `NVS` (`0xF9C000`) y `LittleFS` (`0xFA0000`) permanecieron **100 % idénticos** tras la actualización de MCUboot; en el arranque inicial Zephyr inicializó `NVS` y formateó `littlefs/` en `0xFA0000` sin tocar `bbs_data`.
+- **Límite de QEMU en V4.3**: el CLI completo de la aplicación Zephyr no llegó a responder en QEMU porque `heltec_wifi_lora32_v43` usa `usb_serial_jtag` (stub sin salida en QEMU) y la inicialización temprana de Quad PSRAM (`E (quad_psram)`) + calibración WiFi PHY (`PHY: error: pll_cal exceeds 2ms!!!`) no están modeladas en `esp32s3` QEMU. La prueba interactiva de `mc.bbs.*` y WiFi HTTP OTA sigue requiriendo V4.3 física.
+
 ### Pendiente exclusivamente en hardware real
 
 - Doble ciclo OTA consecutivo en Heltec V4.3 física (desde `1.19.0-ztc.1` y entre builds nuevos, con WiFi OTA y reserva interna activa/llena).
