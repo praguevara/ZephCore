@@ -209,9 +209,18 @@ Ejecutado directamente con `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`) d
 - **Corrupción deliberada y recuperación**: tras corromper los 2 superbloques LittleFS (`8 KiB` en `0x310000`), el repetidor arrancó con identidad intacta, diagnosticó `mount-failed err=-14` y volvió a `state=online` (`56/4800KiB`) mediante `mc.bbs.reset confirm` + `mc.bbs.enable on`. (Corromper solo 4 KiB en `0x310000` recuperó automáticamente desde el segundo superbloque en `0x311000`.)
 - **Cambio de rol (`Repetidor -> Companion -> Repetidor`)**: Companion (`ZephCore Companion`, CDC-ACM) arrancó sin formatear volúmenes y devolvió el chip al modo descarga con `start dfu`; al volver a flashear el repetidor `bbs_internal_16`, `ZBBS V4.3`, `A791369E...`, ACL y `mc.bbs.status` (`online`, `56/4800KiB`) continuaron intactos.
 
+### Validación en hardware físico ThinkNode M1 (QSPI `/ext/bbs`, `BDAE63AFEBA62C1B`)
+
+- **Bootloader y transición Companion -> Repetidor**: `UF2 Bootloader 0.9.2-OTAFIX2.2-BP1.3` (`S140 6.1.1`). Se flasheó primero Companion (`486,608 B` Flash / `237,360 B` RAM, `0x9ccd0 < 0xd0000`) para inicializar `/ext`, se reentró al bootloader UF2 por toque a 1200 baudios y se flasheó el repetidor (`436,852 B` Flash / `171,244 B` RAM, `0x90a74 < 0xd0000`).
+- **Ciclo QSPI `/ext/bbs` sin formatear `/ext`**:
+  - Arranque con BBS apagada (`full /ext/bbs cfg=0 state=off err=0`), activación con `mc.bbs.enable on` (`state=online`, `80/1945KiB`, `full=974 idx=2048`).
+  - Publicación de 2 mensajes (`p=2`, `84/1945KiB`) y persistencia verificada tras `reboot` completo (`state=online`, `p=2`, `84/1945KiB`).
+  - Exclusión entre mantenimiento: durante `mc.bbs.repair` activo (`state=repairing`), `mc.bbs.reset` devolvió `Error: busy (repairing)`; al finalizar `mc.bbs.repair` devolvió `repaired err=0`.
+  - `mc.bbs.reset` mostró aviso y `mc.bbs.reset confirm` limpió solo `/ext/bbs` (`state=reset-ok`) sin formatear `/ext`: al reactivar con `mc.bbs.enable on`, el volumen conservó los `80 KiB` previos ajenos a la BBS (`p=0`, `state=online`) y se dejó apagada (`mc.bbs.enable off`).
+
 ### Pendiente exclusivamente en hardware real y CI final
 
 - Pruebas físicas en Heltec V4.3 con volumen BBS lleno al 90 % y fijado (`/sys pin` por DM desde otro nodo).
 - Auditoría de bootloaders reales en ProMicro (Adafruit DFU single-bank / dual-bank, GDFU, retorno a imágenes `> 0xa8000`).
-- Pruebas físicas de QSPI en ThinkNode M1 (archivo testigo fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación en `repair`/`reset`/`compact`).
+- Pruebas físicas destructivas adicionales de QSPI en ThinkNode M1 (archivo testigo explícito con ruta conocida, fallo de montaje y cortes de alimentación en `repair`/`reset`/`compact`).
 - Medición de consumo con BBS apagada vs. encendida y máximos de pila en laboratorio.
