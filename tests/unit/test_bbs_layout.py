@@ -223,6 +223,27 @@ class TestBbsLayout(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.mod.check_esp(b, app, self.mod.partitions(app))
 
+    def test_release_gate_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Promoted 16 MiB ESP32 internal BBS passes release gate without --experimental.
+            b16, _ = self.make_esp_build(root / "esp16", slot_size=0x7C6000, experimental=True)
+            self.mod.main(["esp32", "--build", str(b16)])
+            self.mod.main(["esp32", "--build", str(b16), "--experimental"])
+
+            # Unpromoted 8 MiB ESP32 and nRF Lite remain rejected without --experimental.
+            b8, _ = self.make_esp_build(root / "esp8", slot_size=0x3C6000,
+                                        bbs=(0x210000, 0x1B0000), experimental=True)
+            with self.assertRaises(SystemExit):
+                self.mod.main(["esp32", "--build", str(b8)])
+            self.mod.main(["esp32", "--build", str(b8), "--experimental"])
+
+            nrf_lite = root / "nrf_lite"
+            self.make_nrf_build(nrf_lite, experimental=True)
+            with self.assertRaises(SystemExit):
+                self.mod.main(["nrf", "--build", str(nrf_lite)])
+            self.mod.main(["nrf", "--build", str(nrf_lite), "--experimental"])
+
 
 if __name__ == "__main__":
     unittest.main()

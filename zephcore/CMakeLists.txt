@@ -219,6 +219,12 @@ if(ZEPHCORE_PLATFORM STREQUAL "esp32")
         message(STATUS "  WiFi OTA: auto-enabled (ESP32 repeater)")
     endif()
 
+    if(ZEPHCORE_BUILD_ROLE STREQUAL "repeater" AND ZEPHCORE_BOARD_BBS_INTERNAL_16
+       AND NOT "bbs_internal_16" IN_LIST _user_conf_names)
+        zephcore_add_conf(${_zc}/bbs_internal_16.conf)
+        message(STATUS "  Internal BBS (16 MiB): auto-enabled (repeater, board declares it)")
+    endif()
+
     # BLE OTA (MCUmgr SMP) for companions on MCUboot images: S3/C-series built
     # with --sysbuild, as every release is. A plain simple-boot build has no
     # slot1 and the classic ESP32 has no MCUboot, so both go without; a board

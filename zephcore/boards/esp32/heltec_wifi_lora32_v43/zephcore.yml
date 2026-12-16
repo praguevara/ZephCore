@@ -4,6 +4,7 @@ capabilities:
   wifi: true
   light_sleep: true
   light_sleep_companion: true
+  bbs_internal_16: true
 release:
   roles: [companion, repeater]
   variants:

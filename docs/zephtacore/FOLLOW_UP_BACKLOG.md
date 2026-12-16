@@ -1,0 +1,74 @@
+# Seguimiento de pendientes ZephtaCore
+
+Archivo vivo con todo lo que queda pendiente tras la integración del almacenamiento seguro BBS (`dev`, `1.19.0-ztc.1` en progreso hacia `1.19.0-ztc.2`), separado por prioridad y alcance.
+
+Referencias principales:
+- [BBS_STORAGE_VALIDATION.md](BBS_STORAGE_VALIDATION.md) — estado actual de pruebas, compilaciones y hardware.
+- [BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) — plan completo de almacenamiento seguro y criterios de aceptación (§8).
+- [BBS_RELEASE_CHECK.md](BBS_RELEASE_CHECK.md) — comprobaciones de cliente/BLE/multiequipo previas a publicación y resumen de T20–T26.
+- [MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md) — hoja de ruta de simulación `R1–R12`.
+- [SIMULATION_ALTERNATIVES.md](SIMULATION_ALTERNATIVES.md) — MeshBench, QEMU, Wokwi, Renode, `native_sim` y banco HIL.
+- [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) — invariantes de particiones, reservas y recuperación.
+
+---
+
+## 1. Para cerrar la release de BBS (`1.19.0-ztc.2`)
+
+### 1.1. Hardware pendiente (P0 / P1)
+- [ ] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`)*:
+  - Llenado real de tablón hasta el **90 %** con mensajes fijados (confirmar rotación sin tocar pines).
+  - Medición de consumo con BBS apagada vs. encendida y máximos de pila en placa.
+- [ ] **ThinkNode M1 (QSPI `/ext/bbs`)**:
+  - Preparar `/ext` con datos de Companion y un archivo testigo ajeno a `/ext/bbs`.
+  - Verificar en placa que apagar (`mc.bbs.enable off`), `mc.bbs.repair` y `mc.bbs.reset confirm` conservan intacto el archivo testigo.
+  - Probar ausencia/fallo de montaje y cortes de alimentación durante `repair`, `reset` y compactación.
+- [ ] **ProMicro SX1262 / LR2021 (`bbs_lite`, sigue experimental fuera de release)**:
+  - Auditar bootloaders reales desplegados (Adafruit DFU single-bank / dual-bank / GDFU) y zonas temporales en UF2, DFU BLE y web flasher.
+  - Probar retorno desde `bbs_lite` a imágenes convencionales `> 0xa8000` sin perder el arranque ni el volumen.
+- [ ] **Pruebas multiequipo y clientes físicos** (2 repetidores + Companion real `T1000-E` / móvil / web):
+  - Sincronización entre 2 BBS autorizadas, desconexión y convergencia (`shared` 32 posts); reincorporación (`board.join`) tras `mc.bbs.reset confirm`.
+  - Retirada de publicaciones compartidas desde origen y recuperación de ruta tras caída de salto intermedio (`ACK` + `PATH`).
+  - Verificar que con acceso `private` no se emiten resúmenes/anuncios a `Public` y medir tiempo de aire de `daily`/`news`.
+  - Flujos BLE físicos completos en las 4 interfaces (terminal, web, móvil y módem `bbs_modem.conf`) más salas (`mc.room`).
+- [ ] **Otras placas con reserva interna (solo si se decide promocionarlas; si no, siguen como repetidor estándar)**:
+  - `Heltec V3` (8 MiB, `bbs_internal_8`) y ESP32 4 MiB (`XIAO S3/C3/C6`, `bbs_internal_4`).
+  - `RAK4631` (`bbs_lite`) y resto de ESP32 16 MiB (`Heltec V4`, `Station G2`, `ThinkNode M9`, `Meshnology W12`).
+
+### 1.2. CI y publicación
+- [ ] Arreglar el fallo preexistente **`ZTC-BBS-037`** en Linux GCC 14 `--sanitize` (`tests.yml` job `quick` — pasa localmente en macOS Clang `630/630`).
+- [ ] Pasar `tests.yml` y `build.yml` en verde tras la promoción de V4.3.
+- [ ] Subir la versión en `zephcore/CMakeLists.txt` (`1.19.0-ztc.2`), redactar notas de release y comprobar que el flujo de publicación no sobrescribe la prerelease anterior.
+
+---
+
+## 2. Optimizaciones técnicas aparcadas (cuando hagan falta)
+
+- [ ] **R10 completo (índices paginados en Flash)**: hoy los topes en V4.3 con PSRAM son `4.096` posts/tablón (`localPostLimit` ~`2.465` largos de 128 chars), `128` usuarios, `256` correos (cuota de hasta 20 sin leer por remitente salvo SysOp) y `64` en el muro. Superar `4.096` exigirá paginar `PostKey` en disco.
+- [ ] **Ahorro extra de SRAM en placas sin PSRAM**: ya se ahorraron `-5,1 KiB` compactando `wall.dat` en disco; si `Heltec V3` (93,57 % DRAM) necesitase más margen, quedarían `polls.dat`/`bulletins.dat` o `_bbs_peers`.
+- [ ] **Multimedia BBS (`CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA`)**: código conservado y excluido de distribución intencionadamente.
+- [ ] **QEMU interactivo V4.3**: bloqueado por `usb_serial_jtag` + PSRAM + calibración PHY WiFi + SX1262 (útil solo para probar arranque/intercambio MCUboot).
+
+---
+
+## 3. Siguiente etapa (fuera de esta release)
+
+### 3.1. Base y auditorías de seguridad (`odd/review-ledger.md`, T20–T26)
+- [ ] Sincronización con upstream ZephCore siguiendo [ztc ADR 0031](../adr/ztc/0031-upstream-sync-and-fork-seams.md) y [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md).
+- [ ] Evoluciones de radio Meshtastic / LR11xx / LR2021 (GFSK y múltiples SF).
+- [ ] **T20**: revisar `TLS_PEER_VERIFY_NONE` en MQTT.
+- [ ] **T21**: tratamiento del fallo de entropía.
+- [ ] **T22**: actualización de nombre y rol antes de comprobar la clave en `onNodeInfo`.
+- [ ] **T23**: semilla del RTC al arrancar.
+- [ ] **T24**: distinguir volumen vacío frente a error de lectura en datastore general antes de formatear.
+- [ ] **T25 / T26**: evidencias de controladores y huecos de matriz/cobertura de CLI.
+
+### 3.2. Simulación, MeshBench y banco HIL ([MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md))
+- [ ] **R2**: determinar causa del fallo intermitente en control oficial de 3 nodos MeshCore.
+- [ ] **R3–R5**: ejecutar 10+ tandas para medir tasa de estabilidad y promocionar casos estables a PRs/check obligatorio.
+- [ ] **R6**: comparativa automática entre releases (`report.py`) en cada sync con upstream.
+- [ ] **R7**: ampliar cobertura con duplicados, saturación de contactos/colas y flood vs. direct a escala.
+- [ ] **R8**: `native_sim` + `libvirtualsx1262` para redes virtuales de 20+ nodos ([NATIVE_SIM_VIRTUAL_RADIO.md](NATIVE_SIM_VIRTUAL_RADIO.md)).
+- [ ] **R9**: pruebas de estabilidad prolongadas (horas) controlando deriva de memoria y flash.
+- [ ] **R10**: habilitar simulación para ESP32-S3, ProMicro y T1000-E.
+- [ ] **R12**: primera ejecución real del banco HIL (`test_hil.py`, [HIL_BENCH.md](HIL_BENCH.md)) sobre placa física.
+- [ ] Servidor MCP ligero sobre `tests/meshbench/` para ejecuciones rutinarias de regresión.

@@ -98,16 +98,25 @@ def check_esp(build, folder, layout):
     print(f"ESP signed image {len(image)} bytes, limit {limit}")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=("nrf", "esp32"))
     parser.add_argument("--build", type=Path, default=Path("build"))
     parser.add_argument("--experimental", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     folder = args.build / "zephyr" if args.platform == "nrf" else args.build / "zephcore/zephyr"
     layout = partitions(folder)
-    require(("bbs_data" in layout) == args.experimental, "unexpected internal BBS profile")
+    if args.experimental:
+        require("bbs_data" in layout, "unexpected internal BBS profile")
+    elif "bbs_data" in layout:
+        # Only validated 16 MiB internal BBS (0x7C6000 slots) may ship in release builds.
+        require(args.platform == "esp32" and layout["slot0_partition"][1] == 0x7C6000,
+                "unexpected internal BBS profile")
     if args.platform == "nrf":
         check_nrf(folder, layout)
     else:
         check_esp(args.build, folder, layout)
+
+
+if __name__ == "__main__":
+    main()

@@ -6,6 +6,7 @@ R02–R12 y ejecutado las pruebas de host, empaquetado, compilación comparativa
 MeshBench y la validación USB + Wi-Fi AP HTTP OTA en **Heltec V4.3** física; siguen pendientes
 el llenado al 90 % / pines en placa V4.3 y las pruebas físicas de ProMicro y ThinkNode M1.
 Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos,
+[FOLLOW_UP_BACKLOG.md](FOLLOW_UP_BACKLOG.md) para el backlog unificado de tareas pendientes,
 [BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) para el plan inicial y
 [SIMULATION_ALTERNATIVES.md](SIMULATION_ALTERNATIVES.md) para las alternativas de simulación y banco HIL.
 
@@ -25,9 +26,10 @@ Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites 
 3. Comparar Companion y repetidor convencionales de todas las placas afectadas con
    la release publicada y con dev. Añadir una placa ajena como control. Compilar
    la matriz completa de QSPI y los perfiles experimentales de CI.
-4. Promover únicamente perfiles con compatibilidad demostrada. Hasta entonces mantener
-   V4.3 y ProMicro de distribución en el mapa publicado sin BBS interna.
-   Dejar el resultado en dev tras revisión del propietario. La publicación se decide aparte.
+4. Promover únicamente perfiles con compatibilidad demostrada: **Heltec V4.3** repetidor queda
+   promocionada mediante `bbs_internal_16: true` en su `zephcore.yml` (BBS apagada por defecto hasta
+   `mc.bbs.enable on`, Companion intacto). ProMicro y el resto de perfiles internos continúan fuera
+   de publicación mientras falte su validación física. La publicación del tag se decide aparte.
 
 ## Compilaciones de referencia
 
@@ -150,8 +152,9 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 | `promicro_sx1262` repetidor `bbs_lite.conf` (experimental) | 386,376 B | 119,972 B | `0x84548 < 0xa8000` (OK) |
 | `thinknode_m1` repetidor QSPI (`zephtacore`) | 435,876 B | 171,244 B | `0x906a4 < 0xd0000` (OK; `-5,248 B` RAM tras pasar `wall.dat` a disco) |
 | `heltec_wifi_lora32_v43` repetidor estándar (sysbuild) | 961,972 B (962,140 B firmada) | 301,352 B (`dram0_0_seg`, 79.16 %) | límite 8,146,944 B (OK, `ZTCOTA1:` en `0xdd41e`) |
-| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | — (1,038,972 B firmada) | 313,304 B (`dram0_0_seg`, 82.30 %, +80.1 KiB en PSRAM) | límite 3,145,728 B (OK; 128 usuarios, 4096 posts/tablón, 256 correos, 64 muro en PSRAM/disco) |
-| `heltec_wifi_lora32_v43` companion (`zephtacore`, sysbuild) | 1,101,812 B (1,101,980 B firmada) | 297,928 B (`dram0_0_seg`, 78.26 %) | límite 8,146,944 B (OK) |
+| `heltec_wifi_lora32_v43` repetidor `zephtacore` promocionado (`bbs_internal_16: true`, sysbuild) | — (1,038,972 B firmada) | 313,304 B (`dram0_0_seg`, 82.30 %, +80.1 KiB en PSRAM) | límite 3,145,728 B (OK en `bbs_layout.py esp32` sin `--experimental`; 128 usuarios, 4096 posts/tablón, 256 correos, 64 muro) |
+| `heltec_wifi_lora32_v43` companion (`zephtacore`, sysbuild) | 1,101,812 B (1,101,980 B firmada) | 297,928 B (`dram0_0_seg`, 78.26 %) | límite 8,146,944 B (OK; sin `bbs_data`) |
+| `heltec_wifi_lora32_v4` repetidor estándar (control, sysbuild) | — (962,028 B firmada) | — | límite 8,146,944 B (OK; sin auto-inclusión de `bbs_internal_16`) |
 | `heltec_wifi_lora32_v43` + `bbs_internal_16.conf` + `bbs_feeds.conf` + `zephtacore.conf` | — (1,183,724 B firmada) | 354,328 B (`dram0_0_seg`, 93.08 %, +51.1 KiB en PSRAM) | límite 3,145,728 B (OK tras mover `BbsRam` a PSRAM; antes desbordaba DRAM por `9,536 B`) |
 | `heltec_wifi_lora32_v3` `bbs_internal_8.conf` (experimental, sysbuild) | — (1,038,476 B firmada) | 356,208 B (`dram0_0_seg`, 93.57 %) | límite 2,097,152 B (OK; `-5,248 B` DRAM tras pasar `wall.dat` a disco) |
 | `xiao_esp32s3` `bbs_internal_4.conf` (experimental, sysbuild) | 946,996 B (947,164 B firmada) | 305,144 B (`dram0_0_seg`, 80.16 %) | límite 1,572,864 B (OK) |
