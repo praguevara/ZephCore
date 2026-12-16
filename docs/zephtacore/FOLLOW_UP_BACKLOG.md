@@ -15,8 +15,8 @@ Referencias principales:
 ## 1. Para cerrar la release de BBS (`1.19.0-ztc.2`)
 
 ### 1.1. Hardware pendiente (P0 / P1)
-- [ ] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`)*:
-  - Llenado real de tablón hasta el **90 %** con mensajes fijados (confirmar rotación sin tocar pines).
+- [ ] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`; ciclo `off/reboot/on` y `post/del` ya verificados en placa)*:
+  - Llenado real de tablón hasta el **90 %** con mensajes fijados (`/sys pin` vía DM desde otro nodo).
   - Medición de consumo con BBS apagada vs. encendida y máximos de pila en placa.
 - [ ] **ThinkNode M1 (QSPI `/ext/bbs`)**:
   - Preparar `/ext` con datos de Companion y un archivo testigo ajeno a `/ext/bbs`.
@@ -35,9 +35,9 @@ Referencias principales:
   - `RAK4631` (`bbs_lite`) y resto de ESP32 16 MiB (`Heltec V4`, `Station G2`, `ThinkNode M9`, `Meshnology W12`).
 
 ### 1.2. CI y publicación
-- [ ] Arreglar el fallo preexistente **`ZTC-BBS-037`** en Linux GCC 14 `--sanitize` (`tests.yml` job `quick` — pasa localmente en macOS Clang `630/630`).
-- [ ] Pasar `tests.yml` y `build.yml` en verde tras la promoción de V4.3.
-- [ ] Subir la versión en `zephcore/CMakeLists.txt` (`1.19.0-ztc.2`), redactar notas de release y comprobar que el flujo de publicación no sobrescribe la prerelease anterior.
+- [x] Arreglar **`ZTC-BBS-037`** en Linux GCC 13.3 `--sanitize` (`b6563f96`, `tests.yml` `49904033274` job `quick` en verde: **630/630**).
+- [x] Pasar `build.yml` (`49891131129`) en verde tras la promoción de V4.3.
+- [ ] Subir la versión en `zephcore/CMakeLists.txt` (`1.19.0-ztc.2`) cuando se decida publicar, y comprobar que el flujo de publicación no sobrescribe la prerelease anterior.
 
 ---
 
