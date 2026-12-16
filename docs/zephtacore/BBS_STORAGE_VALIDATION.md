@@ -4,8 +4,9 @@ Rama `codex/bbs-safe-storage` rebasada sobre `dev` (`f62a933d`, incluyendo MeshB
 Referencia publicada `1.19.0-ztc.1` en `3ab96427`. Se han cerrado los hallazgos de revisión
 R02–R12 y ejecutado las pruebas de host, empaquetado, compilación y simulación MeshBench;
 la validación en placas físicas de laboratorio sigue pendiente.
-Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos y
-[BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) para el plan inicial.
+Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos,
+[BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) para el plan inicial y
+[SIMULATION_ALTERNATIVES.md](SIMULATION_ALTERNATIVES.md) para las alternativas de simulación y banco HIL.
 
 ## Orden de trabajo
 
