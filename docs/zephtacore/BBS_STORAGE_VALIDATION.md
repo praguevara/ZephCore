@@ -3,8 +3,8 @@
 Rama `dev` (integrada desde `codex/bbs-safe-storage`).
 Referencia publicada `1.19.0-ztc.1` en `3ab96427`. Se han cerrado los hallazgos de revisión
 R02–R12 y ejecutado las pruebas de host, empaquetado, compilación comparativa, simulación
-MeshBench y la validación USB inicial en **Heltec V4.3** física; siguen pendientes la subida
-HTTP sobre Wi-Fi AP en V4.3 y las pruebas físicas de ProMicro y ThinkNode M1.
+MeshBench y la validación USB + Wi-Fi AP HTTP OTA en **Heltec V4.3** física; siguen pendientes
+el llenado al 90 % / pines en placa V4.3 y las pruebas físicas de ProMicro y ThinkNode M1.
 Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos,
 [BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) para el plan inicial y
 [SIMULATION_ALTERNATIVES.md](SIMULATION_ALTERNATIVES.md) para las alternativas de simulación y banco HIL.
@@ -135,7 +135,7 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 
 ### Tests automáticos ejecutados
 
-- Host C++ (`python3 tests/run.py run` y `ASAN_OPTIONS=detect_leaks=0 python3 tests/run.py run --sanitize` en macOS arm64): **629/629** superados (`detect_leaks=1` aborta en Clang macOS; ejecutar `--sanitize` completo con LSan en Linux).
+- Host C++ (`python3 tests/run.py run` y `ASAN_OPTIONS=detect_leaks=0 python3 tests/run.py run --sanitize` en macOS arm64): **630/630** superados (`ZTC-BBS-DYN-001` y `ZTC-BBS-DYN-002` incluidos; `detect_leaks=1` aborta en Clang macOS; ejecutar `--sanitize` completo con LSan en Linux).
 - Validación de mapa (`tests/unit/test_bbs_layout.py`): **2/2** suites (casos positivos y negativos nRF52 + ESP32) superadas.
 - Manifiestos (`python3 zephcore/scripts/board_manifest.py check`): **47 manifiestos, 0 errores**.
 - Auditoría (`sync_audit.py` contra `1.19.0-zephcore` / `dev`): **0 líneas upstream perdidas, 0 tests perdidos**.
@@ -199,12 +199,15 @@ Ejecutado directamente con `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`) d
   - Segundo ciclo `dev -> dev` con BBS activa (`56/4800KiB`, `u=0 b=4`): lectura directa por `esptool` confirmó **0 sectores cambiados** en cabecera (`0x310000..0x330000`) y cola (`0x7B0000..0x7C0000`) de `bbs_data`, con trailer limitado a la reserva `[0x7C0000, 0x7D6000)`.
   - Vuelta `dev -> 1.19.0-ztc.1` por MCUboot: arranque limpio con `ZBBS V4.3`, `A791369E...` y ACL intactos.
 - **Operación BBS y exclusión OTA (`start ota` / `stop ota`)**: probados `mc.bbs.reset` (aviso), `mc.bbs.reset confirm` (`reset-ok`), `mc.bbs.enable on/off`, `mc.bbs.repair` (`repaired err=0`) y arranque del SoftAP Wi-Fi OTA (`http://192.168.100.1/update`): durante OTA activa `mc.bbs.status` pasa a `state=ota` y `mc.bbs.repair`/`mc.bbs.reset confirm` devuelven `Error: busy (ota)`; `stop ota` reanuda la BBS en `state=online`.
+- **Migración en vivo y subida real HTTP Wi-Fi AP OTA (`ZephCore-OTA`)**:
+  - Al actualizar en vivo de `8b1b2d46` a `839761ba`, `wall.dat` migró automáticamente al formato compactado (`used=60 -> 52 KiB`) y `users.dat` (`64 -> 128`) superó `mc.bbs.repair` (`err=0`) conservando los datos previos.
+  - Con BBS poblada (`p=11`, `52/4800 KiB`, `full=2465 idx=4096`) y `start ota` activo, la subida por navegador de `heltec_wifi_lora32_v3` (`bbs_internal_8`) fue rechazada por `ZTCOTA1:` (`Error: FAIL`, HTTP 400, sin reinicio); la subida de `heltec_wifi_lora32_v43` (`bbs_internal_16`) completó al 100 %, reinició por MCUboot, confirmó la imagen y reanudó `ZBBS V4.3` con clave `A791369E...`, radio `869.618,62.5,7,6`, 2 entradas ACL y `p=11` mensajes intactos (`state=online`).
 - **Corrupción deliberada y recuperación**: tras corromper los 2 superbloques LittleFS (`8 KiB` en `0x310000`), el repetidor arrancó con identidad intacta, diagnosticó `mount-failed err=-14` y volvió a `state=online` (`56/4800KiB`) mediante `mc.bbs.reset confirm` + `mc.bbs.enable on`. (Corromper solo 4 KiB en `0x310000` recuperó automáticamente desde el segundo superbloque en `0x311000`.)
 - **Cambio de rol (`Repetidor -> Companion -> Repetidor`)**: Companion (`ZephCore Companion`, CDC-ACM) arrancó sin formatear volúmenes y devolvió el chip al modo descarga con `start dfu`; al volver a flashear el repetidor `bbs_internal_16`, `ZBBS V4.3`, `A791369E...`, ACL y `mc.bbs.status` (`online`, `56/4800KiB`) continuaron intactos.
 
 ### Pendiente exclusivamente en hardware real y CI final
 
-- Subida HTTP real por navegador/Wi-Fi AP (`ZephCore-OTA`) en Heltec V4.3 (incluyendo rechazo negativo `ZTCOTA1:` de otra placa) y pruebas con volumen BBS poblado/lleno (90 % y pines).
+- Pruebas físicas en Heltec V4.3 con volumen BBS lleno al 90 % y rotación respetando mensajes fijados.
 - Auditoría de bootloaders reales en ProMicro (Adafruit DFU single-bank / dual-bank, GDFU, retorno a imágenes `> 0xa8000`).
 - Pruebas físicas de QSPI en ThinkNode M1 (archivo testigo fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación en `repair`/`reset`/`compact`).
-- Ejecución de CI en GitHub Actions (`tests.yml` con `--sanitize` Linux/LSan y `build.yml` con la matriz completa QSPI) y medición de pila/consumo en laboratorio.
+- Resolver fallo preexistente `ZTC-BBS-037` en `tests.yml` (`--sanitize` GCC 14 Linux), ejecutar CI completa y medir pila/consumo en laboratorio.
