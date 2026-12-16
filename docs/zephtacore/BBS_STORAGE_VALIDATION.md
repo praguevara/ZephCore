@@ -1,9 +1,10 @@
 # Entrega y estado de validación de almacenamiento BBS
 
-Rama `codex/bbs-safe-storage` rebasada sobre `dev` (`f62a933d`, incluyendo MeshBench).
+Rama `dev` (integrada desde `codex/bbs-safe-storage`).
 Referencia publicada `1.19.0-ztc.1` en `3ab96427`. Se han cerrado los hallazgos de revisión
-R02–R12 y ejecutado las pruebas de host, empaquetado, compilación y simulación MeshBench;
-la validación en placas físicas de laboratorio sigue pendiente.
+R02–R12 y ejecutado las pruebas de host, empaquetado, compilación comparativa, simulación
+MeshBench y la validación USB inicial en **Heltec V4.3** física; siguen pendientes la subida
+HTTP sobre Wi-Fi AP en V4.3 y las pruebas físicas de ProMicro y ThinkNode M1.
 Consultar [ztc ADR 0042](../adr/ztc/0042-bbs-safe-storage.md) para los límites físicos,
 [BBS_SAFE_STORAGE_PLAN.md](BBS_SAFE_STORAGE_PLAN.md) para el plan inicial y
 [SIMULATION_ALTERNATIVES.md](SIMULATION_ALTERNATIVES.md) para las alternativas de simulación y banco HIL.
@@ -148,8 +149,34 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 | `promicro_sx1262` repetidor estándar | 346,940 B | 108,708 B | `0x7ab3c < 0xd0000` (OK) |
 | `promicro_sx1262` repetidor `bbs_lite.conf` (experimental) | 386,376 B | 119,972 B | `0x84548 < 0xa8000` (OK) |
 | `thinknode_m1` repetidor QSPI (`zephtacore`) | 435,748 B | 176,492 B | `0x90624 < 0xd0000` (OK) |
-| `heltec_wifi_lora32_v43` repetidor estándar (sysbuild) | 961,940 B (962,108 B firmada) | 301,352 B (`dram0_0_seg`) | límite 8,146,944 B (OK) |
-| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | 1,038,756 B (1,038,924 B firmada) | 348,304 B (`dram0_0_seg`, 91.50%) | límite 3,145,728 B (OK) |
+| `heltec_wifi_lora32_v43` repetidor estándar (sysbuild) | 961,972 B (962,140 B firmada) | 301,352 B (`dram0_0_seg`, 79.16 %) | límite 8,146,944 B (OK, `ZTCOTA1:` en `0xdd41e`) |
+| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | 1,038,788 B (1,038,956 B firmada) | 348,304 B (`dram0_0_seg`, 91.50 %) | límite 3,145,728 B (OK, `ZTCOTA1:` en `0xf0009`) |
+| `heltec_wifi_lora32_v43` companion (`zephtacore`, sysbuild) | 1,101,812 B (1,101,980 B firmada) | 297,928 B (`dram0_0_seg`, 78.26 %) | límite 8,146,944 B (OK) |
+| `heltec_wifi_lora32_v43` + `bbs_internal_16.conf` + `bbs_feeds.conf` (sin `zephtacore.conf`) | 1,112,980 B (1,113,148 B firmada) | 373,664 B (`dram0_0_seg`, 98.16 %) | límite 3,145,728 B (OK); con `zephtacore.conf` desborda DRAM por `9,536 B` |
+| `heltec_wifi_lora32_v3` `bbs_internal_8.conf` (experimental, sysbuild) | 1,038,260 B (1,038,428 B firmada) | 361,440 B (`dram0_0_seg`, 94.95 %) | límite 2,097,152 B (OK tras exigir `CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM` en `RepeaterBbs.cpp`) |
+| `xiao_esp32s3` `bbs_internal_4.conf` (experimental, sysbuild) | 946,996 B (947,164 B firmada) | 305,144 B (`dram0_0_seg`, 80.16 %) | límite 1,572,864 B (OK) |
+| `xiao_esp32c3` `bbs_internal_4.conf` (experimental, sysbuild) | 950,500 B (950,668 B firmada) | 303,680 B (`dram0_0_seg`, 84.31 %) | límite 1,572,864 B (OK) |
+| `xiao_esp32c6` `bbs_internal_4.conf` (experimental, sysbuild) | — (1,033,180 B firmada) | — | límite 1,572,864 B (OK) |
+| `promicro_lr2021` repetidor `bbs_lite.conf` (experimental) | 359,080 B | 119,972 B | `0x7daa8 < 0xa8000` (OK, `sd-req=[0x00B6]`) |
+| `t1000_e` repetidor `bbs_lite.conf` (experimental) | 355,324 B | 121,188 B | `0x7dbfc < 0xa8000` (OK, `sd-req=[0x0123]`) |
+
+Hallazgos cerrados durante la matriz de compilación:
+- **Heltec V3 (`RepeaterBbs.cpp`)**: `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` queda `=y` en ESP32-S3 aunque no exista PSRAM (`CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM` desactivado), enviando `.ext_ram.bss.bbs_index` a `IDT_LIST` (+8,216 B de desbordamiento). Corregido exigiendo ambos símbolos (`IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM)`).
+- **`ZTCOTA1:` (`wifi_ota.c`)**: `ld --gc-sections` descartaba `ztc_ota_self_tag` al tener solo `__attribute__((used))` sin referencia en código. Corregido leyendo los campos esperados mediante `const struct ztc_ota_tag *volatile`.
+- **Pruebas negativas de enlace**: con reserva `bbs_data` ampliada (`EXTRA_DTC_OVERLAY_FILE`), ESP32-S3 falla por `bbs_reservation.ld` (`Firmware overlaps the BBS reservation`) y `promicro_sx1262` falla con `section 'text' will not fit in region 'FLASH' (overflowed by 214344 bytes)`.
+
+### Comparativa convencional `1.19.0-ztc.1` (`3ab96427`) vs `dev`
+
+| Placa / Rol | `1.19.0-ztc.1` Flash / RAM | `dev` Flash / RAM | Delta |
+|---|---:|---:|---|
+| `heltec_wifi_lora32_v43` rep (`zephtacore`) | 961,916 B firmada / 300,864 B | 962,140 B firmada / 301,352 B | +224 B / +488 B |
+| `heltec_wifi_lora32_v43` comp (`zephtacore`) | 1,101,756 B firmada / 297,784 B | 1,101,980 B firmada / 297,928 B | +224 B / +144 B |
+| `promicro_sx1262` rep (`zephtacore`) | 346,340 B / 108,305 B | 346,932 B / 108,721 B | +592 B / +416 B (`0x7ab3c`) |
+| `promicro_sx1262` comp (`zephtacore`) | 470,164 B / 231,989 B | 471,616 B / 232,453 B | +1,452 B / +464 B (`0x99250`) |
+| `thinknode_m1` rep (`zephtacore`, QSPI BBS) | 357,364 B / 113,205 B | 435,732 B / 176,552 B | +78,368 B / +63,347 B (`0x90624`) |
+| `thinknode_m1` comp (`zephtacore`) | 485,148 B / 236,929 B | 486,592 B / 237,393 B | +1,444 B / +464 B (`0x9ccd0`) |
+| `heltec_t114` rep (`zephtacore`, control) | 350,276 B / 116,392 B | 350,868 B / 116,808 B | +592 B / +416 B (`0x7ba98`) |
+| `heltec_t114` comp (`zephtacore`, control) | 474,932 B / 209,532 B | 476,312 B / 209,996 B | +1,380 B / +464 B (`0x9a49c`) |
 
 ### Simulación MeshBench (`rak4631` en Renode)
 
@@ -163,9 +190,20 @@ Ejecutado directamente con `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`) d
 - **Aislamiento de particiones verificado byte a byte**: `bbs_data` (`[0x310000, 0x7C0000)`, 1200 sectores de 4 KiB), `NVS` (`0xF9C000`) y `LittleFS` (`0xFA0000`) permanecieron **100 % idénticos** tras la actualización de MCUboot; en el arranque inicial Zephyr inicializó `NVS` y formateó `littlefs/` en `0xFA0000` sin tocar `bbs_data`.
 - **Límite de QEMU en V4.3**: el CLI completo de la aplicación Zephyr no llegó a responder en QEMU porque `heltec_wifi_lora32_v43` usa `usb_serial_jtag` (stub sin salida en QEMU) y la inicialización de Quad PSRAM (`E (quad_psram)`) + calibración WiFi PHY (`PHY: error: pll_cal exceeds 2ms!!!`) + SX1262 sin modelo SPI conectado impiden alcanzar el prompt incluso desactivando WiFi/PSRAM o pasando `-m 2M` (que rompe la verificación de `slot0` en MCUboot). La prueba interactiva de `mc.bbs.*` y WiFi HTTP OTA sigue requiriendo V4.3 física.
 
-### Pendiente exclusivamente en hardware real
+### Validación en hardware físico Heltec V4.3 (`MAC f8:5b:1b:a5:f8:48`, Flash 16 MiB Boya, 2 MB PSRAM)
 
-- Doble ciclo OTA consecutivo en Heltec V4.3 física (desde `1.19.0-ztc.1` y entre builds nuevos, con WiFi OTA y reserva interna activa/llena).
+- **Restauración desde mapa experimental de `dev`**: la placa tenía MCUboot del 7 dic (`slot1=0x5d0000`, `bbs=0xb90000`) con `ZBBS V4.3` y clave `A791369E...`. Se restauró por USB (`esptool`) el MCUboot histórico (`3ab96427`, `slot1=0x7d6000`) conservando `NVS` (`0xF9C000`) y `LittleFS` (`0xFA0000`); arrancó con identidad, radio `869.618,62.5,7,6` y 2 entradas ACL intactas.
+- **Actualizaciones MCUboot reales (`slot1 -> slot0`, `OVERWRITE_ONLY_FAST`)**:
+  - `1.19.0-ztc.1 -> dev (bbs_internal_16.conf)`: identidad, ACL y `prefs.json` conservados; con `cfg=1` y `bbs_data` virgen (`0x310000`) el repetidor arrancó sin autoformatear ni reiniciar (`mc.bbs.status`: `full /bbs cfg=1 state=mount-failed err=-14 ... mc.bbs.reset`, `mc.bbs.stats`: `Error: BBS off; mc.bbs.status`).
+  - Segundo ciclo `dev -> dev` con BBS activa (`56/4800KiB`, `u=0 b=4`): lectura directa por `esptool` confirmó **0 sectores cambiados** en cabecera (`0x310000..0x330000`) y cola (`0x7B0000..0x7C0000`) de `bbs_data`, con trailer limitado a la reserva `[0x7C0000, 0x7D6000)`.
+  - Vuelta `dev -> 1.19.0-ztc.1` por MCUboot: arranque limpio con `ZBBS V4.3`, `A791369E...` y ACL intactos.
+- **Operación BBS y exclusión OTA (`start ota` / `stop ota`)**: probados `mc.bbs.reset` (aviso), `mc.bbs.reset confirm` (`reset-ok`), `mc.bbs.enable on/off`, `mc.bbs.repair` (`repaired err=0`) y arranque del SoftAP Wi-Fi OTA (`http://192.168.100.1/update`): durante OTA activa `mc.bbs.status` pasa a `state=ota` y `mc.bbs.repair`/`mc.bbs.reset confirm` devuelven `Error: busy (ota)`; `stop ota` reanuda la BBS en `state=online`.
+- **Corrupción deliberada y recuperación**: tras corromper los 2 superbloques LittleFS (`8 KiB` en `0x310000`), el repetidor arrancó con identidad intacta, diagnosticó `mount-failed err=-14` y volvió a `state=online` (`56/4800KiB`) mediante `mc.bbs.reset confirm` + `mc.bbs.enable on`. (Corromper solo 4 KiB en `0x310000` recuperó automáticamente desde el segundo superbloque en `0x311000`.)
+- **Cambio de rol (`Repetidor -> Companion -> Repetidor`)**: Companion (`ZephCore Companion`, CDC-ACM) arrancó sin formatear volúmenes y devolvió el chip al modo descarga con `start dfu`; al volver a flashear el repetidor `bbs_internal_16`, `ZBBS V4.3`, `A791369E...`, ACL y `mc.bbs.status` (`online`, `56/4800KiB`) continuaron intactos.
+
+### Pendiente exclusivamente en hardware real y CI final
+
+- Subida HTTP real por navegador/Wi-Fi AP (`ZephCore-OTA`) en Heltec V4.3 (incluyendo rechazo negativo `ZTCOTA1:` de otra placa) y pruebas con volumen BBS poblado/lleno (90 % y pines).
 - Auditoría de bootloaders reales en ProMicro (Adafruit DFU single-bank / dual-bank, GDFU, retorno a imágenes `> 0xa8000`).
 - Pruebas físicas de QSPI en ThinkNode M1 (archivo testigo fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación en `repair`/`reset`/`compact`).
-- Compilación adicional de placas P1/P2 (`promicro_lr2021`, `rak4631`, `t1000_e`, Heltec V3 8 MiB, XIAO S3/C3/C6 4 MiB) y medición de pila/consumo en laboratorio.
+- Ejecución de CI en GitHub Actions (`tests.yml` con `--sanitize` Linux/LSan y `build.yml` con la matriz completa QSPI) y medición de pila/consumo en laboratorio.

@@ -493,6 +493,39 @@ window.ZEPHTACORE_COMMANDS = [
   },
 
   {
+    name: "mc.bbs.status",
+    category: "meshcore",
+    type: "report",
+    params: "",
+    default: "-",
+    desc: "Muestra disponibilidad, capacidad y último error de almacenamiento del BBS. Solo repetidor con BBS.",
+    descEn: "Show BBS availability, capacity and last storage error. BBS-enabled repeaters only.",
+    example: "mc.bbs.status",
+    tags: ["meshcore", "bbs", "repetidor"]
+  },
+  {
+    name: "mc.bbs.repair",
+    category: "meshcore",
+    type: "action",
+    params: "",
+    default: "-",
+    desc: "Verifica el almacenamiento del BBS y reconstruye sus índices con el servicio detenido.",
+    descEn: "Verify BBS storage and rebuild indexes while the service is stopped.",
+    example: "mc.bbs.repair",
+    tags: ["meshcore", "bbs", "repetidor"]
+  },
+  {
+    name: "mc.bbs.reset",
+    category: "meshcore",
+    type: "action",
+    params: "confirm",
+    default: "-",
+    desc: "Borra los datos del BBS y desactiva la sincronización (requiere confirm). Conserva el resto del nodo.",
+    descEn: "Erase BBS data and disable sync (requires confirm). Preserves node identity and settings.",
+    example: "mc.bbs.reset confirm",
+    tags: ["meshcore", "bbs", "repetidor"]
+  },
+  {
     name: "mc.bbs.enable",
     category: "meshcore",
     type: "setting",

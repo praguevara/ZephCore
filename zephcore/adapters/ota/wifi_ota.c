@@ -246,9 +246,14 @@ static int upload_handler(struct http_client_ctx *client,
 			flash_ctx_initialized = true;
 			total_bytes_received = 0;
 #if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT)
-			ztc_ota_scan_init(&ota_scan,
-					  (uint32_t)PARTITION_SIZE(slot0_partition),
-					  CONFIG_BOARD);
+			const struct ztc_ota_tag *volatile self_tag = &ztc_ota_self_tag;
+			const struct ztc_ota_tag *tag = self_tag;
+			const uint32_t expected_slot0 =
+				(uint32_t)tag->slot0_le[0] |
+				((uint32_t)tag->slot0_le[1] << 8) |
+				((uint32_t)tag->slot0_le[2] << 16) |
+				((uint32_t)tag->slot0_le[3] << 24);
+			ztc_ota_scan_init(&ota_scan, expected_slot0, tag->board);
 #endif
 			LOG_INF("OTA upload started");
 		}

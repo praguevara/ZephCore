@@ -95,7 +95,8 @@ public:
 		size_t total = 0;
 		while (ok && total < len) {
 			ssize_t r;
-#if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
+	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
 			/* Flash I/O must not depend on external RAM while the cache is off. */
 			if (out == &scratch()) {
 				uint8_t buf[256];
@@ -123,7 +124,8 @@ public:
 	bbs::BoardScratch &scratch() override
 	{
 		static bbs::BoardScratch workspace
-#if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
+	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
 			__attribute__((section(".ext_ram.bss.bbs_index")))
 #endif
 			;
@@ -323,7 +325,8 @@ private:
 		const Parts *parts = (const Parts *)ctx;
 
 		for (int i = 0; i < 2; i++) {
-#if IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
+	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
 			if (i == 1 && parts->shared) {
 				uint8_t buf[256];
 				for (size_t pos = 0; pos < parts->len[i]; pos += sizeof(buf)) {
