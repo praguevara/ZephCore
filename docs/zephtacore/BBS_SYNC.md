@@ -1,0 +1,101 @@
+# Sincronización entre BBS sobre LoRa
+
+Documentación técnica del protocolo de sincronización entre repetidores BBS de ZephtaCore, implementada en [RepeaterBbsSync.cpp](../../zephcore/app/RepeaterBbsSync.cpp) y [BbsSync.h](../../zephcore/helpers/bbs/BbsSync.h).
+
+---
+
+## 1. Modelo general
+
+La sincronización entre BBS sigue un modelo **peer-to-peer por extracción (*pull* / anti-entropía)** y **por tablón compartido**. No utiliza *push* inmediato ni difusión ciega a toda la malla.
+
+- Cada nodo solo intercambia datos con **pares autorizados explícitamente** (`mc.bbs.sync.peer.add`), configurables hasta un máximo de **4 enlaces par-tablón** (`bbs::SYNC_LINKS`).
+- Cada enlace asocia una **clave pública BBS remota** con un **tablón compartido local** identificado por un **ID de 128 bits** (`bbs::SHARED_ID_SIZE`).
+- Los tablones compartidos se asignan a partir del identificador local `#128` para distinguirlos de los tablones locales (`1..4`).
+
+### Qué se sincroniza y qué no
+
+| Incluido en la sincronización | Excluido (estrictamente local) |
+|---|---|
+| Publicaciones de tablones compartidos (ventana de los **32** registros más recientes, `bbs::SHARED_POSTS`) | Correo privado |
+| Retiradas de autor (*tombstones*, [ztc ADR 0041](../adr/ztc/0041-bbs-shared-withdrawal.md)) | Usuarios y permisos de acceso |
+| Alias visible, texto UTF-8 válido y marca temporal de cada publicación | Tablones locales (`1..4`), muro, encuestas y juegos |
+| | Ocultación local por moderación de SysOp |
+
+---
+
+## 2. Seguridad, identidad y claves de publicación
+
+- **Identidad secundaria dedicada:** cada BBS genera su propia identidad criptográfica independiente de la identidad de radio del repetidor (`mc.bbs.sync.key`, `_bbs_id`).
+- **Secreto compartido y cifrado:** para cada par válido (`_bbs_id.calcSharedSecret(link.secret, key)`), las tramas viajan dentro de un datagrama MeshCore cifrado (`PAYLOAD_TYPE_REQ` o `PAYLOAD_TYPE_RESPONSE`).
+- **Autenticación e integridad (HMAC):** cada trama incluye una etiqueta **HMAC-SHA256 truncada a 16 bytes** (`TAG = 16`) calculada sobre el dominio `"ZephtaCore/BBS-sync/v1"`, tipo de paquete, clave pública origen, clave pública destino, cabecera y cuerpo.
+- **Anti-replay:** cada petición incluye un **nonce aleatorio de 7 bytes** (distinto de cero). Los nodos recuerdan el último `nonce` procesado por enlace (`last_rx_nonce`) para evitar duplicar respuestas.
+- **Clave única de publicación (`SharedKey` = 40 B):** cada entrada compartida se identifica por `(counter: uint64_t, origin: uint8_t[32])`.
+- **Reincorporación segura tras `mc.bbs.reset confirm` (R06):** el campo `origin` de las publicaciones nuevas se mantiene separado de la identidad de radio del nodo, evitando colisiones de identificadores con copias antiguas que aún conserven otros pares cuando un nodo restablece su BBS y vuelve a unirse con `mc.bbs.sync.board.join`.
+
+---
+
+## 3. Protocolo `ZS` v1 paso a paso
+
+Formato binario de trama (`bbs::sync::FRAME = 140 B`):
+
+- **Cabecera (`HEADER = 28 B`):** magic `'Z'`, `'S'`, versión `1`, operación `Op` (`1..5`), longitud útil `length` (`0..96`), `nonce` (7 B) e ID de tablón compartido (16 B).
+- **Cuerpo (`MAX_BODY = 96 B`):** carga útil específica de cada operación.
+- **Etiqueta (`TAG = 16 B`):** HMAC-SHA256.
+
+Secuencia de intercambio para cada enlace:
+
+1. **`Discover` (`ROUTE_TYPE_FLOOD` / `TRANSPORT_FLOOD`) → `Route` (`ROUTE_TYPE_DIRECT`)**
+   - Si el nodo iniciador no conoce ruta directa (`path_len == OUT_PATH_UNKNOWN`), envía un `Discover` en *flood*.
+   - El par responde con `Route` en **directo** devolviendo la lista inversa de saltos recorridos. A partir de ese instante, la ruta se comparte entre todos los enlaces que apuntan a la misma identidad remota y **todo el tráfico posterior viaja en `ROUTE_TYPE_DIRECT`**.
+2. **`Summary` (directo)**
+   - El iniciador solicita el **resumen SHA-256 (16 B)** de la lista canónica descendente de claves (`SharedKey`) del tablón.
+   - Si el resumen coincide con el local, **el ciclo termina inmediatamente (`ok`, sin transferir publicaciones)**.
+3. **`Page` (directo)**
+   - Si los resúmenes difieren, el iniciador pide páginas de claves en orden descendente usando un cursor (`PAGE_KEYS = 2` claves por trama) y marca en una máscara de bits (`wanted`) las claves que no tiene localmente.
+4. **`Post` (directo)**
+   - Descarga únicamente las publicaciones marcadas en `wanted`.
+   - Si la publicación codificada (`timestamp` 4 B + longitudes + autor + texto) supera `MAX_BODY - 1` (`95 B`), se transfiere en **fragmentos consecutivos** (`data[KEY] = 0` inicial, `1` continuación) hasta completar la longitud total indicada en el primer byte de la respuesta.
+
+---
+
+## 4. Temporización, presupuesto de aire y prioridad
+
+La máquina de estados (`bbsSyncLoop` / `bbsSyncDeadline`) está diseñada para proteger la malla LoRa frente a saturación:
+
+| Parámetro | Valor en código | Comportamiento |
+|---|---|---|
+| `AIRTIME_SCALE` | `1000` (**0,1 %** de aire) | Tras cada trama enviada, bloquea el siguiente envío de sincronización durante `airtime × 1000` (`radio_due`). |
+| `SWEEP_MS` | `5 min` (`300 000 ms`) | Espera mínima entre comprobaciones `Summary` sobre un mismo enlace, tanto tras éxito como tras error. |
+| `DISCOVERY_MS` | `15 min` (`900 000 ms`) | Cadencia mínima entre envíos `Discover` en *flood* hacia una misma identidad remota. |
+| `TRANSIT_MS` | `30 s + 2 × airtime_max × 1000` | *Timeout* máximo esperando respuesta de un par. Al vencer, marca `peer timeout` y borra la ruta (`OUT_PATH_UNKNOWN`). |
+| Prioridad de cola | `5` (mínima) | Solo transmite cuando `_mgr->getOutboundTotal() == 0` y `!_radio->isTxActive()`. |
+
+### Impacto real del preset de radio
+
+Debido al presupuesto del 0,1 % (`AIRTIME_SCALE = 1000`), el tiempo entre tramas depende directamente del ancho de banda y SF configurados:
+
+- **`869.618,62.5,7,6`:** una trama ocupa ~`287 ms` de aire → espera entre tramas de **~4 min 47 s** (una convergencia completa multi-trama puede requerir ~25–35 min).
+- **`869.618,500,7,5`:** una trama ocupa ~`31–49 ms` de aire → espera entre tramas de **~31–49 s** (validado en laboratorio: `82 s` para recibir 1 publicación y `262 s` para la convergencia bidireccional completa).
+
+---
+
+## 5. Comandos administrativos (`mc.bbs.sync.*`)
+
+Referencia completa en [CLI_commands.md](../CLI_commands.md):
+
+- `mc.bbs.sync.key`: muestra la clave pública BBS del nodo (64 hex).
+- `mc.bbs.sync.board.add <nombre>`: crea un nuevo tablón compartido (`#128+`) y devuelve su ID de 128 bits (32 hex).
+- `mc.bbs.sync.board.join <id-32-hex> <nombre>`: une el nodo a un tablón compartido existente.
+- `mc.bbs.sync.board <num>`: consulta el ID compartido de un tablón local.
+- `mc.bbs.sync.peer.add <num-tablón> <clave-64-hex>`: autoriza a un par remoto en ese tablón (hasta 4 ranuras).
+- `mc.bbs.sync.peer.remove <num-tablón> <clave-64-hex>`: revoca el enlace con ese par.
+- `mc.bbs.sync.peer <slot>`: muestra el enlace configurado en una ranura (`1..4`).
+- `mc.bbs.sync.enable [on|off]`: activa o pausa la sincronización.
+- `mc.bbs.sync.status`: muestra estado (`sync=on|off`, `peers`, último `ok`, último `error`, tramas `tx`, `air` acumulado y escrituras `disk`).
+
+---
+
+## 6. Notas operativas y hallazgos de laboratorio
+
+- **Airtime acumulado y `bbsSyncReset()`:** en pruebas reales sobre ThinkNode M1 (`mc.bbs.reset confirm` seguido de `mc.bbs.enable on` y `mc.bbs.sync.enable on`) se observó que `bbsSyncReset()` reinicia `link.next = 0` y `link.path_len = OUT_PATH_UNKNOWN`, pero **no reinicia `link.discover_after`**, por lo que si el nodo había enviado un `Discover` recientemente, debe agotar el *cooldown* restante de `DISCOVERY_MS` (15 min) antes de volver a descubrir la ruta.
+- **Estado `error=send` transitorio:** cuando una respuesta `reply` intenta enviarse antes de disponer de una ruta directa válida (o si la cola/datagrama falla en ese tick), `mc.bbs.sync.status` puede mostrar `error=send` hasta el siguiente ciclo completado con éxito.

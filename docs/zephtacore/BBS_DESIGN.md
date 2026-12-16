@@ -409,3 +409,5 @@ For the pilot, use three LoRa nodes with only A–B and B–C authorized. Pause 
 it and compare the retained posts across the three boards. Check local hiding on B and peer revocation once
 the nodes converge. Record `mc.bbs.sync.status` before and after the exchange, and compare the response latency
 of an ordinary BBS read with and without a backlog. Use the same radio preset for both measurements.
+
+Para el detalle del protocolo binario `ZS` v1, claves, HMAC, reglas de tiempo de aire (`AIRTIME_SCALE`, `SWEEP_MS`, `DISCOVERY_MS`) y hallazgos operativos, ver [BBS_SYNC.md](BBS_SYNC.md).

@@ -218,6 +218,18 @@ Ejecutado directamente con `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`) d
   - Exclusión entre mantenimiento: durante `mc.bbs.repair` activo (`state=repairing`), `mc.bbs.reset` devolvió `Error: busy (repairing)`; al finalizar `mc.bbs.repair` devolvió `repaired err=0`.
   - `mc.bbs.reset` mostró aviso y `mc.bbs.reset confirm` limpió solo `/ext/bbs` (`state=reset-ok`) sin formatear `/ext`: al reactivar con `mc.bbs.enable on`, el volumen conservó los `80 KiB` previos ajenos a la BBS (`p=0`, `state=online`) y se dejó apagada (`mc.bbs.enable off`).
 
+### Sincronización LoRa real (Heltec V4.3 ↔ ThinkNode M1)
+
+- **Configuración temporal de RF:** `869.618,500,7,5` en ambos nodos (`set tx 10` en M1), ya que en `62.5 kHz` cada trama `Discover` (`287 ms` de aire) impone ~4 min 47 s de espera por `AIRTIME_SCALE = 1000`.
+- **Convergencia bidireccional (`128:LabSync`, ID `eed067fd465039961f98bb352e2a8e60`):**
+  - La Heltec V4.3 recibió el mensaje #1 publicado desde el ThinkNode M1 en `82 s` (`ok=3s ago`, `error=-`, `tx=4`, `air=142ms`).
+  - El ThinkNode M1 convergió al mensaje #2 publicado desde la Heltec V4.3 en `262 s` (`128:LabSync(2)` confirmado en ambos nodos).
+- **Prueba R06 tras `mc.bbs.reset confirm` en M1:**
+  - `mc.bbs.reset confirm` → `state=reset-ok` → `mc.bbs.enable on` → `mc.bbs.sync.board.join` (`#128`) → `peer.add` → `sync.enable on` completaron sin error (sin el bloqueo permanente anterior).
+  - La convergencia RF tras el reset no llegó a completarse en la ventana de `420 s`: se detectó que `bbsSyncReset()` no reinicia `link.discover_after` (M1 tuvo que agotar `213 s` del *cooldown* de `15 min` antes de transmitir) y la V4.3 sufrió un reinicio inesperado a los `248 s` (además de requerir reconexión física USB en macOS para recuperar `usb_serial_jtag` tras `reboot` por software).
+- **Documentación y suites añadidas:** protocolo completo en [BBS_SYNC.md](BBS_SYNC.md); suites automatizadas en `tests/meshbench/test_bbs.py` (7 casos multi-nodo en Renode `RAK4631`) y `tests/meshbench/test_esp32s3_mcuboot.py` (aislamiento de `bbs_data`/`NVS`/`LittleFS` en MCUboot QEMU ESP32-S3).
+- **Restauración:** ambos nodos devueltos a `869.618,62.5,7,6` (`tx=22` y `mc.bbs.enable off` en M1; par eliminado y `sync=off` en V4.3 conservando `1:General(11)`).
+
 ### Pendiente exclusivamente en hardware real y CI final
 
 - Pruebas físicas en Heltec V4.3 con volumen BBS lleno al 90 % y fijado (`/sys pin` por DM desde otro nodo).

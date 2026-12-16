@@ -24,10 +24,12 @@ Referencias principales:
   - Auditar bootloaders reales desplegados (Adafruit DFU single-bank / dual-bank / GDFU) y zonas temporales en UF2, DFU BLE y web flasher.
   - Probar retorno desde `bbs_lite` a imágenes convencionales `> 0xa8000` sin perder el arranque ni el volumen.
 - [ ] **Pruebas multiequipo y clientes físicos** (2 repetidores + Companion real `T1000-E` / móvil / web):
-  - Sincronización entre 2 BBS autorizadas, desconexión y convergencia (`shared` 32 posts); reincorporación (`board.join`) tras `mc.bbs.reset confirm`.
-  - Retirada de publicaciones compartidas desde origen y recuperación de ruta tras caída de salto intermedio (`ACK` + `PATH`).
-  - Verificar que con acceso `private` no se emiten resúmenes/anuncios a `Public` y medir tiempo de aire de `daily`/`news`.
-  - Flujos BLE físicos completos en las 4 interfaces (terminal, web, móvil y módem `bbs_modem.conf`) más salas (`mc.room`).
+  - [x] Sincronización bidireccional básica entre 2 BBS autorizadas por LoRa real (validada entre Heltec V4.3 ↔ ThinkNode M1 en `869.618,500,7,5`: `82 s` / `262 s`, `128:LabSync(2)` en ambos).
+  - [ ] Reincorporación (`board.join`) y convergencia tras `mc.bbs.reset confirm` (R06): `reset` + `board.join` OK en M1, pero la convergencia RF quedó interrumpida por `link.discover_after` no limpiado en `bbsSyncReset()` y un reinicio inesperado de V4.3 a los `248 s`. Cubierta también en `tests/meshbench/test_bbs.py` (`bbs_sync_reset_rejoin`).
+  - [ ] Limpiar `link.discover_after = 0` en `bbsSyncReset()` (`zephcore/app/RepeaterBbsSync.cpp`) para evitar esperas de hasta `15 min` tras `reset` + `board.join`.
+  - [ ] Investigar el reinicio inesperado de Heltec V4.3 observado durante sincronización tras reset de par (y comportamiento de `usb_serial_jtag` en macOS tras `reboot` por software).
+  - [ ] Retirada de publicaciones compartidas desde origen, recuperación de ruta tras caída de salto intermedio y `private` sin fugas a `Public` (cubiertas en `tests/meshbench/test_bbs.py`; pendiente validar en CI/MeshBench y/o 3 nodos físicos).
+  - [ ] Flujos BLE físicos completos en las 4 interfaces (terminal, web, móvil y módem `bbs_modem.conf`) más salas (`mc.room`).
 - [ ] **Otras placas con reserva interna (solo si se decide promocionarlas; si no, siguen como repetidor estándar)**:
   - `Heltec V3` (8 MiB, `bbs_internal_8`) y ESP32 4 MiB (`XIAO S3/C3/C6`, `bbs_internal_4`).
   - `RAK4631` (`bbs_lite`) y resto de ESP32 16 MiB (`Heltec V4`, `Station G2`, `ThinkNode M9`, `Meshnology W12`).

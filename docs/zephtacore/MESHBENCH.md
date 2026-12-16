@@ -336,6 +336,41 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * **Extended 10-round soak (`task-627`, `ZTC_SOAK=true`):** `test_relay[soak]` -> `1 passed` (`424.16s`).
 * **HIL & host checks:** `test_hil.py` -> `2 skipped in 0.01s` (physical hardware runs pending); `board_manifest.py check` (`47 manifests, 0 errors`), `tests/harness_tests` (`3 OK`), `tests/web/*.test.*` (`133 pass`), `actionlint` OK. *(Note: `python3 tests/run.py run --sanitize` crashes on macOS Apple Silicon inside `zephcore_unit --list` with `SIGABRT`; `--sanitize` runs on Ubuntu CI.)*
 
+### BBS multi-node and ESP32-S3 MCUboot suites (`test_bbs.py`, `test_esp32s3_mcuboot.py`)
+
+`tests/meshbench/test_bbs.py` extends the Renode (`RAK4631`) suite to cover BBS lifecycle, storage isolation, and multi-node LoRa sync without wearing hardware flash:
+
+* `bbs_lifecycle_isolation`: `cfg=0 state=off` default, `mc.bbs.enable on`, post persistence across CLI `reboot`, `mc.bbs.repair`, `mc.bbs.reset confirm`, and continued packet forwarding.
+* `bbs_sync_pair`: 2-node bidirectional shared-board sync (`NodeA <-> NodeB`) over virtual SX1262 (`869.618,500,7,5`).
+* `bbs_sync_reset_rejoin`: post-reset `mc.bbs.sync.board.join` recovery and 3rd post convergence without ID collisions (R06).
+* `bbs_sync_chain_3nodes`: 3-node chain (`NodeA - NodeB - NodeC`) with `A-C` blocked (`loss_db=200`), pause/resume on `NodeC`, transitive convergence, and origin withdrawal (`mc.bbs.del`) propagation.
+* `bbs_sync_route_recovery`: diamond failover when `Relay1` is cut (`loss_db=200`) and traffic shifts to `Relay2`.
+* `bbs_private_no_public_leak`: `mc.bbs.access private` emits no `Public` channel traffic on post.
+* `bbs_companion_dm` (requires `ZTC_COMPANION`): companion discovery of a BBS repeater.
+
+Build the BBS-enabled RAK4631 repeater UF2 in a seeded workspace and run:
+
+```bash
+west build -b rak4631 zephcore --pristine -d build-rak4631-bbs -- \
+  -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/zephtacore.conf" \
+  -DCONFIG_ROM_END_OFFSET=0x28000 \
+  -DCONFIG_ZEPHCORE_REPEATER_BBS=y \
+  -DCONFIG_FILE_SYSTEM_MKFS=y \
+  -DDTC_OVERLAY_FILE="boards/common/bbs_lite.overlay"
+
+export ZTC_BBS_UF2="$PWD/build-rak4631-bbs/zephyr/zephyr.uf2"
+python -m pytest -v tests/meshbench/test_bbs.py
+```
+
+`tests/meshbench/test_esp32s3_mcuboot.py` invokes MeshBench's bundled `qemu-system-xtensa` directly against a 16 MiB Heltec V4.3 `--sysbuild` flash image (`ZTC_ESP32S3_BUILD`) to verify that MCUboot `OVERWRITE_ONLY_FAST` (`slot1 -> slot0`) leaves `bbs_data` (`[0x310000, 0x7C0000)`), `NVS`, and `LittleFS` byte-identical:
+
+```bash
+export ZTC_ESP32S3_BUILD="$PWD/build-v43-rep"
+python -m pytest -v tests/meshbench/test_esp32s3_mcuboot.py
+```
+
+**Hardware still required:** real WiFi HTTP OTA (`wifi_ota.c`), BLE OTA, real USB/UF2/DFU/GDFU bootloaders, QSPI NOR power-loss recovery (`mc.bbs.repair`/`reset`), and real RF sensitivity/PA/current measurements.
+
 ### Further phases
 
 * [Roadmap, decisions and pending work](MESHBENCH_ROADMAP.md).
