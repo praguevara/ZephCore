@@ -322,7 +322,6 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   mesh::LocalIdentity _bbs_id;
   bool _bbs_id_loaded;
   bool _bbs_running;  // identity loaded and store readable
-  BbsPeer _bbs_peers[bbs::MAX_USERS];
   int _bbs_matching_peers[bbs::MAX_USERS + bbs::SYNC_LINKS];
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
   struct BbsSyncLink {
@@ -366,7 +365,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     const char* error;
     mesh::Packet* queued;
     uint8_t queued_hash[MAX_HASH_SIZE];
-  } _bbs_sync{};
+  };
 
   bool bbsSyncIsQueued(const mesh::Packet* packet) const;
   bool isAdminPacket(const mesh::Packet* packet) const override;  // ZTC
@@ -391,9 +390,22 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t bbsSyncDeadline() const { return mesh::MAINTENANCE_IDLE; }
   bool bbsSyncCommand(bool, const char*, const char*, char*, size_t) { return false; }
 #endif
+  struct BbsRam {
+    BbsPeer peers[bbs::MAX_USERS];
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+    BbsSyncState sync{};
+#endif
+    bbs::BbsStore store;
+    bbs::BbsEngine engine;
+  };
+  static BbsRam _bbs_ram;
+  BbsPeer (&_bbs_peers)[bbs::MAX_USERS];
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+  BbsSyncState& _bbs_sync;
+#endif
   bbs::Announcements _bbs_announcements;  // ZTC
-  bbs::BbsStore _bbs_store;
-  bbs::BbsEngine _bbs_engine;
+  bbs::BbsStore& _bbs_store;
+  bbs::BbsEngine& _bbs_engine;
   uint32_t _bbs_dirty_expiry;
   uint32_t _bbs_next_local_advert;
   uint32_t _bbs_next_flood_advert;

@@ -37,6 +37,13 @@ LOG_MODULE_REGISTER(zephcore_bbs, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 #define BBS_TXT_ACK_DELAY_MS     200
 #define BBS_ADVERT_STAGGER_MS    (IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM) ? 60000 : 30000)
 
+#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
+	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+#define ZTC_BBS_EXT_RAM __attribute__((section(".ext_ram.bss.bbs")))
+#else
+#define ZTC_BBS_EXT_RAM
+#endif
+
 static constexpr const char *BBS_MOUNT_POINT = IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI) ? "/ext" : "/bbs";
 static constexpr const char *BBS_ROOT = IS_ENABLED(CONFIG_ZEPHCORE_BBS_QSPI) ? "/ext/bbs" : "/bbs";
 
@@ -98,15 +105,12 @@ public:
 #if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
 	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
 			/* Flash I/O must not depend on external RAM while the cache is off. */
-			if (out == &scratch()) {
-				uint8_t buf[256];
-				r = fs_read(&f, buf, MIN(sizeof(buf), len - total));
-				if (r > 0) memcpy((uint8_t *)out + total, buf, r);
-			} else
+			uint8_t buf[256];
+			r = fs_read(&f, buf, MIN(sizeof(buf), len - total));
+			if (r > 0) memcpy((uint8_t *)out + total, buf, r);
+#else
+			r = fs_read(&f, (uint8_t *)out + total, len - total);
 #endif
-			{
-				r = fs_read(&f, (uint8_t *)out + total, len - total);
-			}
 			if (r < 0) {
 				ok = false;
 				break;
@@ -123,12 +127,7 @@ public:
 
 	bbs::BoardScratch &scratch() override
 	{
-		static bbs::BoardScratch workspace
-#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
-	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
-			__attribute__((section(".ext_ram.bss.bbs_index")))
-#endif
-			;
+		static bbs::BoardScratch workspace ZTC_BBS_EXT_RAM;
 		return workspace;
 	}
 
@@ -167,7 +166,7 @@ public:
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
 		if (!canWrite(head_len + body_len)) return false;
-		Parts parts = {{head, body}, {head_len, body_len}, body == &scratch()};
+		Parts parts = {{head, body}, {head_len, body_len}};
 		return zephcore_fs_atomic_write(full, writeParts, &parts, "bbs");
 	}
 
@@ -199,14 +198,8 @@ public:
 		if (fs_seek(&f, (off_t)offset, FS_SEEK_SET) < 0) {
 			ok = false;
 		}
-		size_t written = 0;
-		while (ok && written < len) {
-			ssize_t w = fs_write(&f, (const uint8_t *)data + written, len - written);
-			if (w <= 0) {
-				ok = false;
-				break;
-			}
-			written += (size_t)w;
+		if (ok && !writeChunked(&f, data, len)) {
+			ok = false;
 		}
 		if (ok && fs_sync(&f) < 0) {
 			ok = false;
@@ -300,6 +293,26 @@ private:
 		return true;
 	}
 
+	static bool writeChunked(struct fs_file_t *file, const void *data, size_t len)
+	{
+		const uint8_t *src = static_cast<const uint8_t *>(data);
+		size_t written = 0;
+		while (written < len) {
+#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
+	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+			uint8_t buf[256];
+			size_t chunk = MIN(sizeof(buf), len - written);
+			memcpy(buf, src + written, chunk);
+			ssize_t w = fs_write(file, buf, chunk);
+#else
+			ssize_t w = fs_write(file, src + written, len - written);
+#endif
+			if (w <= 0) return false;
+			written += (size_t)w;
+		}
+		return true;
+	}
+
 	static bool writeRecord(struct fs_file_t *file, void *ctx)
 	{
 		const auto &u = *static_cast<const RecordUpdate *>(ctx);
@@ -307,9 +320,9 @@ private:
 		struct fs_file_t source;
 		fs_file_t_init(&source);
 		if (fs_open(&source, u.path, FS_O_READ) < 0) return false;
-		const bool ok = fs_write(file, u.head, u.head_len) == (ssize_t)u.head_len &&
+		const bool ok = writeChunked(file, u.head, u.head_len) &&
 				copyRange(&source, file, u.head_len, u.offset - u.head_len) &&
-				fs_write(file, u.record, u.record_len) == (ssize_t)u.record_len &&
+				writeChunked(file, u.record, u.record_len) &&
 				copyRange(&source, file, tail, u.end - tail);
 		return fs_close(&source) == 0 && ok;
 	}
@@ -317,28 +330,13 @@ private:
 	struct Parts {
 		const void *data[2];
 		size_t len[2];
-		bool shared;
 	};
 
 	static bool writeParts(struct fs_file_t *file, void *ctx)
 	{
 		const Parts *parts = (const Parts *)ctx;
-
 		for (int i = 0; i < 2; i++) {
-#if IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM) && \
-	IS_ENABLED(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
-			if (i == 1 && parts->shared) {
-				uint8_t buf[256];
-				for (size_t pos = 0; pos < parts->len[i]; pos += sizeof(buf)) {
-					size_t len = MIN(sizeof(buf), parts->len[i] - pos);
-					memcpy(buf, (const uint8_t *)parts->data[i] + pos, len);
-					if (fs_write(file, buf, len) != (ssize_t)len) return false;
-				}
-				continue;
-			}
-#endif
-			if (parts->len[i] > 0 &&
-			    fs_write(file, parts->data[i], parts->len[i]) != (ssize_t)parts->len[i]) {
+			if (!writeChunked(file, parts->data[i], parts->len[i])) {
 				return false;
 			}
 		}
@@ -378,7 +376,7 @@ struct BotJob {
 	uint8_t reply_path_hash_size;
 };
 
-static BotJob s_bot_job;
+static BotJob s_bot_job ZTC_BBS_EXT_RAM;
 static char s_bot_result_move[24];
 static bool s_bot_result_ok;
 static bool s_ignore_bot_result;
@@ -457,6 +455,8 @@ static bool bbsMillisPassed(uint32_t target)
 }
 
 }  // namespace
+
+RepeaterMesh::BbsRam RepeaterMesh::_bbs_ram ZTC_BBS_EXT_RAM;
 
 const mesh::LocalIdentity *RepeaterMesh::getSecondaryIdentity(int slot) const
 {

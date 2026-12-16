@@ -1292,6 +1292,14 @@ RepeaterMesh::RepeaterMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Mil
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
     , _room_login_fail_limiter(4, 180)  // ZTC
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+    , _bbs_peers(_bbs_ram.peers)  // ZTC
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+    , _bbs_sync(_bbs_ram.sync)  // ZTC
+#endif
+    , _bbs_store(_bbs_ram.store)  // ZTC
+    , _bbs_engine(_bbs_ram.engine)  // ZTC
+#endif
 {
 
   _store = nullptr;

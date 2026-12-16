@@ -150,9 +150,9 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 | `promicro_sx1262` repetidor `bbs_lite.conf` (experimental) | 386,376 B | 119,972 B | `0x84548 < 0xa8000` (OK) |
 | `thinknode_m1` repetidor QSPI (`zephtacore`) | 435,748 B | 176,492 B | `0x90624 < 0xd0000` (OK) |
 | `heltec_wifi_lora32_v43` repetidor estándar (sysbuild) | 961,972 B (962,140 B firmada) | 301,352 B (`dram0_0_seg`, 79.16 %) | límite 8,146,944 B (OK, `ZTCOTA1:` en `0xdd41e`) |
-| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | 1,038,788 B (1,038,956 B firmada) | 348,304 B (`dram0_0_seg`, 91.50 %) | límite 3,145,728 B (OK, `ZTCOTA1:` en `0xf0009`) |
+| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | 1,038,788 B (1,038,956 B firmada) | 313,048 B (`dram0_0_seg`, 82.24 %, +50.5 KiB en PSRAM) | límite 3,145,728 B (OK, `ZTCOTA1:` presente; `-35,256 B` DRAM tras mover `BbsRam` a `.ext_ram.bss.bbs`) |
 | `heltec_wifi_lora32_v43` companion (`zephtacore`, sysbuild) | 1,101,812 B (1,101,980 B firmada) | 297,928 B (`dram0_0_seg`, 78.26 %) | límite 8,146,944 B (OK) |
-| `heltec_wifi_lora32_v43` + `bbs_internal_16.conf` + `bbs_feeds.conf` (sin `zephtacore.conf`) | 1,112,980 B (1,113,148 B firmada) | 373,664 B (`dram0_0_seg`, 98.16 %) | límite 3,145,728 B (OK); con `zephtacore.conf` desborda DRAM por `9,536 B` |
+| `heltec_wifi_lora32_v43` + `bbs_internal_16.conf` + `bbs_feeds.conf` + `zephtacore.conf` | — (1,183,724 B firmada) | 354,328 B (`dram0_0_seg`, 93.08 %, +51.1 KiB en PSRAM) | límite 3,145,728 B (OK tras mover `BbsRam` a PSRAM; antes desbordaba DRAM por `9,536 B`) |
 | `heltec_wifi_lora32_v3` `bbs_internal_8.conf` (experimental, sysbuild) | 1,038,260 B (1,038,428 B firmada) | 361,440 B (`dram0_0_seg`, 94.95 %) | límite 2,097,152 B (OK tras exigir `CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM` en `RepeaterBbs.cpp`) |
 | `xiao_esp32s3` `bbs_internal_4.conf` (experimental, sysbuild) | 946,996 B (947,164 B firmada) | 305,144 B (`dram0_0_seg`, 80.16 %) | límite 1,572,864 B (OK) |
 | `xiao_esp32c3` `bbs_internal_4.conf` (experimental, sysbuild) | 950,500 B (950,668 B firmada) | 303,680 B (`dram0_0_seg`, 84.31 %) | límite 1,572,864 B (OK) |
@@ -163,6 +163,7 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 Hallazgos cerrados durante la matriz de compilación:
 - **Heltec V3 (`RepeaterBbs.cpp`)**: `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` queda `=y` en ESP32-S3 aunque no exista PSRAM (`CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM` desactivado), enviando `.ext_ram.bss.bbs_index` a `IDT_LIST` (+8,216 B de desbordamiento). Corregido exigiendo ambos símbolos (`IS_ENABLED(CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM)`).
 - **`ZTCOTA1:` (`wifi_ota.c`)**: `ld --gc-sections` descartaba `ztc_ota_self_tag` al tener solo `__attribute__((used))` sin referencia en código. Corregido leyendo los campos esperados mediante `const struct ztc_ota_tag *volatile`.
+- **Offload PSRAM en ESP32-S3 con SPIRAM (`RepeaterMesh.h`, `RepeaterBbs.cpp`)**: `RepeaterMesh::_bbs_ram` (`_bbs_peers`, `_bbs_sync`, `_bbs_store`, `_bbs_engine`) y `s_bot_job` pasan a `.ext_ram.bss.bbs`, con rebote por buffer SRAM de 256 B en toda lectura/escritura Flash de `ZephyrBbsBackend`. Validado en Heltec V4.3 física (`enable on`, `mc.bbs.post`, `mc.bbs.stats`, `enable off`, `mc.bbs.repair` -> `checked=1 fixed=0`).
 - **Pruebas negativas de enlace**: con reserva `bbs_data` ampliada (`EXTRA_DTC_OVERLAY_FILE`), ESP32-S3 falla por `bbs_reservation.ld` (`Firmware overlaps the BBS reservation`) y `promicro_sx1262` falla con `section 'text' will not fit in region 'FLASH' (overflowed by 214344 bytes)`.
 
 ### Comparativa convencional `1.19.0-ztc.1` (`3ab96427`) vs `dev`
