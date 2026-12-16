@@ -1904,7 +1904,8 @@ TEST(bbs_game_draw_rules, "ZTC-BBS-037", "Chess draws on bare material and 50 qu
 	const char* black[2] = { "h8g7", "g7h8" };
 	int plies = 0;
 	while (k.status == bbs::GAME_ACTIVE && plies < 200) {
-		CHECK(bbs::checkersApplyMove(k, (plies % 2 ? black : white)[(plies / 2) % 2], 2));
+		const char* const* moves = (plies % 2) ? black : white;
+		CHECK(bbs::checkersApplyMove(k, moves[(plies / 2) % 2], 2));
 		plies++;
 	}
 	CHECK(k.status == bbs::GAME_DRAW && plies == bbs::CHECKERS_DRAW_QUIET_PLIES);
