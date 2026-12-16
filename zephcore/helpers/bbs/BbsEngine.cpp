@@ -1058,7 +1058,8 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 			return;
 		}
 		MailError err;
-		uint32_t id = _store->sendMail(u.pubkey, u.handle, rcpt->pubkey, body, now_secs, &err);
+		uint32_t id = _store->sendMail(u.pubkey, u.handle, rcpt->pubkey, body, now_secs,
+					       &err, is_sysop);
 		if (id == 0) {
 			safeFormat(reply, cap, tr(u.lang, err == MailError::Quota ? STR_MAIL_QUOTA :
 					       err == MailError::Full ? STR_MAIL_FULL : STR_POST_ERR));
@@ -1890,7 +1891,8 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			return;
 		}
 		MailError err;
-		uint32_t mid = _store->sendMail(u.pubkey, u.handle, rcpt->pubkey, text, now_secs, &err);
+		uint32_t mid = _store->sendMail(u.pubkey, u.handle, rcpt->pubkey, text, now_secs,
+						&err, is_sysop);
 		if (mid == 0) {
 			formatB1Reply(reply, cap, "ERR", seq, 0, 0,
 				      err == MailError::Quota ? "MAIL_QUOTA" :

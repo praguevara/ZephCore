@@ -3824,3 +3824,75 @@ TEST(bbs_ota_compat_tag, "ZTC-OTA-001", "OTA compatibility scanner validates boa
 	ztc_ota_scan_feed(&st, legacy.data(), legacy.size());
 	CHECK(st.result == ZTC_OTA_TAG_NONE);
 }
+
+TEST(bbs_dynamic_wall_and_mail_limits, "ZTC-BBS-DYN-001", "Disk-backed packed wall rotates oldest; dynamic mail cap scales with volume and SysOp bypasses sender quota")
+{
+	MemBackend backend;
+	// 128 KiB volume with 4 KiB blocks: 10% - 2*4 KiB = 4,915 B budget -> ~20 mail / ~30 wall entries.
+	backend.capacity = 128 * 1024;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_ES));
+
+	uint8_t alice[32], bob[32], carol[32];
+	makePub(0x51, alice);
+	makePub(0x52, bob);
+	makePub(0x53, carol);
+
+	// Wall: packed on disk, persists across reload, and rotates oldest when dynamic cap is reached.
+	const size_t expected_wall_cap =
+		(backend.capacity / 10 - 2 * 4096 - sizeof(bbs::FileHeader)) / sizeof(bbs::WallEntry);
+	CHECK(expected_wall_cap > 0 && expected_wall_cap < (size_t)bbs::MAX_WALL);
+	for (size_t i = 1; i <= expected_wall_cap + 3; ++i) {
+		char msg[32];
+		snprintf(msg, sizeof(msg), "w%u", (unsigned)i);
+		CHECK(store.addWall(alice, "alice", msg, (uint32_t)(100 + i)) == i);
+	}
+	bbs::BbsStats st{};
+	store.getStats(st);
+	CHECK(st.wall == expected_wall_cap);
+	// Packed wall.dat must be substantially smaller than fixed-size records.
+	CHECK(backend.fileSize("wall.dat") < sizeof(bbs::FileHeader) + expected_wall_cap * sizeof(bbs::WallEntry) / 2);
+
+	bbs::WallEntry page[4];
+	int total = 0, pages = 0;
+	CHECK(store.listWallPage(1, 2, page, total, pages) == 2);
+	CHECK(total == (int)expected_wall_cap);
+	CHECK(page[0].id == expected_wall_cap + 3);
+	CHECK(page[1].id == expected_wall_cap + 2);
+
+	// Reload from disk and verify wall state survives cleanly.
+	bbs::BbsStore reloaded;
+	CHECK(reloaded.begin(&backend, bbs::LANG_ES));
+	reloaded.getStats(st);
+	CHECK(st.wall == expected_wall_cap);
+
+	// Dynamic mail cap + per-sender quota + SysOp bypass.
+	const int expected_mail_cap =
+		(int)((backend.capacity / 10 - 2 * 4096 - sizeof(bbs::FileHeader)) / sizeof(bbs::MailRecord));
+	const int expected_quota = expected_mail_cap / 8 > 0 ? expected_mail_cap / 8 : 1;
+	CHECK(expected_mail_cap > expected_quota && expected_mail_cap < bbs::MAX_MAIL);
+
+	bbs::MailError err = bbs::MailError::None;
+	for (int i = 0; i < expected_quota; ++i) {
+		CHECK(reloaded.sendMail(alice, "alice", bob, "hi", (uint32_t)(200 + i), &err, false) > 0);
+	}
+	// Non-admin sender hits dynamic per-sender quota.
+	CHECK(reloaded.sendMail(alice, "alice", bob, "extra", 250, &err, false) == 0);
+	CHECK(err == bbs::MailError::Quota);
+	// SysOp bypasses per-sender unread quota while still respecting total store capacity.
+	CHECK(reloaded.sendMail(alice, "alice", bob, "sysop", 251, &err, true) > 0);
+	CHECK(err == bbs::MailError::None);
+
+	// Read one mail so it becomes eligible for oldest-read rotation once dynamic cap is reached.
+	bbs::MailRecord read_rec{};
+	CHECK(reloaded.readMail(bob, 1, read_rec));
+	while ((int)reloaded.countUnreadMail(bob) + 1 < expected_mail_cap) {
+		CHECK(reloaded.sendMail(carol, "carol", bob, "fill", 300, &err, true) > 0);
+	}
+	// Next mail rotates the oldest read mail (#1) and never evicts unread mail.
+	CHECK(reloaded.sendMail(carol, "carol", bob, "rotate", 301, &err, true) > 0);
+	CHECK(!reloaded.readMail(bob, 1, read_rec));
+	// Now all slots hold unread mail -> store reports Full.
+	CHECK(reloaded.sendMail(carol, "carol", bob, "overflow", 302, &err, true) == 0);
+	CHECK(err == bbs::MailError::Full);
+}

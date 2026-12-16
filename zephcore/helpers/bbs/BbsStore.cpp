@@ -16,6 +16,9 @@ namespace {
 
 constexpr uint16_t PACKED_BOARD = 0xb001;
 constexpr uint16_t PACKED_MAIL = 0xb002;
+constexpr uint16_t PACKED_WALL = 0xb003;
+
+enum class PackedKind : uint8_t { Board, Mail, Wall };
 
 template<class T>
 size_t readMessage(Backend* backend, const char* path, uint32_t offset, T& out, char* name)
@@ -27,13 +30,28 @@ size_t readMessage(Backend* backend, const char* path, uint32_t offset, T& out, 
 }
 
 /* Keep room for an atomic replacement and two filesystem blocks at 90% usage. */
-uint16_t localPostLimit(uint32_t total, uint32_t block)
+uint16_t packedRecordLimit(uint32_t total, uint32_t block, size_t max_record, uint16_t hard_cap)
 {
 	if (!block || block > total / 20) return 0;
 	const uint32_t budget = total / 10 - 2 * block;
 	if (budget <= sizeof(FileHeader)) return 0;
-	const uint32_t count = (budget - sizeof(FileHeader)) / sizeof(BoardPost);
-	return count < MAX_POSTS_PER_BOARD ? (uint16_t)count : MAX_POSTS_PER_BOARD;
+	const uint32_t count = (budget - sizeof(FileHeader)) / max_record;
+	return count < hard_cap ? (uint16_t)count : hard_cap;
+}
+
+uint16_t localPostLimit(uint32_t total, uint32_t block)
+{
+	return packedRecordLimit(total, block, sizeof(BoardPost), MAX_POSTS_PER_BOARD);
+}
+
+int dynamicPackedLimit(Backend* backend, size_t max_record, uint16_t hard_cap)
+{
+	if (!backend) return hard_cap;
+	uint32_t used = 0, total = 0;
+	const uint32_t block = backend->getUsage(used, total);
+	if (!block || !total) return hard_cap;
+	const uint16_t limit = packedRecordLimit(total, block, max_record, hard_cap);
+	return limit ? (int)limit : 1;
 }
 
 int ciCompare(const char* a, const char* b)
@@ -99,11 +117,6 @@ bool readable(const BoardMeta& board)
 }
 
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-bool readable(const WallEntry& entry)
-{
-	return terminated(entry.author_name) && terminated(entry.text);
-}
-
 bool readable(const BulletinRecord& entry)
 {
 	return terminated(entry.key) && terminated(entry.title) && terminated(entry.body);
@@ -194,7 +207,6 @@ BbsStore::BbsStore()
 	for (int i = 0; i < MAX_USERS; i++) _users[i].clear();
 	for (int i = 0; i < MAX_BOARDS; i++) _boards[i].clear();
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-	for (int i = 0; i < MAX_WALL; i++) _wall[i].clear();
 	for (int i = 0; i < MAX_POLLS; i++) _polls[i].clear();
 	for (int i = 0; i < MAX_BULLETINS; i++) _bulletins[i].clear();
 #endif
@@ -280,7 +292,7 @@ bool BbsStore::loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id
 // Rebuild counts only when record boundaries are unambiguous.
 // Never replace a damaged committed file with a possibly older temporary copy,
 // and preserve files whose header or first record cannot be validated.
-static bool recoverPacked(Backend* backend, const char* path, bool mail,
+static bool recoverPacked(Backend* backend, const char* path, PackedKind kind,
 			  unsigned& verified, unsigned& repaired)
 {
 	char temporary[48];
@@ -290,10 +302,12 @@ static bool recoverPacked(Backend* backend, const char* path, bool mail,
 	const bool pending = (p == 0);
 	if (pending && backend->probe(temporary) <= 0) return false;
 	const char* source = pending ? temporary : path;
+	const uint16_t tag = kind == PackedKind::Mail ? PACKED_MAIL :
+			     kind == PackedKind::Wall ? PACKED_WALL : PACKED_BOARD;
 	FileHeader header{};
 	size_t got = 0;
 	if (!backend->readFile(source, 0, &header, sizeof(header), &got) ||
-	    got != sizeof(header) || !headerValid(header, mail ? PACKED_MAIL : PACKED_BOARD))
+	    got != sizeof(header) || !headerValid(header, tag))
 		return false;
 
 	uint32_t offset = sizeof(header);
@@ -301,7 +315,8 @@ static bool recoverPacked(Backend* backend, const char* path, bool mail,
 	if (end < sizeof(header)) return false;
 	uint32_t next = 1;
 	unsigned count = 0;
-	const unsigned limit = mail ? MAX_MAIL : MAX_POSTS_PER_BOARD;
+	const unsigned limit = kind == PackedKind::Mail ? MAX_MAIL :
+			       kind == PackedKind::Wall ? MAX_WALL : MAX_POSTS_PER_BOARD;
 	auto* seen = backend->scratch().local();
 	bool truncated = false;
 	while (offset < end) {
@@ -312,11 +327,16 @@ static bool recoverPacked(Backend* backend, const char* path, bool mail,
 		size_t bytes = 0;
 		uint32_t id = 0;
 		bool flags_ok = false;
-		if (mail) {
+		if (kind == PackedKind::Mail) {
 			MailRecord item{};
 			bytes = readMessage(backend, source, offset, item, item.from_name);
 			flags_ok = item.unread <= 1 && item.valid <= 1;
 			id = item.id;
+		} else if (kind == PackedKind::Wall) {
+			WallEntry entry{};
+			bytes = readMessage(backend, source, offset, entry, entry.author_name);
+			flags_ok = entry.valid <= 1;
+			id = entry.id;
 		} else {
 			BoardPost post{};
 			bytes = readMessage(backend, source, offset, post, post.author_name);
@@ -415,9 +435,14 @@ bool BbsStore::repair(Backend* backend, uint8_t lang, unsigned& verified, unsign
 		return false;
 	}
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-	if (!recoverOptionalArray(backend, "wall.dat", _wall, MAX_WALL, repaired)) {
-		_failed_file = "wall.dat";
-		return false;
+	{
+		const int wp = backend->probe("wall.dat");
+		const int wt = backend->probe("wall.dat.tmp");
+		if (wp < 0 || wt < 0 ||
+		    ((wp > 0 || wt > 0) && !recoverPacked(backend, "wall.dat", PackedKind::Wall, verified, repaired))) {
+			_failed_file = "wall.dat";
+			return false;
+		}
 	}
 	if (!recoverOptionalArray(backend, "polls.dat", _polls, MAX_POLLS, repaired)) {
 		_failed_file = "polls.dat";
@@ -431,12 +456,12 @@ bool BbsStore::repair(Backend* backend, uint8_t lang, unsigned& verified, unsign
 	for (const auto& board : _boards) {
 		if (!board.valid) continue;
 		boardPath(board.id, _failed_path, sizeof(_failed_path));
-		if (!recoverPacked(backend, _failed_path, false, verified, repaired)) {
+		if (!recoverPacked(backend, _failed_path, PackedKind::Board, verified, repaired)) {
 			_failed_file = _failed_path;
 			return false;
 		}
 	}
-	if (!recoverPacked(backend, "mail.dat", true, verified, repaired)) {
+	if (!recoverPacked(backend, "mail.dat", PackedKind::Mail, verified, repaired)) {
 		_failed_file = "mail.dat";
 		return false;
 	}
@@ -475,8 +500,15 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 	if (!loadOrCreate("users.dat", _users, MAX_USERS, unused, true) ||
 	    !loadOrCreate("boards.dat", _boards, MAX_BOARDS, unused, false)) return false;
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-	if (!loadOrCreate("wall.dat", _wall, MAX_WALL, _next_wall_id, true) ||
-	    !loadOrCreate("polls.dat", _polls, MAX_POLLS, _next_poll_id, true) ||
+	{
+		FileHeader whdr{};
+		if (!ensureWallHeader(whdr)) {
+			_failed_file = "wall.dat";
+			return false;
+		}
+		_next_wall_id = whdr.next_id ? whdr.next_id : 1;
+	}
+	if (!loadOrCreate("polls.dat", _polls, MAX_POLLS, _next_poll_id, true) ||
 	    !loadOrCreate("bulletins.dat", _bulletins, MAX_BULLETINS, unused, false)) return false;
 #endif
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA
@@ -649,11 +681,6 @@ bool BbsStore::saveBoards()
 }
 
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-bool BbsStore::saveWall()
-{
-	return saveArrayFile(_backend, "wall.dat", _wall, MAX_WALL, _next_wall_id);
-}
-
 bool BbsStore::savePolls()
 {
 	return saveArrayFile(_backend, "polls.dat", _polls, MAX_POLLS, _next_poll_id);
@@ -1524,7 +1551,8 @@ bool BbsStore::ensureMailHeader(FileHeader& hdr)
 }
 
 uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
-			    const uint8_t* to_pub, const char* text, uint32_t now, MailError* err)
+			    const uint8_t* to_pub, const char* text, uint32_t now,
+			    MailError* err, bool bypass_quota)
 {
 	MailError dummy;
 	MailError& e = err ? *err : dummy;
@@ -1533,6 +1561,9 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 	FileHeader hdr{};
 	if (!ensureMailHeader(hdr)) return 0;
 
+	const int cap = dynamicPackedLimit(_backend, sizeof(MailRecord), MAX_MAIL);
+	const int sender_quota = (cap / 8 > MAIL_UNREAD_PER_SENDER) ? MAIL_UNREAD_PER_SENDER :
+				 (cap / 8 > 0 ? cap / 8 : 1);
 	int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;
 	int free_slot = -1;
 	uint32_t free_ofs = 0, oldest_ofs = 0;
@@ -1564,12 +1595,12 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 		}
 	}
 
-	if (unread_from_sender >= MAIL_UNREAD_PER_SENDER) {
+	if (!bypass_quota && unread_from_sender >= sender_quota) {
 		e = MailError::Quota;
 		return 0;
 	}
 	int target_slot = free_slot;
-	if (target_slot < 0 && slots < MAX_MAIL) {
+	if (target_slot < 0 && slots < cap) {
 		target_slot = slots;
 		hdr.count = (uint16_t)(slots + 1);
 	}
@@ -1731,59 +1762,121 @@ bool BbsStore::deleteMail(const uint8_t* to_pub, uint32_t mail_id)
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
 /* ── Wall ───────────────────────────────────────────────────────────── */
 
+bool BbsStore::ensureWallHeader(FileHeader& hdr)
+{
+	if (!_backend) return false;
+	const int p = _backend->probe("wall.dat");
+	if (p < 0) return false;
+	if (p == 0) {
+		if (_backend->probe("wall.dat.tmp") != 0) return false;
+		hdr = emptyHeader(PACKED_WALL);
+		return _backend->replaceFile("wall.dat", &hdr, sizeof(hdr), nullptr, 0);
+	}
+	size_t n = 0;
+	return _backend->readFile("wall.dat", 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
+	       headerValid(hdr, PACKED_WALL) && hdr.count <= MAX_WALL;
+}
+
 uint32_t BbsStore::addWall(const uint8_t* author_pub, const char* author_name,
 			   const char* text, uint32_t now)
 {
 	if (!author_pub || !text || !text[0] || !_backend) return 0;
-	int slot = -1;
-	uint32_t oldest_id = 0xFFFFFFFFu;
-	int oldest_slot = 0;
-	for (int i = 0; i < MAX_WALL; i++) {
-		if (!_wall[i].valid) {
-			slot = i;
-			break;
-		}
-		if (_wall[i].id < oldest_id) {
-			oldest_id = _wall[i].id;
-			oldest_slot = i;
-		}
-	}
-	if (slot < 0) slot = oldest_slot;
+	FileHeader hdr{};
+	if (!ensureWallHeader(hdr)) return 0;
 
-	const WallEntry previous = _wall[slot];
-	uint32_t id = _next_wall_id++;
-	_wall[slot].clear();
-	_wall[slot].valid = 1;
-	_wall[slot].id = id;
-	_wall[slot].timestamp = now;
-	memcpy(_wall[slot].author_pub, author_pub, PUBKEY_LEN);
-	safeCopy(_wall[slot].author_name, sizeof(_wall[slot].author_name), author_name ? author_name : "anon");
-	safeCopy(_wall[slot].text, sizeof(_wall[slot].text), text);
-	if (!saveWall()) {
-		_wall[slot] = previous;
-		_next_wall_id = id;
-		return 0;
+	const int cap = dynamicPackedLimit(_backend, sizeof(WallEntry), MAX_WALL);
+	const int slots = (hdr.count < MAX_WALL) ? (int)hdr.count : MAX_WALL;
+	int free_slot = -1;
+	uint32_t free_ofs = 0, oldest_ofs = 0;
+	size_t free_len = 0, oldest_len = 0;
+	int oldest_slot = -1;
+	uint32_t oldest_id = 0xFFFFFFFFu;
+	uint32_t id = hdr.next_id ? hdr.next_id : 1;
+
+	WallEntry tmp;
+	uint32_t cursor = sizeof(hdr);
+	for (int i = 0; i < slots; i++) {
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "wall.dat", ofs, tmp, tmp.author_name);
+		if (!len) return 0;
+		cursor += len;
+		if (!tmp.valid) {
+			if (free_slot < 0) { free_slot = i; free_ofs = ofs; free_len = len; }
+			continue;
+		}
+		if (tmp.id >= id && tmp.id < UINT32_MAX) id = tmp.id + 1;
+		if (tmp.id < oldest_id) {
+			oldest_id = tmp.id;
+			oldest_slot = i;
+			oldest_ofs = ofs;
+			oldest_len = len;
+		}
 	}
+
+	int target_slot = free_slot;
+	if (target_slot < 0 && slots < cap) {
+		target_slot = slots;
+		hdr.count = (uint16_t)(slots + 1);
+	}
+	if (target_slot < 0) target_slot = oldest_slot;
+	if (target_slot < 0 || id == UINT32_MAX) return 0;
+	hdr.next_id = id + 1;
+
+	WallEntry rec;
+	rec.clear();
+	rec.valid = 1;
+	rec.id = id;
+	rec.timestamp = now;
+	memcpy(rec.author_pub, author_pub, PUBKEY_LEN);
+	safeCopy(rec.author_name, sizeof(rec.author_name), author_name ? author_name : "anon");
+	safeCopy(rec.text, sizeof(rec.text), text);
+
+	if (cursor != _backend->fileSize("wall.dat")) return 0;
+	PackedMessage<WallEntry> packed;
+	packed.encode(rec, rec.author_name);
+	const bool append = target_slot == slots;
+	const uint32_t ofs = append ? cursor : (free_slot >= 0 ? free_ofs : oldest_ofs);
+	const size_t removed = append ? 0 : (free_slot >= 0 ? free_len : oldest_len);
+	if (!_backend->replaceRecord("wall.dat", &hdr, sizeof(hdr), ofs, &packed, packed.size(),
+				     append ? cursor + packed.size() : cursor, removed)) return 0;
+	_next_wall_id = hdr.next_id;
 	return id;
 }
 
 int BbsStore::listWallPage(int page, int per_page, WallEntry* out_entries,
 			   int& total_entries, int& total_pages) const
 {
+	total_entries = 0;
+	total_pages = 1;
+	if (!_backend) return 0;
 	if (per_page <= 0) per_page = 1;
-	int indices[MAX_WALL];
+
+	FileHeader hdr{};
+	size_t n = 0;
+	if (!_backend->readFile("wall.dat", 0, &hdr, sizeof(hdr), &n) || n != sizeof(hdr) ||
+	    !headerValid(hdr, PACKED_WALL)) return 0;
+
+	struct Key { uint32_t ofs; uint32_t id; };
+	Key keys[MAX_WALL];
 	int count = 0;
-	for (int i = 0; i < MAX_WALL; i++) {
-		if (_wall[i].valid) indices[count++] = i;
+	const int slots = (hdr.count < MAX_WALL) ? (int)hdr.count : MAX_WALL;
+	WallEntry tmp;
+	uint32_t cursor = sizeof(hdr);
+	for (int i = 0; i < slots; i++) {
+		uint32_t ofs = cursor;
+		size_t len = readMessage(_backend, "wall.dat", ofs, tmp, tmp.author_name);
+		if (!len) break;
+		cursor += len;
+		if (tmp.valid) keys[count++] = {ofs, tmp.id};
 	}
 	for (int i = 1; i < count; i++) {
-		int k = indices[i];
+		Key k = keys[i];
 		int j = i - 1;
-		while (j >= 0 && _wall[indices[j]].id < _wall[k].id) {
-			indices[j + 1] = indices[j];
+		while (j >= 0 && keys[j].id < k.id) {
+			keys[j + 1] = keys[j];
 			j--;
 		}
-		indices[j + 1] = k;
+		keys[j + 1] = k;
 	}
 	total_entries = count;
 	total_pages = (count == 0) ? 1 : ((count + per_page - 1) / per_page);
@@ -1792,7 +1885,10 @@ int BbsStore::listWallPage(int page, int per_page, WallEntry* out_entries,
 	int start = (page - 1) * per_page;
 	int out_n = 0;
 	for (int i = start; i < count && out_n < per_page; i++) {
-		out_entries[out_n++] = _wall[indices[i]];
+		if (readMessage(_backend, "wall.dat", keys[i].ofs, out_entries[out_n],
+				out_entries[out_n].author_name)) {
+			out_n++;
+		}
 	}
 	return out_n;
 }
@@ -1981,9 +2077,6 @@ void BbsStore::getStats(BbsStats& out) const
 		}
 	}
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-	for (int i = 0; i < MAX_WALL; i++) {
-		if (_wall[i].valid) out.wall++;
-	}
 	for (int i = 0; i < MAX_POLLS; i++) {
 		if (_polls[i].valid) out.polls++;
 	}
@@ -1994,6 +2087,20 @@ void BbsStore::getStats(BbsStats& out) const
 	if (_backend) {
 		FileHeader hdr{};
 		size_t n = 0;
+#ifndef CONFIG_ZEPHCORE_BBS_LITE
+		if (_backend->readFile("wall.dat", 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
+		    headerValid(hdr, PACKED_WALL)) {
+			int slots = (hdr.count < MAX_WALL) ? (int)hdr.count : MAX_WALL;
+			WallEntry tmp;
+			uint32_t cursor = sizeof(hdr);
+			for (int i = 0; i < slots; i++) {
+				size_t len = readMessage(_backend, "wall.dat", cursor, tmp, tmp.author_name);
+				if (!len) break;
+				cursor += len;
+				if (tmp.valid) out.wall++;
+			}
+		}
+#endif
 		if (_backend->readFile("mail.dat", 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
 		    headerValid(hdr, PACKED_MAIL)) {
 			int slots = (hdr.count < MAX_MAIL) ? (int)hdr.count : MAX_MAIL;

@@ -38,9 +38,11 @@ template<class T> struct PackedMessage {
 
 	size_t size() const { return prefix + 2 + name_len + text_len; }
 
+	static_assert(sizeof(T::text) <= POST_TEXT_MAX + 1, "text exceeds packed buffer");
+
 	bool lengthsValid() const
 	{
-		return name_len && name_len <= HANDLE_MAX + 1 && text_len && text_len <= POST_TEXT_MAX + 1;
+		return name_len && name_len <= HANDLE_MAX + 1 && text_len && text_len <= sizeof(T::text);
 	}
 
 	template<class Reader> bool read(Reader readBytes, T& value, char* name)
@@ -208,7 +210,7 @@ public:
 	/* 0 on failure, with the reason in *err when given. */
 	uint32_t sendMail(const uint8_t* from_pub, const char* from_name,
 			  const uint8_t* to_pub, const char* text, uint32_t now,
-			  MailError* err = nullptr);
+			  MailError* err = nullptr, bool bypass_quota = false);
 	uint16_t countUnreadMail(const uint8_t* to_pub);
 	int listInboxPage(const uint8_t* to_pub, int page, int per_page, MailRecord* out_mail,
 			  int& total_mail, int& total_pages);
@@ -341,7 +343,6 @@ private:
 	bool findPost(uint8_t board, uint32_t seq, BoardPost& post, char (&path)[32], uint32_t& offset);
 	PostKey* _post_keys = nullptr;
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
-	WallEntry _wall[MAX_WALL];
 	PollRecord _polls[MAX_POLLS];
 	BulletinRecord _bulletins[MAX_BULLETINS];
 #endif
@@ -357,7 +358,6 @@ private:
 	bool loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id, bool create);
 	bool saveUsers();
 	bool saveBoards();
-	bool saveWall();
 	bool savePolls();
 	bool saveBulletins();
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
@@ -377,6 +377,7 @@ private:
 	/* Both create an absent file and never rewrite one that exists. */
 	bool readBoardHeader(uint8_t board_id, FileHeader& hdr);
 	bool ensureMailHeader(FileHeader& hdr);
+	bool ensureWallHeader(FileHeader& hdr);
 	bool ensureGameHeader(const char* path, size_t record_size, FileHeader& hdr);
 	static uint32_t pubkeyHash32(const uint8_t* pubkey);
 	static void sanitizeHandle(const char* in, char* out, size_t cap);

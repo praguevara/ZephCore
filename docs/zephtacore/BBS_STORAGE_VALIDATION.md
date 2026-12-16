@@ -135,7 +135,7 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 
 ### Tests automáticos ejecutados
 
-- Host C++ (`python3 tests/run.py run` y `ASAN_OPTIONS=detect_leaks=0 python3 tests/run.py run --sanitize` en macOS arm64): **628/628** superados (`detect_leaks=1` aborta en Clang macOS; ejecutar `--sanitize` completo con LSan en Linux).
+- Host C++ (`python3 tests/run.py run` y `ASAN_OPTIONS=detect_leaks=0 python3 tests/run.py run --sanitize` en macOS arm64): **629/629** superados (`detect_leaks=1` aborta en Clang macOS; ejecutar `--sanitize` completo con LSan en Linux).
 - Validación de mapa (`tests/unit/test_bbs_layout.py`): **2/2** suites (casos positivos y negativos nRF52 + ESP32) superadas.
 - Manifiestos (`python3 zephcore/scripts/board_manifest.py check`): **47 manifiestos, 0 errores**.
 - Auditoría (`sync_audit.py` contra `1.19.0-zephcore` / `dev`): **0 líneas upstream perdidas, 0 tests perdidos**.
@@ -148,12 +148,12 @@ la variante V4.3 con dos slots de 3 MiB y almacenamiento dedicado.
 | `rak4631` companion (`zephtacore`) | 472,344 B | 231,400 B | `0x99518 < 0xd0000` (OK) |
 | `promicro_sx1262` repetidor estándar | 346,940 B | 108,708 B | `0x7ab3c < 0xd0000` (OK) |
 | `promicro_sx1262` repetidor `bbs_lite.conf` (experimental) | 386,376 B | 119,972 B | `0x84548 < 0xa8000` (OK) |
-| `thinknode_m1` repetidor QSPI (`zephtacore`) | 435,748 B | 176,492 B | `0x90624 < 0xd0000` (OK) |
+| `thinknode_m1` repetidor QSPI (`zephtacore`) | 435,876 B | 171,244 B | `0x906a4 < 0xd0000` (OK; `-5,248 B` RAM tras pasar `wall.dat` a disco) |
 | `heltec_wifi_lora32_v43` repetidor estándar (sysbuild) | 961,972 B (962,140 B firmada) | 301,352 B (`dram0_0_seg`, 79.16 %) | límite 8,146,944 B (OK, `ZTCOTA1:` en `0xdd41e`) |
-| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | 1,038,788 B (1,038,956 B firmada) | 313,048 B (`dram0_0_seg`, 82.24 %, +50.5 KiB en PSRAM) | límite 3,145,728 B (OK, `ZTCOTA1:` presente; `-35,256 B` DRAM tras mover `BbsRam` a `.ext_ram.bss.bbs`) |
+| `heltec_wifi_lora32_v43` repetidor `bbs_internal_16.conf` (experimental, sysbuild) | — (1,038,972 B firmada) | 313,304 B (`dram0_0_seg`, 82.30 %, +80.1 KiB en PSRAM) | límite 3,145,728 B (OK; 128 usuarios, 4096 posts/tablón, 256 correos, 64 muro en PSRAM/disco) |
 | `heltec_wifi_lora32_v43` companion (`zephtacore`, sysbuild) | 1,101,812 B (1,101,980 B firmada) | 297,928 B (`dram0_0_seg`, 78.26 %) | límite 8,146,944 B (OK) |
 | `heltec_wifi_lora32_v43` + `bbs_internal_16.conf` + `bbs_feeds.conf` + `zephtacore.conf` | — (1,183,724 B firmada) | 354,328 B (`dram0_0_seg`, 93.08 %, +51.1 KiB en PSRAM) | límite 3,145,728 B (OK tras mover `BbsRam` a PSRAM; antes desbordaba DRAM por `9,536 B`) |
-| `heltec_wifi_lora32_v3` `bbs_internal_8.conf` (experimental, sysbuild) | 1,038,260 B (1,038,428 B firmada) | 361,440 B (`dram0_0_seg`, 94.95 %) | límite 2,097,152 B (OK tras exigir `CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM` en `RepeaterBbs.cpp`) |
+| `heltec_wifi_lora32_v3` `bbs_internal_8.conf` (experimental, sysbuild) | — (1,038,476 B firmada) | 356,208 B (`dram0_0_seg`, 93.57 %) | límite 2,097,152 B (OK; `-5,248 B` DRAM tras pasar `wall.dat` a disco) |
 | `xiao_esp32s3` `bbs_internal_4.conf` (experimental, sysbuild) | 946,996 B (947,164 B firmada) | 305,144 B (`dram0_0_seg`, 80.16 %) | límite 1,572,864 B (OK) |
 | `xiao_esp32c3` `bbs_internal_4.conf` (experimental, sysbuild) | 950,500 B (950,668 B firmada) | 303,680 B (`dram0_0_seg`, 84.31 %) | límite 1,572,864 B (OK) |
 | `xiao_esp32c6` `bbs_internal_4.conf` (experimental, sysbuild) | — (1,033,180 B firmada) | — | límite 1,572,864 B (OK) |

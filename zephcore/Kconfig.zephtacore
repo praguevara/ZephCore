@@ -99,6 +99,7 @@ config ZEPHCORE_BBS_LITE
 config ZEPHCORE_BBS_MAX_USERS
 	int "BBS: max persisted user records"
 	default 8 if ZEPHCORE_BBS_LITE
+	default 128 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 	default 64
 	range 8 128
 
@@ -110,18 +111,21 @@ config ZEPHCORE_BBS_MAX_BOARDS
 config ZEPHCORE_BBS_MAX_POSTS_PER_BOARD
 	int "BBS: maximum local post index entries per board"
 	default 160 if ZEPHCORE_BBS_LITE
+	default 4096 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 	default 2048
-	range 8 2048
+	range 8 4096
 
 config ZEPHCORE_BBS_MAX_MAIL
 	int "BBS: max private mail records"
 	default 32 if ZEPHCORE_BBS_LITE
+	default 256 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 	default 128
 	range 8 256
 
 config ZEPHCORE_BBS_MAX_WALL
 	int "BBS: max wall shoutbox entries"
 	default 8 if ZEPHCORE_BBS_LITE
+	default 64 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 	default 32
 	range 8 64
 

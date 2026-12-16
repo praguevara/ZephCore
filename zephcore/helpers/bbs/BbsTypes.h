@@ -38,7 +38,8 @@ static constexpr int MAX_MAIL = CONFIG_ZEPHCORE_BBS_MAX_MAIL;
 static constexpr int MAX_MAIL = 128;
 #endif
 /* Unread mails one sender may have in the store; only read mail is ever evicted. */
-static constexpr int MAIL_UNREAD_PER_SENDER = MAX_MAIL / 8 > 0 ? MAX_MAIL / 8 : 1;
+static constexpr int MAIL_UNREAD_PER_SENDER =
+	(MAX_MAIL / 8 > 20) ? 20 : (MAX_MAIL / 8 > 0 ? MAX_MAIL / 8 : 1);
 
 /* Author name of posts made from the repeater CLI; no user may take it. */
 static constexpr const char* SYSOP_AUTHOR = "SysOp";
