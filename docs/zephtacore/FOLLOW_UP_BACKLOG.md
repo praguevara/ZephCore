@@ -26,9 +26,11 @@ Referencias principales:
 - [ ] **Pruebas multiequipo y clientes físicos** (2 repetidores + Companion real `T1000-E` / móvil / web):
   - [x] Sincronización bidireccional básica entre 2 BBS autorizadas por LoRa real (validada entre Heltec V4.3 ↔ ThinkNode M1 en `869.618,500,7,5`: `82 s` / `262 s`, `128:LabSync(2)` en ambos).
   - [ ] Reincorporación (`board.join`) y convergencia tras `mc.bbs.reset confirm` (R06): `reset` + `board.join` OK en M1, pero la convergencia RF quedó interrumpida por `link.discover_after` no limpiado en `bbsSyncReset()` y un reinicio inesperado de V4.3 a los `248 s`. Cubierta también en `tests/meshbench/test_bbs.py` (`bbs_sync_reset_rejoin`).
-  - [ ] Limpiar `link.discover_after = 0` en `bbsSyncReset()` (`zephcore/app/RepeaterBbsSync.cpp`) para evitar esperas de hasta `15 min` tras `reset` + `board.join`.
+  - [x] Limpiar `link.discover_after = 0` en `bbsSyncReset()` (`zephcore/app/RepeaterBbsSync.cpp`) para evitar esperas de hasta `15 min` tras `reset` + `board.join` (resuelto en `RepeaterBbsSync.cpp:118`).
+  - [ ] Depurar el bloqueo de `NodeA` en Renode tras recibir `134 B` (`536 s` simulados) en `test_bbs[bbs_sync_pair]` / `bbs_sync_reset_rejoin` y ejecutar la suite completa de 10 casos de `tests/meshbench/test_bbs.py` (`bbs_sync_chain_3nodes`, `bbs_sync_route_recovery`, `bbs_sync_peer_revoke`, `bbs_sync_window_32`, `bbs_sync_mesh_4bbs`, `bbs_companion_dm`); ya pasaron `bbs_lifecycle_isolation` y `bbs_private_no_public_leak`.
+  - [ ] Ajustar el wrapper `pytest` de `tests/meshbench/test_esp32s3_mcuboot.py` en macOS (la ejecución directa de `qemu-system-xtensa` ya validó `OVERWRITE_ONLY_FAST` en `8.01 s` sin tocar `bbs_data`/`NVS`/`LittleFS`).
   - [ ] Investigar el reinicio inesperado de Heltec V4.3 observado durante sincronización tras reset de par (y comportamiento de `usb_serial_jtag` en macOS tras `reboot` por software).
-  - [ ] Retirada de publicaciones compartidas desde origen, recuperación de ruta tras caída de salto intermedio y `private` sin fugas a `Public` (cubiertas en `tests/meshbench/test_bbs.py`; pendiente validar en CI/MeshBench y/o 3 nodos físicos).
+  - [ ] Retirada de publicaciones compartidas desde origen, recuperación de ruta tras caída de salto intermedio y `private` sin fugas a `Public` (`private` validado en Renode; resto implementado en `tests/meshbench/test_bbs.py` y pendiente de ejecución completa).
   - [ ] Flujos BLE físicos completos en las 4 interfaces (terminal, web, móvil y módem `bbs_modem.conf`) más salas (`mc.room`).
 - [ ] **Otras placas con reserva interna (solo si se decide promocionarlas; si no, siguen como repetidor estándar)**:
   - `Heltec V3` (8 MiB, `bbs_internal_8`) y ESP32 4 MiB (`XIAO S3/C3/C6`, `bbs_internal_4`).

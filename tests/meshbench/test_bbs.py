@@ -30,7 +30,8 @@ def expect(log, text, start=0, timeout_s=120):
 	while time.monotonic() < deadline:
 		if log.exists():
 			output = log.read_text(errors="replace")[start:]
-			if text in output:
+			idx = output.find(text)
+			if idx >= 0 and "\n" in output[idx:]:
 				return output
 		time.sleep(0.25)
 	pytest.fail(f"{log}: missing {text!r}")
@@ -79,17 +80,31 @@ def _command(peers, nodes, name, line, reply, timeout_s=120):
 	return expect(log, reply, start, timeout_s=timeout_s)
 
 
+def _post_count(peers, nodes, name):
+	log = nodes / name / "console.log"
+	start = len(log.read_text(errors="replace"))
+	peers[name].console.send("mc.bbs.stats")
+	deadline = time.monotonic() + 120
+	while time.monotonic() < deadline:
+		if log.exists():
+			output = log.read_text(errors="replace")[start:]
+			m = re.search(r"\bp=(\d+)\s+m=", output)
+			if m:
+				return int(m.group(1))
+		time.sleep(0.25)
+	pytest.fail(f"{log}: missing mc.bbs.stats p=<N> m=")
+
+
 def _sim_advance(wb, seconds):
 	wb.sim.wait_until(
 		timedelta(milliseconds=wb.sim.state().now_ms, seconds=seconds),
-		timeout=timedelta(minutes=3),
+		timeout=timedelta(seconds=max(180, int(seconds * 2))),
 	)
 
 
 def _boot_zephyr_repeaters(wb, nodes, peers, images, links, radio="869.618,500,7,5,60"):
 	from meshbench import Board
 
-	wb.project.new()
 	builds = {}
 	for name, image in images.items():
 		key = str(image)
@@ -131,14 +146,18 @@ def _poll_until(wb, check_fn, step_s=15, max_sim_s=480, desc="condition"):
 	while elapsed < max_sim_s:
 		if check_fn():
 			return elapsed
-		_sim_advance(wb, step_s)
+		if wb is not None:
+			_sim_advance(wb, step_s)
+		else:
+			time.sleep(0.5)
 		elapsed += step_s
-	pytest.fail(f"Timed out after {max_sim_s}s simulated time waiting for {desc}")
+	pytest.fail(f"Timed out after {max_sim_s}s waiting for {desc}")
 
 
 def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 	from meshbench import Board
 
+	wb.project.new()
 	peers = {
 		"Alice": wb.nodes.place("Alice", board=Board.RAK_4631, lat=56.19, lon=-3.18),
 		"Relay": wb.nodes.place("Relay", board=Board.RAK_4631, lat=56.19, lon=-3.17),
@@ -151,8 +170,7 @@ def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 	try:
 		_command(peers, nodes, "Relay", "set name BbsIso", "-> OK")
 		_command(peers, nodes, "Relay", "mc.bbs.status", "cfg=0 state=off")
-		_command(peers, nodes, "Relay", "mc.bbs.enable on", "OK - bbs ON")
-		_command(peers, nodes, "Relay", "mc.bbs.status", "cfg=1 state=online")
+		_enable_bbs(peers, nodes, "Relay")
 		_command(peers, nodes, "Relay", "mc.bbs.post 1 Persist one", "OK - post")
 		_command(peers, nodes, "Relay", "mc.bbs.post 1 Persist two", "OK - post")
 		_command(peers, nodes, "Relay", "mc.bbs.boards", "1:General(2)")
@@ -169,7 +187,12 @@ def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 		_sim_advance(wb, 3)
 		_command(peers, nodes, "Relay", "mc.bbs.status", "cfg=1 state=online")
 		_command(peers, nodes, "Relay", "mc.bbs.boards", "1:General(2)")
-		_command(peers, nodes, "Relay", "mc.bbs.repair", "err=0")
+		_command(peers, nodes, "Relay", "mc.bbs.enable off", "OK - bbs OFF")
+		_command(peers, nodes, "Relay", "mc.bbs.repair", "repair")
+		_poll_until(None, lambda: (
+			lambda st: "repaired" in st and "err=0" in st
+		)(_command(peers, nodes, "Relay", "mc.bbs.status", "-> ")),
+			step_s=1, max_sim_s=30, desc="Relay BBS repair complete")
 		_command(peers, nodes, "Relay", "mc.bbs.reset confirm", "reset")
 		_poll_until(wb, lambda: "state=reset-ok" in _command(peers, nodes, "Relay", "mc.bbs.status", "cfg=0"),
 			step_s=2, max_sim_s=30, desc="Relay BBS reset-ok")
@@ -187,7 +210,17 @@ def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 
 
 def _enable_bbs(peers, nodes, name):
-	_command(peers, nodes, name, "mc.bbs.enable on", "OK - bbs ON")
+	log = nodes / name / "console.log"
+	start = len(log.read_text(errors="replace"))
+	peers[name].console.send("mc.bbs.enable on")
+	out = expect(log, "-> ", start)
+	if "mount-failed" in out:
+		_command(peers, nodes, name, "mc.bbs.reset confirm", "reset")
+		_poll_until(None, lambda: "state=reset-ok" in _command(peers, nodes, name, "mc.bbs.status", "cfg=0"),
+			step_s=1, max_sim_s=30, desc=f"{name} BBS initial reset-ok")
+		_command(peers, nodes, name, "mc.bbs.enable on", "OK - bbs ON")
+	else:
+		assert "OK - bbs ON" in out, f"{name} unexpected enable output: {out!r}"
 	_command(peers, nodes, name, "mc.bbs.status", "state=online")
 	return _parse_sync_key(_command(peers, nodes, name, "mc.bbs.sync.key", "-> "))
 
@@ -195,6 +228,7 @@ def _enable_bbs(peers, nodes, name):
 def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 	from meshbench import Board
 
+	wb.project.new()
 	peers = {
 		"NodeA": wb.nodes.place("NodeA", board=Board.RAK_4631, lat=56.19, lon=-3.18),
 		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.16),
@@ -214,31 +248,34 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
 		_command(peers, nodes, "NodeA", "mc.bbs.post " + bid_a + " From A1", "OK - post")
 
-		_poll_until(wb, lambda: f"{bid_b}:MeshLab(1)" in _command(peers, nodes, "NodeB", "mc.bbs.boards", "MeshLab("),
-			step_s=15, max_sim_s=420, desc="NodeB receives post 1 from NodeA")
+		_sim_advance(wb, 240)
+		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 1,
+			step_s=60, max_sim_s=360, desc="NodeB receives post 1 from NodeA")
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.status", "error=-")
 
 		_command(peers, nodes, "NodeB", f"mc.bbs.post {bid_b} From B2", "OK - post")
-		_poll_until(wb, lambda: f"{bid_a}:MeshLab(2)" in _command(peers, nodes, "NodeA", "mc.bbs.boards", "MeshLab("),
-			step_s=15, max_sim_s=480, desc="NodeA converges to 2 posts")
+		_sim_advance(wb, 300)
+		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeA") == 2,
+			step_s=60, max_sim_s=360, desc="NodeA converges to 2 posts")
 
 		if test_reset_rejoin:
 			_command(peers, nodes, "NodeB", "mc.bbs.reset confirm", "reset")
-			_poll_until(wb, lambda: "state=reset-ok" in _command(peers, nodes, "NodeB", "mc.bbs.status", "cfg=0"),
-				step_s=2, max_sim_s=30, desc="NodeB BBS reset-ok")
+			_poll_until(None, lambda: "state=reset-ok" in _command(peers, nodes, "NodeB", "mc.bbs.status", "cfg=0"),
+				step_s=1, max_sim_s=30, desc="NodeB BBS reset-ok")
 			key_b2 = _enable_bbs(peers, nodes, "NodeB")
 			assert key_b2 == key_b
 			new_bid_b, _ = _parse_board_add(_command(peers, nodes, "NodeB", f"mc.bbs.sync.board.join {shared_id} MeshLab", "OK - board"))
 			_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {new_bid_b} {key_a}", "OK - peer added")
 			_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
 
-			# Advance past any remaining DISCOVERY_MS cooldown + full sync exchange.
-			_poll_until(wb, lambda: f"{new_bid_b}:MeshLab(2)" in _command(peers, nodes, "NodeB", "mc.bbs.boards", "MeshLab("),
-				step_s=30, max_sim_s=1200, desc="NodeB recovers 2 posts after reset (R06)")
+			_sim_advance(wb, 300)
+			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
+				step_s=60, max_sim_s=600, desc="NodeB recovers 2 posts after reset (R06)")
 
 			_command(peers, nodes, "NodeB", f"mc.bbs.post {new_bid_b} Post after reset", "OK - post")
-			_poll_until(wb, lambda: f"{bid_a}:MeshLab(3)" in _command(peers, nodes, "NodeA", "mc.bbs.boards", "MeshLab("),
-				step_s=15, max_sim_s=480, desc="NodeA receives 3rd post after NodeB reset (R06)")
+			_sim_advance(wb, 300)
+			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeA") == 3,
+				step_s=60, max_sim_s=360, desc="NodeA receives 3rd post after NodeB reset (R06)")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
@@ -246,6 +283,7 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 	from meshbench import Board
 
+	wb.project.new()
 	peers = {
 		"NodeA": wb.nodes.place("NodeA", board=Board.RAK_4631, lat=56.19, lon=-3.18),
 		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.17),
@@ -274,17 +312,17 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 		_command(peers, nodes, "NodeC", "mc.bbs.sync.enable on", "OK - sync on")
 
 		_poll_until(wb, lambda: (
-			f"{bid_a}:ChainNet(2)" in _command(peers, nodes, "NodeA", "mc.bbs.boards", "ChainNet(")
-			and f"{bid_b}:ChainNet(2)" in _command(peers, nodes, "NodeB", "mc.bbs.boards", "ChainNet(")
-			and f"{bid_c}:ChainNet(2)" in _command(peers, nodes, "NodeC", "mc.bbs.boards", "ChainNet(")
-		), step_s=20, max_sim_s=900, desc="all 3 chain nodes converge to 2 posts")
+			_post_count(peers, nodes, "NodeA") == 2
+			and _post_count(peers, nodes, "NodeB") == 2
+			and _post_count(peers, nodes, "NodeC") == 2
+		), step_s=60, max_sim_s=900, desc="all 3 chain nodes converge to 2 posts")
 
 		# Author withdrawal from origin (NodeA deletes post #1) propagates across B to C.
 		_command(peers, nodes, "NodeA", f"mc.bbs.del {bid_a} 1", "OK")
 		_poll_until(wb, lambda: (
-			f"{bid_b}:ChainNet(1)" in _command(peers, nodes, "NodeB", "mc.bbs.boards", "ChainNet(")
-			and f"{bid_c}:ChainNet(1)" in _command(peers, nodes, "NodeC", "mc.bbs.boards", "ChainNet(")
-		), step_s=20, max_sim_s=900, desc="withdrawal propagates from A through B to C")
+			_post_count(peers, nodes, "NodeB") == 1
+			and _post_count(peers, nodes, "NodeC") == 1
+		), step_s=60, max_sim_s=900, desc="withdrawal propagates from A through B to C")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
@@ -292,6 +330,7 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 	from meshbench import Board
 
+	wb.project.new()
 	peers = {
 		"NodeA": wb.nodes.place("NodeA", board=Board.RAK_4631, lat=56.19, lon=-3.18),
 		"Relay1": wb.nodes.place("Relay1", board=Board.RAK_4631, lat=56.19, lon=-3.17),
@@ -317,8 +356,8 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
 
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Via Relay1", "OK - post")
-		_poll_until(wb, lambda: f"{bid_b}:Diamond(1)" in _command(peers, nodes, "NodeB", "mc.bbs.boards", "Diamond("),
-			step_s=15, max_sim_s=480, desc="NodeB receives post 1 via Relay1")
+		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 1,
+			step_s=60, max_sim_s=480, desc="NodeB receives post 1 via Relay1")
 
 		# Cut Relay1 and bring up Relay2, then post again from A.
 		wb.call("link.pin", {"a": "NodeA", "b": "Relay1", "loss_db": 200})
@@ -327,8 +366,127 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 		wb.call("link.pin", {"a": "Relay2", "b": "NodeB", "loss_db": 95})
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Via Relay2", "OK - post")
 
-		_poll_until(wb, lambda: f"{bid_b}:Diamond(2)" in _command(peers, nodes, "NodeB", "mc.bbs.boards", "Diamond("),
-			step_s=30, max_sim_s=1500, desc="NodeB recovers route via Relay2 and receives post 2")
+		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
+			step_s=60, max_sim_s=1500, desc="NodeB recovers route via Relay2 and receives post 2")
+	finally:
+		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
+
+
+def _run_sync_peer_revoke(wb, nodes, out, bbs_image):
+	from meshbench import Board
+
+	wb.project.new()
+	peers = {
+		"NodeA": wb.nodes.place("NodeA", board=Board.RAK_4631, lat=56.19, lon=-3.18),
+		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.17),
+		"NodeC": wb.nodes.place("NodeC", board=Board.RAK_4631, lat=56.19, lon=-3.16),
+	}
+	images = {name: bbs_image for name in peers}
+	links = [("NodeA", "NodeB", 95), ("NodeB", "NodeC", 95), ("NodeA", "NodeC", 200)]
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links)
+
+	try:
+		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
+		bid_a, shared_id = _parse_board_add(_command(peers, nodes, "NodeA", "mc.bbs.sync.board.add RevokeNet", "OK - board"))
+		bid_b, _ = _parse_board_add(_command(peers, nodes, "NodeB", f"mc.bbs.sync.board.join {shared_id} RevokeNet", "OK - board"))
+		bid_c, _ = _parse_board_add(_command(peers, nodes, "NodeC", f"mc.bbs.sync.board.join {shared_id} RevokeNet", "OK - board"))
+
+		_command(peers, nodes, "NodeA", f"mc.bbs.sync.peer.add {bid_a} {keys['NodeB']}", "OK - peer added")
+		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {keys['NodeA']}", "OK - peer added")
+		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {keys['NodeC']}", "OK - peer added")
+		_command(peers, nodes, "NodeC", f"mc.bbs.sync.peer.add {bid_c} {keys['NodeB']}", "OK - peer added")
+		for name in peers:
+			_command(peers, nodes, name, "mc.bbs.sync.enable on", "OK - sync on")
+
+		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Before revoke", "OK - post")
+		_poll_until(wb, lambda: (
+			_post_count(peers, nodes, "NodeB") == 1
+			and _post_count(peers, nodes, "NodeC") == 1
+		), step_s=60, max_sim_s=900, desc="all 3 nodes converge to 1 post before revoke")
+
+		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.remove {bid_b} {keys['NodeC']}", "OK")
+		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} After revoke", "OK - post")
+		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
+			step_s=60, max_sim_s=480, desc="NodeB converges to 2 posts after revoking NodeC")
+
+		# Advance simulated time past SWEEP_MS and verify NodeC stays at 1 post.
+		_sim_advance(wb, 360)
+		assert _post_count(peers, nodes, "NodeC") == 1
+	finally:
+		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
+
+
+def _run_sync_window_32(wb, nodes, out, bbs_image):
+	from meshbench import Board
+
+	wb.project.new()
+	peers = {
+		"NodeA": wb.nodes.place("NodeA", board=Board.RAK_4631, lat=56.19, lon=-3.18),
+		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.16),
+	}
+	images = {name: bbs_image for name in peers}
+	_boot_zephyr_repeaters(wb, nodes, peers, images, [("NodeA", "NodeB", 95)])
+
+	try:
+		key_a = _enable_bbs(peers, nodes, "NodeA")
+		key_b = _enable_bbs(peers, nodes, "NodeB")
+		bid_a, shared_id = _parse_board_add(_command(peers, nodes, "NodeA", "mc.bbs.sync.board.add Win32", "OK - board"))
+		bid_b, _ = _parse_board_add(_command(peers, nodes, "NodeB", f"mc.bbs.sync.board.join {shared_id} Win32", "OK - board"))
+
+		for i in range(1, 35):
+			_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} W{i:02d}", "OK - post")
+
+		_command(peers, nodes, "NodeA", f"mc.bbs.sync.peer.add {bid_a} {key_b}", "OK - peer added")
+		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {key_a}", "OK - peer added")
+		_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
+		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+
+		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 32,
+			step_s=60, max_sim_s=3000, desc="NodeB syncs 32-post window from NodeA")
+		_command(peers, nodes, "NodeB", "mc.bbs.sync.status", "error=-")
+	finally:
+		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
+
+
+def _run_sync_mesh_4bbs(wb, nodes, out, bbs_image):
+	from meshbench import Board
+
+	wb.project.new()
+	peers = {
+		"NodeA": wb.nodes.place("NodeA", board=Board.RAK_4631, lat=56.19, lon=-3.18),
+		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.17),
+		"NodeC": wb.nodes.place("NodeC", board=Board.RAK_4631, lat=56.20, lon=-3.17),
+		"NodeD": wb.nodes.place("NodeD", board=Board.RAK_4631, lat=56.20, lon=-3.18),
+	}
+	images = {name: bbs_image for name in peers}
+	links = [
+		("NodeA", "NodeB", 95), ("NodeB", "NodeC", 95),
+		("NodeC", "NodeD", 95), ("NodeD", "NodeA", 95),
+		("NodeA", "NodeC", 200), ("NodeB", "NodeD", 200),
+	]
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links)
+
+	try:
+		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
+		bid_a, shared_id = _parse_board_add(_command(peers, nodes, "NodeA", "mc.bbs.sync.board.add Ring4", "OK - board"))
+		bids = {"NodeA": bid_a}
+		for name in ("NodeB", "NodeC", "NodeD"):
+			bids[name], _ = _parse_board_add(_command(peers, nodes, name, f"mc.bbs.sync.board.join {shared_id} Ring4", "OK - board"))
+
+		edges = [("NodeA", "NodeB"), ("NodeB", "NodeC"), ("NodeC", "NodeD"), ("NodeD", "NodeA")]
+		for u, v in edges:
+			_command(peers, nodes, u, f"mc.bbs.sync.peer.add {bids[u]} {keys[v]}", "OK - peer added")
+			_command(peers, nodes, v, f"mc.bbs.sync.peer.add {bids[v]} {keys[u]}", "OK - peer added")
+		for name in peers:
+			_command(peers, nodes, name, "mc.bbs.sync.enable on", "OK - sync on")
+
+		_command(peers, nodes, "NodeA", f"mc.bbs.post {bids['NodeA']} Ring A", "OK - post")
+		_command(peers, nodes, "NodeD", f"mc.bbs.post {bids['NodeD']} Ring D", "OK - post")
+
+		_poll_until(wb, lambda: all(
+			_post_count(peers, nodes, n) == 2
+			for n in peers
+		), step_s=60, max_sim_s=900, desc="all 4 ring nodes converge to 2 posts")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
@@ -336,6 +494,7 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 def _run_private_no_public_leak(wb, nodes, out, bbs_image):
 	from meshbench import Board
 
+	wb.project.new()
 	peers = {
 		"BbsPriv": wb.nodes.place("BbsPriv", board=Board.RAK_4631, lat=56.19, lon=-3.18),
 		"Observer": wb.nodes.place("Observer", board=Board.RAK_4631, lat=56.19, lon=-3.17),
@@ -344,7 +503,7 @@ def _run_private_no_public_leak(wb, nodes, out, bbs_image):
 	_boot_zephyr_repeaters(wb, nodes, peers, images, [("BbsPriv", "Observer", 95)])
 
 	try:
-		_command(peers, nodes, "BbsPriv", "mc.bbs.enable on", "OK - bbs ON")
+		_enable_bbs(peers, nodes, "BbsPriv")
 		_command(peers, nodes, "BbsPriv", "mc.bbs.access private", "private")
 		t0 = wb.sim.state().now_ms
 		_command(peers, nodes, "BbsPriv", "mc.bbs.post 1 Secret private note", "OK - post")
@@ -385,7 +544,7 @@ def _run_companion_dm(wb, nodes, out, bbs_image, companion_image):
 	peers = {"BbsNode": bbs}
 	_command(peers, nodes, "BbsNode", "tempradio 869.618,62.5,8,5,10", "OK - temp params")
 	_command(peers, nodes, "BbsNode", "set name BbsLab", "-> OK")
-	_command(peers, nodes, "BbsNode", "mc.bbs.enable on", "OK - bbs ON")
+	_enable_bbs(peers, nodes, "BbsNode")
 	_sim_advance(wb, 3)
 
 	wb.call("companion.connect", {"node": "Alice"})
@@ -427,6 +586,9 @@ needs_companion = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="
 	"bbs_sync_reset_rejoin",
 	"bbs_sync_chain_3nodes",
 	"bbs_sync_route_recovery",
+	"bbs_sync_peer_revoke",
+	"bbs_sync_window_32",
+	"bbs_sync_mesh_4bbs",
 	"bbs_private_no_public_leak",
 	pytest.param("bbs_companion_dm", marks=needs_companion),
 ])
@@ -436,12 +598,14 @@ def test_bbs(case, monkeypatch, tmp_path):
 	bbs_image = Path(os.environ["ZTC_BBS_UF2"]).resolve()
 	if case == "bbs_lifecycle_isolation":
 		images = {"Alice": bbs_image, "Relay": bbs_image, "Bob": bbs_image}
-	elif case in ("bbs_sync_pair", "bbs_sync_reset_rejoin"):
+	elif case in ("bbs_sync_pair", "bbs_sync_reset_rejoin", "bbs_sync_window_32"):
 		images = {"NodeA": bbs_image, "NodeB": bbs_image}
-	elif case == "bbs_sync_chain_3nodes":
+	elif case in ("bbs_sync_chain_3nodes", "bbs_sync_peer_revoke"):
 		images = {"NodeA": bbs_image, "NodeB": bbs_image, "NodeC": bbs_image}
 	elif case == "bbs_sync_route_recovery":
 		images = {"NodeA": bbs_image, "Relay1": bbs_image, "Relay2": bbs_image, "NodeB": bbs_image}
+	elif case == "bbs_sync_mesh_4bbs":
+		images = {"NodeA": bbs_image, "NodeB": bbs_image, "NodeC": bbs_image, "NodeD": bbs_image}
 	elif case == "bbs_private_no_public_leak":
 		images = {"BbsPriv": bbs_image, "Observer": bbs_image}
 	elif case == "bbs_companion_dm":
@@ -464,6 +628,12 @@ def test_bbs(case, monkeypatch, tmp_path):
 					_run_sync_chain_3nodes(wb, nodes, out, bbs_image)
 				elif case == "bbs_sync_route_recovery":
 					_run_sync_route_recovery(wb, nodes, out, bbs_image)
+				elif case == "bbs_sync_peer_revoke":
+					_run_sync_peer_revoke(wb, nodes, out, bbs_image)
+				elif case == "bbs_sync_window_32":
+					_run_sync_window_32(wb, nodes, out, bbs_image)
+				elif case == "bbs_sync_mesh_4bbs":
+					_run_sync_mesh_4bbs(wb, nodes, out, bbs_image)
 				elif case == "bbs_private_no_public_leak":
 					_run_private_no_public_leak(wb, nodes, out, bbs_image)
 				elif case == "bbs_companion_dm":

@@ -115,6 +115,7 @@ void RepeaterMesh::bbsSyncReset(bool load)
 		link.board = 0;
 		link.path_len = OUT_PATH_UNKNOWN;
 		link.next = 0;
+		link.discover_after = 0;
 		link.last_ok = 0;
 		_bbs_sync.last_rx_nonce[i] = 0;
 		mesh::Utils::secureZeroize(link.secret, sizeof(link.secret));

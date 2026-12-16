@@ -97,5 +97,5 @@ Referencia completa en [CLI_commands.md](../CLI_commands.md):
 
 ## 6. Notas operativas y hallazgos de laboratorio
 
-- **Airtime acumulado y `bbsSyncReset()`:** en pruebas reales sobre ThinkNode M1 (`mc.bbs.reset confirm` seguido de `mc.bbs.enable on` y `mc.bbs.sync.enable on`) se observó que `bbsSyncReset()` reinicia `link.next = 0` y `link.path_len = OUT_PATH_UNKNOWN`, pero **no reinicia `link.discover_after`**, por lo que si el nodo había enviado un `Discover` recientemente, debe agotar el *cooldown* restante de `DISCOVERY_MS` (15 min) antes de volver a descubrir la ruta.
+- **Reinicio de estado en `bbsSyncReset()`:** tras `mc.bbs.reset confirm` o `mc.bbs.sync.enable on`, `bbsSyncReset()` limpia `link.next = 0`, `link.discover_after = 0` y `link.path_len = OUT_PATH_UNKNOWN` para poder redescubrir la ruta inmediatamente sin arrastrar el *cooldown* de `15 min` (`DISCOVERY_MS`) de la sesión anterior.
 - **Estado `error=send` transitorio:** cuando una respuesta `reply` intenta enviarse antes de disponer de una ruta directa válida (o si la cola/datagrama falla en ese tick), `mc.bbs.sync.status` puede mostrar `error=send` hasta el siguiente ciclo completado con éxito.

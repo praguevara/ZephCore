@@ -69,7 +69,7 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 
 	flash = bytearray([0xFF]) * FLASH_SIZE
 	flash[0:len(mcuboot)] = mcuboot
-	flash[SLOT0_OFF:SLOT0_OFF + len(app)] = app
+	# Leave slot0 empty so slot0 == app after boot proves MCUboot executed slot1 -> slot0 overwrite.
 	flash[SLOT1_OFF:SLOT1_OFF + len(app)] = app
 	# Stage MCUboot trailer to trigger slot1 -> slot0 overwrite on boot.
 	flash[SLOT1_END - 16:SLOT1_END] = BOOT_MAGIC
@@ -82,47 +82,33 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 	flash_path.write_bytes(flash)
 
 	# Do NOT pass -m 2M to qemu-system-xtensa -machine esp32s3 (breaks MCUboot slot0 verification).
-	proc = subprocess.Popen(
-		[
-			str(qemu),
-			"-nographic",
-			"-machine", "esp32s3",
-			"-drive", f"file={flash_path},if=mtd,format=raw",
-			"-serial", "stdio",
-			"-monitor", "none",
-		],
-		stdout=subprocess.PIPE,
-		stderr=subprocess.STDOUT,
-		text=True,
-		errors="replace",
-	)
-	output_lines = []
-	jumped = False
+	# Boards using usb_serial_jtag (Heltec V4.3) do not log to uart0, so bound execution to 10s
+	# and verify the actual flash overwrite in slot0 directly.
 	try:
-		assert proc.stdout is not None
-		import time
-		deadline = time.monotonic() + 60
-		while time.monotonic() < deadline:
-			line = proc.stdout.readline()
-			if not line:
-				if proc.poll() is not None:
-					break
-				continue
-			output_lines.append(line)
-			if "Jumping to the first image slot" in line:
-				jumped = True
-				break
-	finally:
-		proc.terminate()
-		try:
-			proc.wait(timeout=5)
-		except subprocess.TimeoutExpired:
-			proc.kill()
-
-	log_text = "".join(output_lines)
-	assert jumped, f"MCUboot did not complete slot1->slot0 overwrite:\n{log_text}"
+		res = subprocess.run(
+			[
+				str(qemu),
+				"-nographic",
+				"-machine", "esp32s3",
+				"-drive", f"file={flash_path},if=mtd,format=raw",
+				"-serial", "stdio",
+				"-monitor", "none",
+			],
+			stdin=subprocess.DEVNULL,
+			stdout=subprocess.PIPE,
+			stderr=subprocess.STDOUT,
+			timeout=10,
+		)
+		out = res.stdout or b""
+	except subprocess.TimeoutExpired as exc:
+		out = exc.stdout or b""
+	log_text = out.decode(errors="replace") if isinstance(out, bytes) else out
 
 	after = flash_path.read_bytes()
+	assert after[SLOT0_OFF:SLOT0_OFF + len(app)] == app, (
+		f"MCUboot did not overwrite slot0 from slot1:\n{log_text}"
+	)
+	assert after[SLOT1_END - 16:SLOT1_END] == b"\xff" * 16, "MCUboot did not clear slot1 trailer"
 	assert after[BBS_START:BBS_END] == bbs_sentinel, "MCUboot overwrite modified bbs_data region"
 	assert after[NVS_OFF:NVS_END] == nvs_sentinel, "MCUboot overwrite modified NVS region"
 	assert after[LFS_OFF:LFS_END] == lfs_sentinel, "MCUboot overwrite modified LittleFS region"
