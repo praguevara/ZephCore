@@ -33,3 +33,4 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0039](0039-meshtastic-aes256-channel-keys.md) | Meshtastic channels with 32 byte keys (AES-256) |
 | [0040](0040-bbs-external-storage.md) | Reuse external LittleFS for the full repeater BBS |
 | [0041](0041-bbs-shared-withdrawal.md) | Propagate shared post withdrawals from their origin |
+| [0043](0043-radio-firmware-update.md) | Point-to-point firmware update over the radio for nRF52 repeaters (proposed) |
