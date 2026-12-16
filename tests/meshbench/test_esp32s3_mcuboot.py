@@ -82,32 +82,30 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 	flash_path.write_bytes(flash)
 
 	# Do NOT pass -m 2M to qemu-system-xtensa -machine esp32s3 (breaks MCUboot slot0 verification).
-	# Boards using usb_serial_jtag (Heltec V4.3) do not log to uart0, so bound execution to 10s
-	# and verify the actual flash overwrite in slot0 directly.
+	# Boards using usb_serial_jtag (Heltec V4.3) do not log to uart0, so run detached for 10s
+	# and verify the actual flash overwrite in slot0 directly (no PIPE to avoid pytest hang).
+	import time
+	proc = subprocess.Popen(
+		[
+			str(qemu),
+			"-nographic",
+			"-machine", "esp32s3",
+			"-drive", f"file={flash_path},if=mtd,format=raw",
+			"-serial", "stdio",
+			"-monitor", "none",
+		],
+		stdin=subprocess.DEVNULL,
+		stdout=subprocess.DEVNULL,
+		stderr=subprocess.DEVNULL,
+	)
 	try:
-		res = subprocess.run(
-			[
-				str(qemu),
-				"-nographic",
-				"-machine", "esp32s3",
-				"-drive", f"file={flash_path},if=mtd,format=raw",
-				"-serial", "stdio",
-				"-monitor", "none",
-			],
-			stdin=subprocess.DEVNULL,
-			stdout=subprocess.PIPE,
-			stderr=subprocess.STDOUT,
-			timeout=10,
-		)
-		out = res.stdout or b""
-	except subprocess.TimeoutExpired as exc:
-		out = exc.stdout or b""
-	log_text = out.decode(errors="replace") if isinstance(out, bytes) else out
+		time.sleep(10)
+	finally:
+		proc.kill()
+		proc.wait(timeout=5)
 
 	after = flash_path.read_bytes()
-	assert after[SLOT0_OFF:SLOT0_OFF + len(app)] == app, (
-		f"MCUboot did not overwrite slot0 from slot1:\n{log_text}"
-	)
+	assert after[SLOT0_OFF:SLOT0_OFF + len(app)] == app, "MCUboot did not overwrite slot0 from slot1"
 	assert after[SLOT1_END - 16:SLOT1_END] == b"\xff" * 16, "MCUboot did not clear slot1 trailer"
 	assert after[BBS_START:BBS_END] == bbs_sentinel, "MCUboot overwrite modified bbs_data region"
 	assert after[NVS_OFF:NVS_END] == nvs_sentinel, "MCUboot overwrite modified NVS region"

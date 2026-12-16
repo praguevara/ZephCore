@@ -1303,6 +1303,48 @@ int BbsStore::sharedKeys(uint8_t board, SharedKey* keys)
 	return count;
 }
 
+bool BbsStore::sharedForEachKey(uint8_t board, void (*fn)(const SharedKey&, void*), void* ctx)
+{
+	if (!sharedBoardId(board) || !readShared(board)) return false;
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		const auto& post = _shared_entries[i].post;
+		if (sync::validPostText(post)) fn(publicKey(_shared_entries[i]), ctx);
+	}
+	return true;
+}
+
+int BbsStore::sharedPage(uint8_t board, const SharedKey* cursor, SharedKey* out, unsigned max_keys)
+{
+	if (!sharedBoardId(board) || !readShared(board)) return -1;
+	unsigned count = 0;
+	for (unsigned i = 0; i < _shared_head.count && count < max_keys; ++i) {
+		const auto& post = _shared_entries[i].post;
+		if (!sync::validPostText(post)) continue;
+		const SharedKey key = publicKey(_shared_entries[i]);
+		if (cursor && cursor->counter && compare(key, *cursor) >= 0) continue;
+		out[count++] = key;
+	}
+	return static_cast<int>(count);
+}
+
+int BbsStore::sharedWants(uint8_t board, const SharedKey& candidate)
+{
+	if (!sharedBoardId(board) || !readShared(board)) return -1;
+	int count = 0;
+	SharedKey last{};
+	for (unsigned i = 0; i < _shared_head.count; ++i) {
+		const auto& post = _shared_entries[i].post;
+		if (!sync::validPostText(post)) continue;
+		last = publicKey(_shared_entries[i]);
+		++count;
+		if (compare(last, candidate) == 0) {
+			return (candidate.deleted() && !last.deleted()) ? 1 : 0;
+		}
+	}
+	if (count == SHARED_POSTS && compare(last, candidate) > 0) return 0;
+	return 1;
+}
+
 bool BbsStore::sharedGet(uint8_t board, const SharedKey& key, SharedPost& post)
 {
 	if (!sharedBoardId(board) || !readShared(board)) return false;

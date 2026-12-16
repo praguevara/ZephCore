@@ -3986,3 +3986,57 @@ TEST(bbs_legacy_upgrade_migration, "ZTC-BBS-DYN-002", "Legacy fixed wall.dat and
 		CHECK(s.addWall(alice, "alice", "post-mig", 500) == 3);
 	}
 }
+
+TEST(ztc_bbs_sync_stack_001, "ZTC-BBS-SYNC-STACK-001",
+     "sharedForEachKey/sharedPage/sharedWants match sharedKeys/wants") {
+	MemBackend backend;
+	bbs::BbsStore s;
+	CHECK(s.begin(&backend, bbs::LANG_ES));
+	uint8_t sid[bbs::SHARED_ID_SIZE];
+	memset(sid, 0x42, sizeof(sid));
+	int b = s.addSharedBoard(sid, "SyncStack");
+	CHECK(b >= 128);
+	const uint8_t board = static_cast<uint8_t>(b);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{}, bob[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x11, sizeof(alice));
+	memset(bob, 0x22, sizeof(bob));
+
+	for (int i = 1; i <= 5; ++i) {
+		char msg[32];
+		snprintf(msg, sizeof(msg), "post-%d", i);
+		CHECK(s.addPost(board, alice, "alice", msg, 100 + i) > 0);
+	}
+
+	bbs::SharedKey all[bbs::SHARED_POSTS];
+	int total = s.sharedKeys(board, all);
+	CHECK(total == 5);
+
+	std::vector<bbs::SharedKey> visited;
+	auto cb = [](const bbs::SharedKey& k, void* ctx) {
+		static_cast<std::vector<bbs::SharedKey>*>(ctx)->push_back(k);
+	};
+	CHECK(s.sharedForEachKey(board, cb, &visited));
+	CHECK(visited.size() == 5);
+	for (int i = 0; i < 5; ++i) {
+		CHECK(bbs::compare(visited[i], all[i]) == 0);
+	}
+
+	bbs::SharedKey p1[2]{}, p2[2]{}, p3[2]{};
+	CHECK(s.sharedPage(board, nullptr, p1, 2) == 2);
+	CHECK(bbs::compare(p1[0], all[0]) == 0 && bbs::compare(p1[1], all[1]) == 0);
+	CHECK(s.sharedPage(board, &p1[1], p2, 2) == 2);
+	CHECK(bbs::compare(p2[0], all[2]) == 0 && bbs::compare(p2[1], all[3]) == 0);
+	CHECK(s.sharedPage(board, &p2[1], p3, 2) == 1);
+	CHECK(bbs::compare(p3[0], all[4]) == 0);
+
+	CHECK(s.sharedWants(board, all[0]) == 0);
+	bbs::SharedKey del = all[0];
+	del.counter |= bbs::SHARED_DELETED;
+	CHECK(s.sharedWants(board, del) == 1);
+
+	bbs::SharedKey unseen = all[0];
+	memcpy(unseen.origin, bob, bbs::PUBKEY_LEN);
+	unseen.counter = all[0].counter + 10;
+	CHECK(s.sharedWants(board, unseen) == 1);
+}

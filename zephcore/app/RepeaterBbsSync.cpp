@@ -2,6 +2,7 @@
 
 #include "RepeaterMesh.h"
 #include "../helpers/bbs/BbsText.h"
+#include "../helpers/compat/SHA256.h"
 
 #include <stdio.h>
 #include <zephyr/kernel.h>
@@ -33,13 +34,16 @@ bool tag(const uint8_t* secret, uint8_t type, const uint8_t* from, const uint8_t
 
 bool digest(bbs::BbsStore& store, uint8_t board, uint8_t* out)
 {
-	// Hash the canonical descending key list, including its length.
-	bbs::SharedKey keys[bbs::SHARED_POSTS];
-	int count = store.sharedKeys(board, keys);
-	if (count < 0) return false;
-	uint8_t wire[bbs::SHARED_POSTS * KEY];
-	for (int i = 0; i < count; ++i) putKey(wire + i * KEY, keys[i]);
-	mesh::Utils::sha256(out, TAG, wire, count * KEY);
+	// Hash the canonical descending key list incrementally to keep main stack small.
+	SHA256 sha;
+	sha.reset();
+	auto step = [](const bbs::SharedKey& key, void* ctx) {
+		uint8_t wire[KEY];
+		putKey(wire, key);
+		static_cast<SHA256*>(ctx)->update(wire, sizeof(wire));
+	};
+	if (!store.sharedForEachKey(board, step, &sha)) return false;
+	sha.finalize(out, TAG);
 	return true;
 }
 
@@ -214,8 +218,15 @@ void RepeaterMesh::bbsSyncLoop()
 	}
 	if (now < _bbs_sync.radio_due || _mgr->getOutboundTotal() || _radio->isTxActive()) return;
 	if (reply.link >= 0) {
+		const auto& target = _bbs_sync.links[reply.link];
+		if (!target.board || (reply.op != Discover && target.path_len == OUT_PATH_UNKNOWN)) {
+			reply.link = -1;
+			return;
+		}
 		if (!bbsSyncSend(reply.link, reply.op, true, reply.nonce, reply.data, reply.size)) {
 			_bbs_sync.error = "send";
+		} else if (_bbs_sync.error && strcmp(_bbs_sync.error, "send") == 0) {
+			_bbs_sync.error = nullptr;
 		}
 		reply.link = -1;
 		return;
@@ -364,13 +375,12 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 		break;
 	case Page: {
 		if (size && size != KEY) return;
-		bbs::SharedKey keys[bbs::SHARED_POSTS];
-		int count = _bbs_store.sharedKeys(link.board, keys);
-		if (count < 0) return;
 		const auto cursor = size ? getKey(data) : bbs::SharedKey{};
-		for (int i = 0; i < count && bytes < PAGE_KEYS * KEY; ++i) {
-			if (size && bbs::compare(keys[i], cursor) >= 0) continue;
-			putKey(reply.data + bytes, keys[i]);
+		bbs::SharedKey page[PAGE_KEYS];
+		int count = _bbs_store.sharedPage(link.board, size ? &cursor : nullptr, page, PAGE_KEYS);
+		if (count < 0) return;
+		for (int i = 0; i < count; ++i) {
+			putKey(reply.data + bytes, page[i]);
 			bytes += KEY;
 		}
 		break;
@@ -444,12 +454,6 @@ void RepeaterMesh::bbsSyncResponse(int index, Op op, const uint8_t* data, size_t
 		pull.scanned += pull.count;
 		pull.index = 0;
 		pull.wanted = 0;
-		bbs::SharedKey local[bbs::SHARED_POSTS];
-		int count = _bbs_store.sharedKeys(link.board, local);
-		if (count < 0) {
-			bbsSyncFinish("read");
-			return;
-		}
 		for (unsigned i = 0; i < pull.count; ++i) {
 			pull.keys[i] = getKey(data + i * KEY);
 			const auto& key = pull.keys[i];
@@ -458,8 +462,13 @@ void RepeaterMesh::bbsSyncResponse(int index, Op op, const uint8_t* data, size_t
 				bbsSyncFinish("order");
 				return;
 			}
-			if (key.number() && wants(local, count, key)) {
-				pull.wanted |= 1U << i;
+			if (key.number()) {
+				int w = _bbs_store.sharedWants(link.board, key);
+				if (w < 0) {
+					bbsSyncFinish("read");
+					return;
+				}
+				if (w > 0) pull.wanted |= 1U << i;
 			}
 		}
 		bbsSyncNextPost();

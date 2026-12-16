@@ -202,6 +202,9 @@ public:
 	uint8_t findSharedBoard(const uint8_t* id) const;
 	unsigned sharedFaults() const { return _shared_faults; }
 	int sharedKeys(uint8_t board, SharedKey* keys);
+	bool sharedForEachKey(uint8_t board, void (*fn)(const SharedKey&, void*), void* ctx);
+	int sharedPage(uint8_t board, const SharedKey* cursor, SharedKey* out, unsigned max_keys);
+	int sharedWants(uint8_t board, const SharedKey& candidate);
 	bool sharedGet(uint8_t board, const SharedKey& key, SharedPost& post);
 	enum class Import { Stored, Unchanged, Io, Invalid };
 	Import sharedImport(uint8_t board, const SharedPost& post, uint32_t* seq = nullptr);
