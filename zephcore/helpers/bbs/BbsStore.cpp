@@ -289,6 +289,80 @@ bool BbsStore::loadOrCreate(const char* path, T* arr, int cap, uint32_t& next_id
 	}
 }
 
+static bool migrateLegacyWall(Backend* backend, FileHeader& out_hdr)
+{
+#ifdef CONFIG_ZEPHCORE_BBS_LITE
+	(void)backend;
+	(void)out_hdr;
+	return false;
+#else
+	if (!backend || backend->probe("wall.dat") != 1 || backend->probe("wall.dat.tmp") != 0) {
+		return false;
+	}
+	FileHeader old_hdr{};
+	size_t n = 0;
+	if (!backend->readFile("wall.dat", 0, &old_hdr, sizeof(old_hdr), &n) || n != sizeof(old_hdr) ||
+	    !headerKnown(old_hdr) || old_hdr.record_size == 0 || old_hdr.record_size > sizeof(WallEntry)) {
+		return false;
+	}
+	const size_t old_size = old_hdr.record_size;
+	const uint32_t expected_size = (uint32_t)(sizeof(FileHeader) + (size_t)old_hdr.count * old_size);
+	if (backend->fileSize("wall.dat") != expected_size) {
+		return false;
+	}
+
+	uint16_t valid_count = 0;
+	WallEntry w;
+	for (uint16_t i = 0; i < old_hdr.count; ++i) {
+		w.clear();
+		size_t got = 0;
+		const uint32_t ofs = (uint32_t)(sizeof(FileHeader) + (size_t)i * old_size);
+		if (!backend->readFile("wall.dat", ofs, &w, old_size, &got) || got != old_size ||
+		    w.valid > 1 || (w.valid && (!terminated(w.author_name) || !terminated(w.text)))) {
+			return false;
+		}
+		if (w.valid) ++valid_count;
+	}
+	if (valid_count > MAX_WALL) {
+		return false;
+	}
+
+	FileHeader nhdr = emptyHeader(PACKED_WALL);
+	nhdr.next_id = old_hdr.next_id ? old_hdr.next_id : 1;
+	if (!backend->writeFileAt("wall.dat.tmp", 0, &nhdr, sizeof(nhdr))) {
+		backend->removeFile("wall.dat.tmp");
+		return false;
+	}
+	uint32_t cursor = sizeof(nhdr);
+	PackedMessage<WallEntry> packed;
+	for (uint16_t i = 0; i < old_hdr.count; ++i) {
+		w.clear();
+		size_t got = 0;
+		const uint32_t ofs = (uint32_t)(sizeof(FileHeader) + (size_t)i * old_size);
+		if (!backend->readFile("wall.dat", ofs, &w, old_size, &got) || got != old_size) {
+			backend->removeFile("wall.dat.tmp");
+			return false;
+		}
+		if (!w.valid) continue;
+		if (w.id >= nhdr.next_id && w.id < UINT32_MAX) nhdr.next_id = w.id + 1;
+		packed.encode(w, w.author_name);
+		if (!backend->writeFileAt("wall.dat.tmp", cursor, &packed, packed.size())) {
+			backend->removeFile("wall.dat.tmp");
+			return false;
+		}
+		cursor += (uint32_t)packed.size();
+		++nhdr.count;
+	}
+	if (!backend->writeFileAt("wall.dat.tmp", 0, &nhdr, sizeof(nhdr)) ||
+	    !backend->renameFile("wall.dat.tmp", "wall.dat")) {
+		backend->removeFile("wall.dat.tmp");
+		return false;
+	}
+	out_hdr = nhdr;
+	return true;
+#endif
+}
+
 // Rebuild counts only when record boundaries are unambiguous.
 // Never replace a damaged committed file with a possibly older temporary copy,
 // and preserve files whose header or first record cannot be validated.
@@ -306,9 +380,15 @@ static bool recoverPacked(Backend* backend, const char* path, PackedKind kind,
 			     kind == PackedKind::Wall ? PACKED_WALL : PACKED_BOARD;
 	FileHeader header{};
 	size_t got = 0;
-	if (!backend->readFile(source, 0, &header, sizeof(header), &got) ||
-	    got != sizeof(header) || !headerValid(header, tag))
+	if (!backend->readFile(source, 0, &header, sizeof(header), &got) || got != sizeof(header)) {
 		return false;
+	}
+	if (kind == PackedKind::Wall && !pending && headerKnown(header) &&
+	    header.record_size > 0 && header.record_size <= sizeof(WallEntry)) {
+		if (!migrateLegacyWall(backend, header)) return false;
+		++repaired;
+	}
+	if (!headerValid(header, tag)) return false;
 
 	uint32_t offset = sizeof(header);
 	const uint32_t end = backend->fileSize(source);
@@ -396,8 +476,12 @@ static bool recoverArray(Backend* backend, const char* path, T* records, int cap
 	if (pending && backend->probe(temporary) <= 0) return false;
 	const char* source = pending ? temporary : path;
 	uint32_t next = 0;
+	FileHeader hdr{};
+	size_t hn = 0;
+	if (!backend->readFile(source, 0, &hdr, sizeof(hdr), &hn) || hn != sizeof(hdr)) return false;
 	if (loadArrayFile(backend, source, records, capacity, next) != Load::Ok ||
-	    backend->fileSize(source) != sizeof(FileHeader) + capacity * sizeof(T)) return false;
+	    !hdr.count || hdr.count > (uint16_t)capacity ||
+	    backend->fileSize(source) != sizeof(FileHeader) + (size_t)hdr.count * sizeof(T)) return false;
 	if (pending) {
 		if (!backend->renameFile(temporary, path)) return false;
 		++repaired;
@@ -1773,8 +1857,14 @@ bool BbsStore::ensureWallHeader(FileHeader& hdr)
 		return _backend->replaceFile("wall.dat", &hdr, sizeof(hdr), nullptr, 0);
 	}
 	size_t n = 0;
-	return _backend->readFile("wall.dat", 0, &hdr, sizeof(hdr), &n) && n == sizeof(hdr) &&
-	       headerValid(hdr, PACKED_WALL) && hdr.count <= MAX_WALL;
+	if (!_backend->readFile("wall.dat", 0, &hdr, sizeof(hdr), &n) || n != sizeof(hdr)) {
+		return false;
+	}
+	if (headerValid(hdr, PACKED_WALL) && hdr.count <= MAX_WALL) {
+		return true;
+	}
+	return headerKnown(hdr) && hdr.record_size > 0 && hdr.record_size <= sizeof(WallEntry) &&
+	       migrateLegacyWall(_backend, hdr) && hdr.count <= MAX_WALL;
 }
 
 uint32_t BbsStore::addWall(const uint8_t* author_pub, const char* author_name,

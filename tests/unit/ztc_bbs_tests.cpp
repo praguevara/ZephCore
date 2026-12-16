@@ -3896,3 +3896,92 @@ TEST(bbs_dynamic_wall_and_mail_limits, "ZTC-BBS-DYN-001", "Disk-backed packed wa
 	CHECK(reloaded.sendMail(carol, "carol", bob, "overflow", 302, &err, true) == 0);
 	CHECK(err == bbs::MailError::Full);
 }
+
+TEST(bbs_legacy_upgrade_migration, "ZTC-BBS-DYN-002", "Legacy fixed wall.dat and smaller users.dat migrate cleanly on begin() and repair()")
+{
+	MemBackend backend;
+	uint8_t alice[32];
+	makePub(0x61, alice);
+	{
+		bbs::BbsStore init;
+		CHECK(init.begin(&backend, bbs::LANG_ES));
+		CHECK(init.upsertUser(alice, "alice", bbs::LANG_ES, 500) >= 0);
+		init.flushIfDirty();
+	}
+
+	// Simulate an older firmware with smaller MAX_USERS (e.g. half the current table).
+	const uint16_t old_users = (uint16_t)(bbs::MAX_USERS / 2);
+	std::vector<uint8_t>& ubuf = backend.files["users.dat"];
+	bbs::FileHeader uhdr{};
+	memcpy(&uhdr, ubuf.data(), sizeof(uhdr));
+	uhdr.count = old_users;
+	memcpy(ubuf.data(), &uhdr, sizeof(uhdr));
+	ubuf.resize(sizeof(bbs::FileHeader) + (size_t)old_users * sizeof(bbs::UserRecord));
+
+	// Simulate a legacy fixed-record wall.dat with 2 valid posts and 6 empty slots.
+	bbs::FileHeader whdr{};
+	whdr.magic = bbs::BbsStore::FILE_MAGIC;
+	whdr.version = bbs::BbsStore::SCHEMA_VERSION;
+	whdr.record_size = sizeof(bbs::WallEntry);
+	whdr.count = 8;
+	whdr.next_id = 3;
+	std::vector<bbs::WallEntry> entries(8);
+	for (auto& e : entries) e.clear();
+	entries[0].valid = 1;
+	entries[0].id = 1;
+	entries[0].timestamp = 400;
+	memcpy(entries[0].author_pub, alice, bbs::PUBKEY_LEN);
+	snprintf(entries[0].author_name, sizeof(entries[0].author_name), "alice");
+	snprintf(entries[0].text, sizeof(entries[0].text), "legacy wall one");
+	entries[2].valid = 1;
+	entries[2].id = 2;
+	entries[2].timestamp = 401;
+	memcpy(entries[2].author_pub, alice, bbs::PUBKEY_LEN);
+	snprintf(entries[2].author_name, sizeof(entries[2].author_name), "alice");
+	snprintf(entries[2].text, sizeof(entries[2].text), "legacy wall two");
+
+	std::vector<uint8_t> raw_wall(sizeof(whdr) + entries.size() * sizeof(bbs::WallEntry));
+	memcpy(raw_wall.data(), &whdr, sizeof(whdr));
+	memcpy(raw_wall.data() + sizeof(whdr), entries.data(), entries.size() * sizeof(bbs::WallEntry));
+
+	// Corrupt legacy wall.dat must be rejected untouched by both begin() and repair().
+	MemBackend bad = backend;
+	bad.files["wall.dat"] = raw_wall;
+	bad.files["wall.dat"].resize(raw_wall.size() - 5);
+	const std::vector<uint8_t> broken_copy = bad.files["wall.dat"];
+	{
+		bbs::BbsStore s;
+		CHECK(!s.begin(&bad, bbs::LANG_ES));
+		CHECK(bad.files["wall.dat"] == broken_copy);
+		unsigned v = 0, r = 0;
+		CHECK(!s.repair(&bad, bbs::LANG_ES, v, r));
+		CHECK(bad.files["wall.dat"] == broken_copy);
+	}
+
+	// Valid legacy wall.dat + smaller users.dat succeed via repair() and begin().
+	MemBackend via_repair = backend;
+	via_repair.files["wall.dat"] = raw_wall;
+	{
+		bbs::BbsStore s;
+		unsigned v = 0, r = 0;
+		CHECK(s.repair(&via_repair, bbs::LANG_ES, v, r));
+		CHECK(r >= 1 && v >= 2);
+		bbs::WallEntry page[4];
+		int tot = 0, pgs = 0;
+		CHECK(s.listWallPage(1, 4, page, tot, pgs) == 2);
+		CHECK(tot == 2 && std::string(page[0].text) == "legacy wall two");
+		CHECK(s.findUserByHandle("alice") >= 0);
+	}
+
+	// Seamless upgrade on direct begin() without needing manual repair.
+	backend.files["wall.dat"] = raw_wall;
+	{
+		bbs::BbsStore s;
+		CHECK(s.begin(&backend, bbs::LANG_ES));
+		bbs::WallEntry page[4];
+		int tot = 0, pgs = 0;
+		CHECK(s.listWallPage(1, 4, page, tot, pgs) == 2);
+		CHECK(tot == 2 && std::string(page[1].text) == "legacy wall one");
+		CHECK(s.addWall(alice, "alice", "post-mig", 500) == 3);
+	}
+}
