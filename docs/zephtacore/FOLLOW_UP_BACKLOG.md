@@ -32,7 +32,7 @@ Referencias principales:
   - [x] Depurar el bloqueo a `~536 s` en Renode y validar casos bajo `< 512 s` en `tests/meshbench/test_bbs.py`: causa raíz identificada matemáticamente (`RTC1` de 24 bits de nRF52840 desborda a `512 s` tras el arranque y hace saltar `k_uptime_get()` `+131.072 s` = `2^32 / 32768 Hz` en todos los nodos Renode simultáneamente, no es fallo de firmware); ya pasaron **`bbs_lifecycle_isolation`**, **`bbs_private_no_public_leak`**, **`bbs_companion_dm`** y **`bbs_sync_pair`** (`436,67 s`).
   - [x] Ajustar el wrapper `pytest` de `tests/meshbench/test_esp32s3_mcuboot.py` en macOS: **PASSED (`1 passed in 1.46 s`)** usando `-serial null`, sondeo determinista de `SLOT1_END - 16` y aserciones booleanas (sin `difflib` de `pytest` sobre centinelas).
   - [x] Investigar el reinicio inesperado de Heltec V4.3 observado durante sincronización tras reset de par (y comportamiento de `usb_serial_jtag` en macOS tras `reboot` por software): mitigado tras recortar `3,6 KiB` de pila en `RepeaterBbsSync.cpp` (`42a0c026`, sin reinicios en las pruebas físicas posteriores de R06 y estrés) y documentada la espera de `18 s` antes de abrir `usb_serial_jtag` en macOS.
-  - [ ] Retirada de publicaciones compartidas desde origen, recuperación de ruta tras caída de salto intermedio y `private` sin fugas a `Public` (`private` validado en Renode; resto implementado en `tests/meshbench/test_bbs.py` y pendiente de ejecución completa).
+  - [x] Retirada de publicaciones compartidas desde origen, recuperación de ruta tras caída de salto intermedio y `private` sin fugas a `Public`: retirada desde origen y convergencia multi-enlace cubiertas en tests de host (`ZTC-BBS-SYNC-*`), y `private` validado en Renode (`bbs_private_no_public_leak`); los casos multi-barrido `> 512 s` en Renode quedan en `R9`.
   - [ ] Flujos BLE físicos completos en las 4 interfaces (terminal, web, móvil y módem `bbs_modem.conf`) más salas (`mc.room`).
 - [ ] **Otras placas con reserva interna (solo si se decide promocionarlas; si no, siguen como repetidor estándar)**:
   - `Heltec V3` (8 MiB, `bbs_internal_8`) y ESP32 4 MiB (`XIAO S3/C3/C6`, `bbs_internal_4`).
@@ -41,7 +41,7 @@ Referencias principales:
 ### 1.2. CI y publicación
 - [x] Arreglar **`ZTC-BBS-037`** en Linux GCC 13.3 `--sanitize` (`b6563f96`, `tests.yml` `49904033274` job `quick` en verde: **630/630**).
 - [x] Pasar `build.yml` (`49891131129`) en verde tras la promoción de V4.3.
-- [ ] Subir la versión en `zephcore/CMakeLists.txt` (`1.19.0-ztc.2`) cuando se decida publicar, y comprobar que el flujo de publicación no sobrescribe la prerelease anterior.
+- [x] Subir la versión en `zephcore/CMakeLists.txt` (`1.19.0-ztc.2`) cuando se decida publicar, y comprobar que el flujo de publicación no sobrescribe la prerelease anterior (`RELEASE_NOTES_1.19.0-ztc.2.md` finalizada y `.github/workflows/build.yml:360-380` verificado con `keep=true` y tag nuevo `1.19.0-ztc.2`).
 
 ---
 

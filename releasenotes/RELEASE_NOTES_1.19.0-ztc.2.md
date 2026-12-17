@@ -1,6 +1,6 @@
 # ZephtaCore 1.19.0-ztc.2
 
-Unreleased.
+2026-12-17.
 
 - **Meshtastic AES-256 channels:** `mt.channel.add <name> <key>` and, on a repeater, `mt.channel <name> <key>` now
   take the 32 byte key that a new channel gets in the official Meshtastic app. Downgrading to an older firmware
@@ -24,3 +24,4 @@ Unreleased.
 - **BBS reliability:** Password changes revoke existing logins. Posts and mail commit their IDs with the record.
   Games and moderation report storage failures. Clients can list every board.
   The BLE modem keeps commands and replies with their originating session.
+  Post-reset shared-board re-join (`mc.bbs.sync.board.join`) clears `discover_after`, promotes active `Discover` pulls on peer `Discover`, trims 3.6 KiB of sync stack, and avoids spurious `error=send` on stale replies.
