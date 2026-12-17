@@ -237,6 +237,16 @@ Ejecutado directamente con `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`) d
   - `test_bbs[bbs_private_no_public_leak]` **PASSED**: `mc.bbs.access private` no emite tráfico al canal `Public`.
   - `test_bbs[bbs_sync_pair]` / `test_bbs[bbs_sync_reset_rejoin]`: `NodeA -> NodeB` verificado (`128:MeshLab(1)`, `ok=14-19s ago`, `error=-`, `tx=7`, `air=242ms`); en sentido inverso `NodeB -> NodeA` llega la respuesta de `134 B` a `536 s` simulados, pero `NodeA` se detiene tras `536 s` sin completar el intercambio (su consola se corta en `mc.bbs.stats` / `mc.bbs.boards`). Los casos multi-nodo adicionales (`bbs_sync_chain_3nodes`, `bbs_sync_route_recovery`, `bbs_sync_peer_revoke`, `bbs_sync_window_32`, `bbs_sync_mesh_4bbs`, `bbs_companion_dm`) quedan implementados y pendientes de esa depuración.
   - **QEMU ESP32-S3 (`qemu-system-xtensa`, `Heltec V4.3` `--sysbuild`):** ejecución directa verificada en `8.01 s`: MCUboot completó `OVERWRITE_ONLY_FAST` (`slot0 == app: True`, tráiler `slot1` borrado a `0xFF * 16`) dejando `bbs_data`, `NVS` y `LittleFS` byte a byte intactos. (El wrapper `pytest` en `test_esp32s3_mcuboot.py` quedó pendiente de ajustar por superar `30 s` bajo `pytest` en macOS).
+- **Medición diagnóstica en placa (`CONFIG_ZEPHCORE_MEM_STATS=y` + `CONFIG_ZEPHCORE_LOOP_WAKE_STATS=y`, Heltec V4.3):**
+  - Picos de pila tras `post`, `del`, `enable off`, `repair` (`repaired err=0 checked=13 fixed=0`) y `enable on`:
+    - `main` (`8192 B`): `peak=5780 B` (`free=2412 B`, 70,6 %)
+    - `bbs` (`4096 B`): `peak=2740 B` (`free=1356 B`, 66,9 %)
+    - `sx126x_dio1` (`2560 B`): `peak=692 B` (`free=1868 B`)
+    - `sysworkq` (`4096 B`): `peak=308 B` (`free=3788 B`)
+    - `wifi` (`3584 B`): `peak=1604 B` (`free=1980 B`)
+    - `idle` (`1024 B`): `peak=212 B` (`free=812 B`)
+  - Actividad en reposo (`30 s`): **BBS ON** `wakes=48 up=67s` (`0,72/s`) vs **BBS OFF** `+27 wakes` en `37 s` (`75 up=104s`, `0,73/s`, sin sondeo de BBS en reposo).
+  - Imagen limpia restaurada en `slot0` y verificada (`869.618,62.5,7,6`, `cfg=1 state=online`, `1:General(11)`).
 - **Restauración:** ambos nodos devueltos a `869.618,62.5,7,6` (`tx=22` y `mc.bbs.enable off` en M1; par eliminado y `sync=off` en V4.3 conservando `1:General(11)`).
 
 ### Pendiente exclusivamente en hardware real y CI final

@@ -16,8 +16,8 @@ Referencias principales:
 
 ### 1.1. Hardware pendiente (P0 / P1)
 - [ ] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`; ciclo `off/reboot/on` y `post/del` ya verificados en placa)*:
-  - Llenado real de tablón hasta el **90 %** con mensajes fijados (`/sys pin` vía DM desde otro nodo).
-  - Medición de consumo con BBS apagada vs. encendida y máximos de pila en placa.
+  - [x] Máximos de pila y actividad en reposo (`get mem` / `get loop.wakes`, BBS ON vs OFF): medidos en placa tras `post`/`del`/`repair` (`main` pico `5780/8192 B`, `bbs` pico `2740/4096 B`, `0,72 wakes/s` ON vs `0,73/s` OFF); consumo eléctrico real en mA requiere amperímetro USB / PPK2 externo.
+  - [ ] Llenado real de tablón hasta el **90 %** con mensajes fijados (`/sys pin` vía DM desde otro nodo).
 - [ ] **ThinkNode M1 (QSPI `/ext/bbs`)** *(ya probados en placa Companion -> Repetidor, `enable on`, 2 posts, `reboot` persistente, `repair` -> `err=0` y `reset confirm` conservando los `80 KiB` previos de `/ext` sin formatear)*:
   - Verificar explícitamente con un archivo testigo en `/ext` fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación durante `repair`, `reset` y compactación.
 - [ ] **ProMicro SX1262 / LR2021 (`bbs_lite`, sigue experimental fuera de release)**:
