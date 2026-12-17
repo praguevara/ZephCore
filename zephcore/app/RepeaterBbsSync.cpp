@@ -366,6 +366,14 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 				other.path_len = mesh::Packet::copyPath(other.path, link.path, link.path_len);
 			}
 		}
+		if (_bbs_sync.active >= 0) {
+			auto& active_pull = _bbs_sync.pulls[_bbs_sync.active];
+			if (active_pull.op == Discover && _bbs_sync.links[_bbs_sync.active].id.matches(link.id)) {
+				active_pull.op = Summary;
+				active_pull.nonce = 0;
+				_bbs_sync.active = -1;
+			}
+		}
 		op = Route;
 		break;
 	}

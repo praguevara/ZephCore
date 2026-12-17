@@ -98,4 +98,5 @@ Referencia completa en [CLI_commands.md](../CLI_commands.md):
 ## 6. Notas operativas y hallazgos de laboratorio
 
 - **Reinicio de estado en `bbsSyncReset()`:** tras `mc.bbs.reset confirm` o `mc.bbs.sync.enable on`, `bbsSyncReset()` limpia `link.next = 0`, `link.discover_after = 0` y `link.path_len = OUT_PATH_UNKNOWN` para poder redescubrir la ruta inmediatamente sin arrastrar el *cooldown* de `15 min` (`DISCOVERY_MS`) de la sesión anterior.
+- **Promoción de `Discover` al recibir `Discover` del par:** si un nodo tiene un *pull* activo en `op == Discover` hacia una identidad y recibe entretanto un `Discover` desde esa misma identidad, aprende la ruta inversa y promueve su *pull* pendiente directamente a `Summary` (`RepeaterBbsSync.cpp:370-377`), evitando esperar `peer timeout` cuando el `Discover` inicial se perdió (por ejemplo al arrancar un par después que el otro).
 - **Estado `error=send` transitorio:** cuando una respuesta `reply` intenta enviarse antes de disponer de una ruta directa válida (o si la cola/datagrama falla en ese tick), `mc.bbs.sync.status` puede mostrar `error=send` hasta el siguiente ciclo completado con éxito.
