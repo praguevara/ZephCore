@@ -47,6 +47,11 @@ T1000-E fails. The limit of the LR1110 with sync word `0x22` in [README.md](READ
 | T1000-E companion | 441,092 | 443,284 (+2,192) | 233,192 | 233,256 (+64) |
 | ThinkNode M1 companion | 486,608 | 488,768 (+2,160) | 237,360 | 237,424 (+64) |
 | ThinkNode M1 repeater | 437,236 | 437,880 (+644) | 171,244 | 170,476 (-768) |
+| Heltec V3 companion | 1,034,324 | 1,034,404 (+80) | 360,232 | 359,784 (-448) |
+| Wireless Tracker companion | 1,034,228 | 1,034,308 (+80) | 361,528 | 361,080 (-448) |
+| Heltec V4.3 repeater | 1,038,804 | 1,038,804 (0) | 313,304 | 315,712 (+2,408) |
+
+RAM on ESP32 is `dram0_0_seg`; the two companions hold 10 contacts fewer. ESP32 flash is rounded by the image layout.
 
 ### Hardware (2026-12-17)
 
