@@ -350,6 +350,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * `bbs_sync_mesh_4bbs`: 4-node ring (`NodeA - NodeB - NodeC - NodeD - NodeA`, diagonals blocked at `loss_db=200`) converges across multiple `SYNC_LINKS`.
 * `bbs_private_no_public_leak`: `mc.bbs.access private` emits no `Public` channel traffic on post.
 * `bbs_companion_dm` (requires `ZTC_COMPANION`): companion discovery of a BBS repeater.
+* `test_bbs_lite_rotation` (requires `ZTC_BBS_LITE_UF2`): `160 KiB` `bbs_lite` lifecycle (`lite /bbs`, `mount-failed` on blank flash, `sync` excluded, `140 -> 134` rotation at the `8,192 B` file budget, `reboot` persistence, and `mc.bbs.repair checked=134 err=0`).
 
 > **Renode nRF52840 24-bit `RTC1` wrap-around limit (`~512 s` after boot / `~536 s` sim time):** `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched.
 

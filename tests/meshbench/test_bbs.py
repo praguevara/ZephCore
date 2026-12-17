@@ -589,6 +589,63 @@ def _run_companion_dm(wb, nodes, out, bbs_image, companion_image):
 		(out / "usb.json").write_text(json.dumps({"Alice": wb.call("companion.state", {"node": "Alice"})}, indent=2))
 
 
+needs_bbs_lite = pytest.mark.skipif(
+	"ZTC_LAB" not in os.environ or "ZTC_BBS_LITE_UF2" not in os.environ,
+	reason="requires prepared MeshBench lab (ZTC_LAB) and BBS-Lite RAK4631 UF2 (ZTC_BBS_LITE_UF2)",
+)
+
+
+def _run_bbs_lite_rotation(wb, nodes, out, lite_image):
+	from meshbench import Board
+
+	wb.project.new()
+	peers = {"LiteNode": wb.nodes.place("LiteNode", board=Board.RAK_4631, lat=56.19, lon=-3.18)}
+	_boot_zephyr_repeaters(wb, nodes, peers, {"LiteNode": lite_image}, [])
+
+	try:
+		st0 = _command(peers, nodes, "LiteNode", "mc.bbs.status", "-> ")
+		assert "lite /bbs cfg=0 state=off" in st0
+
+		logp = nodes / "LiteNode" / "console.log"
+		start = len(logp.read_text(errors="replace"))
+		peers["LiteNode"].console.send("mc.bbs.enable on")
+		assert "mount-failed" in expect(logp, "-> ", start)
+
+		_command(peers, nodes, "LiteNode", "mc.bbs.reset confirm", "reset")
+		_poll_until(None, lambda: "state=reset-ok" in _command(peers, nodes, "LiteNode", "mc.bbs.status", "cfg=0"),
+			step_s=1, max_sim_s=30, desc="LiteNode initial reset-ok")
+		_command(peers, nodes, "LiteNode", "mc.bbs.enable on", "OK - bbs ON")
+		_command(peers, nodes, "LiteNode", "mc.bbs.status", "state=online")
+		assert "unknown command" in _command(peers, nodes, "LiteNode", "mc.bbs.sync.key", "-> ")
+
+		for idx in range(1, 141):
+			_command(peers, nodes, "LiteNode", f"mc.bbs.post 1 R{idx:03d}", "OK - post")
+
+		assert "1:General(134)" in _command(peers, nodes, "LiteNode", "mc.bbs.boards", "-> ")
+		assert "p=134 " in _command(peers, nodes, "LiteNode", "mc.bbs.stats", "-> ")
+
+		reboot_pos = len(logp.read_text(errors="replace"))
+		peers["LiteNode"].console.send("reboot")
+		_sim_advance(wb, 6)
+		expect(logp, "=== ZephCore Repeater ===", reboot_pos)
+		_sim_advance(wb, 48)
+		_command(peers, nodes, "LiteNode", "mc.bbs.status", "state=online")
+		_command(peers, nodes, "LiteNode", "mc.bbs.boards", "1:General(134)")
+
+		_command(peers, nodes, "LiteNode", "mc.bbs.enable off", "OK - bbs OFF")
+		_command(peers, nodes, "LiteNode", "mc.bbs.repair", "repair")
+		_poll_until(None, lambda: (
+			lambda st: "repaired" in st and "err=0" in st and "checked=134" in st and "fixed=0" in st
+		)(_command(peers, nodes, "LiteNode", "mc.bbs.status", "-> ")),
+			step_s=1, max_sim_s=30, desc="LiteNode repair complete")
+
+		_command(peers, nodes, "LiteNode", "mc.bbs.reset confirm", "reset")
+		_poll_until(wb, lambda: "state=reset-ok" in _command(peers, nodes, "LiteNode", "mc.bbs.status", "cfg=0"),
+			step_s=2, max_sim_s=30, desc="LiteNode final reset-ok")
+	finally:
+		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
+
+
 needs_bbs = pytest.mark.skipif(
 	"ZTC_LAB" not in os.environ or "ZTC_BBS_UF2" not in os.environ,
 	reason="requires prepared MeshBench lab (ZTC_LAB) and BBS-enabled RAK4631 UF2 (ZTC_BBS_UF2)",
@@ -655,6 +712,21 @@ def test_bbs(case, monkeypatch, tmp_path):
 					_run_private_no_public_leak(wb, nodes, out, bbs_image)
 				elif case == "bbs_companion_dm":
 					_run_companion_dm(wb, nodes, out, bbs_image, comp_image)
+	finally:
+		for path in nodes.glob("*/*.log"):
+			shutil.copyfile(path, out / f"{path.parent.name}-{path.name}")
+
+
+@needs_bbs_lite
+def test_bbs_lite_rotation(monkeypatch, tmp_path):
+	from meshbench import Workbench
+
+	lite_image = Path(os.environ["ZTC_BBS_LITE_UF2"]).resolve()
+	binary, nodes, out = _setup_env("bbs_lite_rotation", monkeypatch, tmp_path, {"LiteNode": lite_image})
+	try:
+		with tempfile.TemporaryDirectory(dir="/tmp") as sock, (out / "engine.log").open("w") as log:
+			with Workbench.headless(binary=str(binary), socket=f"{sock}/mb.sock", stderr=log) as wb:
+				_run_bbs_lite_rotation(wb, nodes, out, lite_image)
 	finally:
 		for path in nodes.glob("*/*.log"):
 			shutil.copyfile(path, out / f"{path.parent.name}-{path.name}")
