@@ -1,6 +1,6 @@
 # Upstream Sync Runbook (`ZephCore` → `ZephtaCore`)
 
-Sync logs: [1.18.3](sync-1.18.3.md), [1.19.0](sync-1.19.0.md).
+Sync logs: [1.18.3](sync-1.18.3.md), [1.19.0](sync-1.19.0.md), [1.19.1](sync-1.19.1.md).
 
 Repeatable procedure for integrating upstream `X.Y.Z-zephcore` releases into ZephtaCore while keeping the fork's delta small, auditable, and conflict-free. See [ADR 0031](../adr/ztc/0031-upstream-sync-and-fork-seams.md).
 
@@ -83,7 +83,7 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/helpers/CommonCLI.{h,cpp}` | BBS flash pause/resume, `bool savePrefs()`, `replyIfUnsaved()`, `zcmd` help/dispatch hook, `lat`/`lon`/companion validation, `cli_parse` time check | `CommonCLI_ztc.cpp`, `ZCommand.h`, `cli_parse.*`, `cli_reply.h` |
 | `zephcore/helpers/ClientACL.{h,cpp}` & `boot_prefs.h` | Configurable ACL filename (`/room_acl`), boot buzzer gate restore | `VirtualRoom.h`, `RepeaterRoom.cpp` |
 | `zephcore/helpers/compat/ZephyrFS.{h,cpp}` | Atomic `.tmp` + `fs_sync` + `fs_rename` commit in `"w"` mode | Upstream PR candidate |
-| `zephcore/adapters/datastore/{IdentityFile.cpp,ZephyrFsFormat.*,ZephyrDataStore.*}` & `RepeaterDataStore.*` | Unreadable identity guard, role-change volume preservation (ztc ADR 0042), `MtKeyFile`, `RescueCopy`, room and BBS identities, `/bbs` excluded from generic format | `MtKeyFile.*`, `RescueCopy.*`, `RescuePolicy.h` |
+| `zephcore/adapters/datastore/{IdentityFile.cpp,ZephyrFsFormat.*,ZephyrDataStore.*}` & `RepeaterDataStore.*` | Unreadable identity guard, role-change volume preservation (ztc ADR 0042), `MtKeyFile`, `RescueCopy`, contact chunk conversion and unread-contact guard (ztc ADR 0032), room and BBS identities, `/bbs` excluded from generic format | `MtKeyFile.*`, `RescueCopy.*`, `RescuePolicy.h`, `ContactChunks.*` |
 | `zephcore/adapters/ota/wifi_ota.c`, `build.sh` | Bound internal uploads, check `ZTCOTA1:` board/slot0 compatibility tag, and check packaged flash geometry | `bbs_layout.py`, `OtaCompat.h`, ztc ADR 0042 |
 | `zephcore/adapters/wifi/ZephyrWiFiStation.{h,c}` | `zc_wifi_station_is_started()`; a second `zc_wifi_station_start()` is ignored (the BBS feeds share the uplink's station) | `RepeaterBbsFeeds.cpp` |
 | `zephcore/helpers/oled_power.c` | `DT_HAS_COMPAT_STATUS_OKAY` + `I2C_DT_SPEC_GET` | Upstream PR candidate |
@@ -96,10 +96,10 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/app/CompanionCLI.h`, `CompanionMesh.{h,cpp}`, `VContact.cpp`, `src/main_companion.cpp` | Byte-budget `OfflineQueue`, `mc.neighbors`, `#pong`, MT channels (`CompanionMeshtastic`), `ZCommand`, notice stream, BBS direct-route recovery, modem frames and `@B1:` demux, BBS modem repeater commands (reply redirect in `writeFrame`/`sendPush`, response, trace and CLI hooks) | `CompanionMeshtastic.cpp`, `CompanionBbsModem.cpp`, `OfflineQueue.h`, `McNeighbours.h` |
 | `zephcore/adapters/ble/{ZephyrBLE.{h,cpp},ble_gatt_layout.cpp,ble_internal.h}` | BBS modem GATT service and its second link (`ZEPHCORE_COMPANION_BBS_BLE`) | `CompanionBbsModem.cpp` |
 | `zephcore/helpers/ui*/` (`display.*`, `ui_pages.*`, `ui_task.*`, `ui_mesh_actions.cpp`, `joystick_ui_hooks.cpp`, `ui_headless_stubs.c`) | Repeater/companion dashboard metrics, Meshtastic node count & packet summary | `helpers/ui/ui_dash.h` |
-| `zephcore/CMakeLists.txt`, `cmake/zephyr_patches.cmake`, `scripts/board_manifest.py`, `boards/*` | Firmware version `"1.19.0-ztc.1"` (ADR 0020), auto-enabled `wifi_companion_zephtacore` & `zephcore,companion-uart` confs, patch lock, `zephtacore` manifest variant, 510 contacts, LPCOMP battery-wake, I2C BMP388 guard | `boards/common/zephtacore*.conf`, `wifi_companion_*` |
+| `zephcore/CMakeLists.txt`, `cmake/zephyr_patches.cmake`, `scripts/board_manifest.py`, `boards/*` | Firmware version `"1.19.1-ztc.1"` (ADR 0020), auto-enabled `wifi_companion_zephtacore` & `zephcore,companion-uart` confs, patch lock, `zephtacore` manifest variant, 510 contacts, LPCOMP battery-wake, I2C BMP388 guard | `boards/common/zephtacore*.conf`, `wifi_companion_*` |
 | `tests/CMakeLists.txt`, `tests/support/dispatcher_fixture.h` | Include `CMakeLists.ztc.cmake`; foreign-frame fixture hooks (all 7 modified upstream test suites split into `ztc_*_tests.cpp`; obsolete `test_flashsize_choice.py` dropped on Zephyr `add26c03`) | `tests/CMakeLists.ztc.cmake`, `tests/unit/ztc_*_tests.cpp`, standalone `tests/unit/*.cpp`, `tests/harness_tests/test_oled_gate.py` |
 | `build.sh`, `gen_provider_catalog.py`, `.github/workflows/{build,tests,pages}.yml` | Build failure exit, `published_variants` & SHA-256 catalog digests, `zephtacore` prerelease/Pages deploy, informational MeshBench jobs (`schedule`/`workflow_dispatch` `soak`, ELF `memory.json` capture) in `tests.yml`, `host-tests` release gate in `build.yml`, web & harness CI jobs alongside `forwarder`, `bbs_modem` and `bbs_feeds` compile checks | `custom_builder_web/`, `tests/web/`, `tests/meshbench/`, `.github/workflows/pages.yml` |
-| `zephcore/app/ForwarderMesh.{h,cpp}` | `bool savePrefs()` to match the fork's `CommonCLICallbacks` | `CommonCLI.h` |
+| `zephcore/app/ForwarderMesh.{h,cpp}`, `SensorMesh.{h,cpp}` | `bool savePrefs()` and `formatNeighborsReply(reply, cap)` to match the fork's `CommonCLICallbacks` | `CommonCLI.h` |
 | `README.md`, `SECURITY.md`, `LICENSE`, `.gitignore` | Fork identity, licence split (Apache-2.0 Zephyr code), ignores | `README.es.md`, `LICENSE-Apache-2.0.txt` |
 | `docs/{ARCHITECTURE,BUILDING,CLI_commands,DESIGN,PROVIDER_CATALOG}.md` | Pointers and CLI reference for behaviour the fork changes | `docs/zephtacore/` |
 

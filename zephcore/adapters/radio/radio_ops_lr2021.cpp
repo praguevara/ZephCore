@@ -42,7 +42,7 @@ static void lr20xx_set_sync_word_kinds(const struct device *dev, SyncKind rx, Sy
  * so the 524 ms cad_timeout never bounds it; not yet hardware-verified on an
  * LR2021 (LLD 05). */
 const LoRaRadioOps kLoRaRadioOps = {
-	.loramac_node = false,
+	.sx127x = false,
 	.rssi_inst = lr20xx_get_rssi_inst,
 	.rssi_burst = lr20xx_get_rssi_burst,
 	.is_receiving = lr20xx_is_receiving,

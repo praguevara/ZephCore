@@ -42,7 +42,8 @@ On LR1110 and LR2021 the sync word is the 8-bit LoRa word: MeshCore `0x12`, Mesh
 (Meshtastic's high nibble, MeshCore's low one). On a T1000-E (LR1110) a strong frame whose low nibble differs from
 the receive word ends in a header error, while weak ones pass: with meshtacore's `0x1B` every nearby MeshCore node was
 lost (0 of 24 adverts at -29 dBm) and only farther ones, repeated, were heard. `0x22` keeps MeshCore at every level and
-hears only weak Meshtastic. Measured on the LR1110 only; the LR2021 takes the same word unmeasured. The driver applies it at the next RX or TX start.
+hears only weak Meshtastic. Measured again on 1.19.0-ztc.1 (2026-12-17, ThinkNode M1 next to the T1000-E, MeshCore at
+-33 dBm): 6 of 6 MeshCore adverts and 0 of 6 Meshtastic texts received. Measured on the LR1110 only; the LR2021 takes the same word unmeasured. The driver applies it at the next RX or TX start.
 The LR2021 side detectors (other SFs) use the same word as the main detector.
 
 ## Defaults

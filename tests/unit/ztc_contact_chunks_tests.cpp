@@ -1,242 +1,189 @@
+// ZTC: the contacts of ZephtaCore 1.19.0 ("<base>.N") under the names of ZephyrFsChunks, on the
+// pinned LittleFS.
 #include "test.h"
+#include "host_fs.h"
 #include "ContactChunks.h"
+#include "ZephyrFsChunks.h"
 
-#include <map>
+#include <zephyr/fs/fs.h>
+
+#include <cstring>
 #include <string>
 #include <vector>
 
 namespace {
 
-using Bytes = std::vector<uint8_t>;
+constexpr size_t REC = 152;
+constexpr uint32_t PER_CHUNK = 26;
+constexpr const char *BASE = "/lfs/contacts3";
+using Ids = std::vector<uint32_t>;
 
-class MemFs {
-public:
-	std::map<std::string, Bytes> files;
-	std::vector<std::string> writes;
-	int fail_write_at = -1;  /* open_write number that fails, -1 none */
-	std::string unreadable;  /* this file's reads return an error */
-
-	bool exists(const char *p) { return files.count(p) != 0; }
-	bool remove(const char *p) { files.erase(p); return true; }
-	bool open_read(const char *p)
-	{
-		if (!exists(p)) return false;
-		_r = files[p];
-		_rpos = 0;
-		_rfail = unreadable == p;
-		return true;
-	}
-	long read(uint8_t *buf, size_t len)
-	{
-		if (_rfail) return -5;
-		size_t n = std::min(len, _r.size() - _rpos);
-		std::copy(_r.begin() + _rpos, _r.begin() + _rpos + n, buf);
-		_rpos += n;
-		return (long)n;
-	}
-	void close_read() {}
-	bool open_write(const char *p)
-	{
-		_fail = fail_write_at == (int)writes.size();
-		writes.push_back(p);
-		_wpath = p;
-		_w = exists(p) ? files[p] : Bytes();
-		_wpos = 0;
-		return true;
-	}
-	bool write(const uint8_t *buf, size_t len)
-	{
-		if (_wpos + len > _w.size()) _w.resize(_wpos + len);
-		std::copy(buf, buf + len, _w.begin() + _wpos);
-		_wpos += len;
-		return true;
-	}
-	bool close_write(bool commit, size_t len)
-	{
-		if (_fail) return false;  /* not synced: the file stays as it was */
-		if (!commit) return true;
-		_w.resize(len);
-		files[_wpath] = _w;
-		return true;
-	}
-
-private:
-	Bytes _r, _w;
-	size_t _rpos = 0, _wpos = 0;
-	std::string _wpath;
-	bool _fail = false;
-	bool _rfail = false;
-};
-
-Bytes record(uint32_t id)
+Ids range(uint32_t from, uint32_t n)
 {
-	Bytes r(CONTACT_REC_SZ, 0);
-	for (size_t i = 0; i < r.size(); i++) r[i] = (uint8_t)(id * 7 + i);
-	r[0] = (uint8_t)id;
-	r[1] = (uint8_t)(id >> 8);
-	return r;
-}
-
-/* A host whose contacts are ids; id 0 stands for an anon contact that is not persisted. */
-struct Host {
-	std::vector<uint32_t> ids;
-	auto next()
-	{
-		return [this](uint32_t *cursor, uint8_t *rec) {
-			while (*cursor < ids.size()) {
-				uint32_t id = ids[(*cursor)++];
-				if (id != 0) {
-					Bytes r = record(id);
-					std::copy(r.begin(), r.end(), rec);
-					return true;
-				}
-			}
-			return false;
-		};
-	}
-};
-
-std::vector<uint32_t> range(uint32_t from, uint32_t n)
-{
-	std::vector<uint32_t> v;
+	Ids v;
 	for (uint32_t i = 0; i < n; i++) v.push_back(from + i);
 	return v;
 }
 
-std::vector<uint32_t> load(MemFs &fs, uint32_t accept = UINT32_MAX, bool *failed = nullptr)
+void record(uint32_t id, uint8_t *rec)
 {
-	std::vector<uint32_t> got;
-	bool f = false;
-	auto on = [&](const uint8_t *rec) {
-		if (got.size() >= accept) return false;
-		got.push_back(rec[0] | (rec[1] << 8));
+	for (size_t i = 0; i < REC; i++) rec[i] = (uint8_t)(id * 7 + i);
+	std::memcpy(rec, &id, sizeof(id));
+}
+
+bool exists(const std::string &path)
+{
+	fs_dirent ent;
+	return fs_stat(path.c_str(), &ent) == 0;
+}
+
+std::string oldChunk(uint32_t i) { return std::string(BASE) + "." + std::to_string(i); }
+
+std::string newChunk(uint32_t i)
+{
+	char buf[48];
+	CHECK(zephcore_chunks_path(buf, sizeof(buf), BASE, i));
+	return buf;
+}
+
+void writeIds(const std::string &path, const Ids &ids)
+{
+	fs_file_t f;
+	uint8_t rec[REC];
+	fs_file_t_init(&f);
+	CHECK(fs_open(&f, path.c_str(), FS_O_CREATE | FS_O_WRITE) == 0);
+	for (uint32_t id : ids) {
+		record(id, rec);
+		CHECK(fs_write(&f, rec, REC) == (ssize_t)REC);
+	}
+	CHECK(fs_truncate(&f, (off_t)(ids.size() * REC)) == 0);
+	CHECK(fs_close(&f) == 0);
+}
+
+/* As ZephtaCore 1.19.0 stored them. */
+void writeOld(const Ids &ids)
+{
+	for (uint32_t i = 0; i * PER_CHUNK < ids.size(); i++) {
+		auto from = ids.begin() + i * PER_CHUNK;
+		writeIds(oldChunk(i), Ids(from, from + std::min<size_t>(PER_CHUNK, ids.end() - from)));
+	}
+}
+
+Ids load()
+{
+	Ids got;
+	zephcore_chunks_load(BASE, REC, [](void *ctx, const uint8_t *rec) {
+		uint32_t id;
+		std::memcpy(&id, rec, sizeof(id));
+		static_cast<Ids *>(ctx)->push_back(id);
 		return true;
-	};
-	contact_chunks_load(fs, "/lfs/contacts3", on, failed ? failed : &f);
+	}, &got);
 	return got;
 }
 
-bool save(MemFs &fs, Host &h, uint32_t *rewritten = nullptr)
+bool save(const Ids &ids)
 {
-	uint32_t saved, rw;
-	bool ok = contact_chunks_save(fs, "/lfs/contacts3", h.next(), &saved, &rw);
-	if (rewritten) *rewritten = rw;
-	return ok;
+	uint32_t count;
+	return zephcore_chunks_save(BASE, REC, [](void *ctx, uint32_t *pos, uint8_t *rec) {
+		const Ids *l = static_cast<const Ids *>(ctx);
+		if (*pos >= l->size()) return false;
+		record((*l)[(*pos)++], rec);
+		return true;
+	}, const_cast<Ids *>(&ids), &count) && count == ids.size();
 }
 
-Bytes flat_records(const std::vector<uint32_t> &ids)
+bool anyOld()
 {
-	Bytes f;
-	for (uint32_t id : ids) {
-		Bytes r = record(id);
-		f.insert(f.end(), r.begin(), r.end());
-	}
-	return f;
+	for (uint32_t i = 0; i < 25; i++) if (exists(oldChunk(i))) return true;
+	return false;
 }
 
 }  // namespace
 
-std::string chunk(uint32_t i) { return "/lfs/contacts3." + std::to_string(i); }
-
-TEST(cchunk_layout, "ZTC-CCHUNK-001", "Contacts go to <base>.0.. in chunks of 26 records (one 4 KB block), in order, anon contacts skipped") {
-	CHECK(CONTACT_CHUNK_RECS * CONTACT_REC_SZ <= 4096);
-	MemFs fs;
-	Host h;
-	h.ids = range(1, 60);
-	h.ids.insert(h.ids.begin() + 10, 0);
-	CHECK(save(fs, h));
-	CHECK(fs.files.size() == 3);
-	CHECK(fs.files[chunk(0)].size() == 26 * CONTACT_REC_SZ);
-	CHECK(fs.files[chunk(1)].size() == 26 * CONTACT_REC_SZ);
-	CHECK(fs.files[chunk(2)].size() == 8 * CONTACT_REC_SZ);
-	CHECK(fs.files[chunk(0)] == flat_records(range(1, 26)));
-	CHECK(load(fs) == range(1, 60));
+TEST(cchunk_adopt, "ZTC-CCHUNK-001", "The .N chunks of 1.19.0 become .NNN with every contact in order, 510 on a 128 KB volume, and later saves work") {
+	host_fs_format();
+	Ids ids = range(1, 510);
+	writeOld(ids);
+	CHECK(contact_chunks_adopt(BASE));
+	CHECK(!anyOld());
+	host_fs_remount();
+	CHECK(zephcore_chunks_migrate(BASE, REC));
+	CHECK(load() == ids);
+	ids[100] = 9000;
+	CHECK(save(ids));
+	CHECK(contact_chunks_adopt(BASE));
+	CHECK(load() == ids);
 }
 
-TEST(cchunk_only_changed, "ZTC-CCHUNK-002", "A save rewrites only the chunks whose bytes changed") {
-	MemFs fs;
-	Host h;
-	h.ids = range(1, 100);
-	CHECK(save(fs, h));
-	fs.writes.clear();
-	uint32_t rw;
-	CHECK(save(fs, h, &rw));
-	CHECK(rw == 0 && fs.writes.empty());
-	h.ids[30] = 999;  /* chunk 1 */
-	CHECK(save(fs, h, &rw));
-	CHECK(rw == 1 && fs.writes.size() == 1 && fs.writes[0] == chunk(1));
-	h.ids.push_back(1000);  /* last chunk grows */
-	fs.writes.clear();
-	CHECK(save(fs, h, &rw));
-	CHECK(rw == 1 && fs.writes[0] == chunk(3));
-	h.ids.erase(h.ids.begin() + 60);  /* chunk 2 and later shift */
-	fs.writes.clear();
-	CHECK(save(fs, h, &rw));
-	CHECK(rw == 2 && fs.writes[0] == chunk(2) && fs.writes[1] == chunk(3));
-	CHECK(load(fs).size() == 100);
+TEST(cchunk_adopt_cut, "ZTC-CCHUNK-002", "A power cut at any step of the conversion loses no contact: the next boot finishes it") {
+	const Ids ids = range(1, 300);
+	host_fs_format();
+	writeOld(ids);
+	const std::vector<uint8_t> image(host_fs_image(), host_fs_image() + host_fs_image_size());
+	long ops = host_fs_ops();
+	CHECK(contact_chunks_adopt(BASE));
+	const long total = host_fs_ops() - ops;
+	CHECK(total > 0);
+	for (long cut = 0; cut <= total; cut++) {
+		std::memcpy(host_fs_image(), image.data(), image.size());
+		host_fs_remount();
+		host_fs_cut_after(cut);
+		contact_chunks_adopt(BASE);
+		host_fs_remount();
+		CHECK(contact_chunks_adopt(BASE));
+		CHECK(!anyOld());
+		CHECK(load() == ids);
+	}
 }
 
-TEST(cchunk_shrink, "ZTC-CCHUNK-003", "A shrink removes the chunks past the last one used; no contacts removes them all") {
-	MemFs fs;
-	Host h;
-	h.ids = range(1, 100);
-	CHECK(save(fs, h));
-	h.ids = range(1, 52);  /* exactly two full chunks */
-	CHECK(save(fs, h));
-	CHECK(fs.files.size() == 2 && !fs.exists(chunk(2).c_str()) && !fs.exists(chunk(3).c_str()));
-	CHECK(load(fs) == range(1, 52));
-	h.ids.clear();
-	CHECK(save(fs, h));
-	CHECK(fs.files.empty());
-	CHECK(load(fs).empty());
+TEST(cchunk_adopt_downgrade, "ZTC-CCHUNK-003", "Chunks written by a downgrade to 1.19.0 replace the older new ones, also after a power cut") {
+	const Ids newer = range(1000, 40);
+	host_fs_format();
+	CHECK(save(range(1, 200)));
+	writeOld(newer);
+	const std::vector<uint8_t> image(host_fs_image(), host_fs_image() + host_fs_image_size());
+	long ops = host_fs_ops();
+	CHECK(contact_chunks_adopt(BASE));
+	const long total = host_fs_ops() - ops;
+	CHECK(load() == newer);
+	for (long cut = 0; cut <= total; cut++) {
+		std::memcpy(host_fs_image(), image.data(), image.size());
+		host_fs_remount();
+		host_fs_cut_after(cut);
+		contact_chunks_adopt(BASE);
+		host_fs_remount();
+		CHECK(contact_chunks_adopt(BASE));
+		CHECK(load() == newer);
+	}
 }
 
-TEST(cchunk_failed_write, "ZTC-CCHUNK-004", "A chunk write that fails reports the save failed and leaves that chunk as it was") {
-	MemFs fs;
-	Host h;
-	h.ids = range(1, 60);
-	CHECK(save(fs, h));
-	h.ids[30] = 999;
-	fs.fail_write_at = (int)fs.writes.size();
-	CHECK(!save(fs, h));
-	CHECK(load(fs) == range(1, 60));
-	fs.fail_write_at = -1;
-	CHECK(save(fs, h));
-	CHECK(load(fs) == h.ids);
+TEST(cchunk_single_file_wins, "ZTC-CCHUNK-004", "A single contacts3 file next to .N chunks is newer (1.19.0 removed it): it is the one migrated") {
+	const Ids newer = range(1000, 60);
+	host_fs_format();
+	writeOld(range(1, 100));
+	writeIds(BASE, newer);
+	CHECK(contact_chunks_adopt(BASE));
+	CHECK(!anyOld());
+	CHECK(zephcore_chunks_migrate(BASE, REC));
+	CHECK(load() == newer);
 }
 
-TEST(cchunk_legacy_ignored, "ZTC-CCHUNK-005", "The single contacts3 file is not read") {
-	MemFs fs;
-	fs.files["/lfs/contacts3"] = flat_records(range(1, 60));
-	CHECK(load(fs).empty());
+TEST(cchunk_nothing_to_adopt, "ZTC-CCHUNK-005", "Without .N chunks the conversion writes nothing and leaves the contacts alone") {
+	host_fs_format();
+	CHECK(contact_chunks_adopt(BASE));
+	const Ids ids = range(1, 60);
+	CHECK(save(ids));
+	const long ops = host_fs_ops();
+	CHECK(contact_chunks_adopt(BASE));
+	CHECK(host_fs_ops() == ops);
+	CHECK(load() == ids);
 }
 
-TEST(cchunk_round_trip, "ZTC-CCHUNK-006", "Chunks give the records' bytes in order; a full host stops the load there") {
-	MemFs fs;
-	Host h;
-	h.ids = range(1, 510);
-	CHECK(save(fs, h));
-	CHECK(fs.files.size() == 20);
-	std::vector<Bytes> got;
-	bool failed = false;
-	contact_chunks_load(fs, "/lfs/contacts3", [&got](const uint8_t *rec) {
-		got.emplace_back(rec, rec + CONTACT_REC_SZ);
-		return true;
-	}, &failed);
-	CHECK(!failed);
-	Bytes flat;
-	for (auto &r : got) flat.insert(flat.end(), r.begin(), r.end());
-	CHECK(flat == flat_records(h.ids));
-	CHECK(load(fs, 100) == range(1, 100));
-}
-
-TEST(cchunk_read_error, "ZTC-CCHUNK-007", "A chunk that cannot be read is reported and the load stops there") {
-	MemFs fs;
-	Host h;
-	h.ids = range(1, 60);
-	CHECK(save(fs, h));
-	fs.unreadable = chunk(1);
-	bool failed = false;
-	CHECK(load(fs, UINT32_MAX, &failed) == range(1, 26));
-	CHECK(failed);
+TEST(cchunk_count, "ZTC-CCHUNK-006", "The stored count is the one a complete load reads") {
+	uint32_t n = 1;
+	host_fs_format();
+	CHECK(contact_chunks_count(BASE, REC, &n) && n == 0);
+	CHECK(save(range(1, 60)));
+	CHECK(contact_chunks_count(BASE, REC, &n) && n == 60);
+	CHECK(load().size() == n);
 }

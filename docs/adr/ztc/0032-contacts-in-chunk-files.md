@@ -1,57 +1,47 @@
 # ADR 0032 — Companion contacts in chunk files
 
-Status: accepted (2026-12-08).
+Status: accepted (2026-12-08), amended 2026-12-17: the store is now upstream's (1.19.1), and contacts are migrated.
 
 ## Context
 
-`ZephyrDataStore::saveContacts` rewrote the whole `contacts3` file (152-byte Arduino records) on every save. On the
-internal `/lfs` it overwrote the file in place; LittleFS is copy-on-write, so the old blocks stay allocated until the
-sync and a save needs the file's size free a second time. On a 128 KB `/lfs` (32 blocks of 4 KB, nRF52840
-`nrf52_partitions_sdv6/7.dtsi`) that fails above about 320 contacts: later changes are lost at the next reboot
-(measured on a T1000-E: a rename kept at 300 contacts, lost at 350; upstream behaves the same,
-liquidraver/ZephCore#131). The companion also kept Meshtastic public keys in an `mtkeys` file: 5 more blocks at 510
-keys, twice that while rewritten.
+`ZephyrDataStore::saveContacts` rewrote the whole `contacts3` file (152-byte Arduino records) on every save. On a
+128 KB `/lfs` (nRF52840 without external flash) that fails above about 320 contacts: later changes were lost at the
+next reboot (measured on a T1000-E; liquidraver/ZephCore#131). The companion also kept Meshtastic public keys in an
+`mtkeys` file: 5 more blocks at 510 keys, twice that while rewritten.
+
+ZephtaCore 1.19.0 solved it with its own chunk files `contacts3.0`, `contacts3.1`, ... and without a migration.
+Upstream 1.19.1 solved it with the same records in chunks of the same size under `contacts3.000`, ...
+(`ZephyrFsChunks`, upstream ADR 0008), with a migration of the single file.
 
 ## Decision
 
-- Contacts live in `<contacts3>.0`, `<contacts3>.1`, ... (`adapters/datastore/ContactChunks.h`, pure code, host tested
-  `ZTC-CCHUNK-*`), next to where `contacts3` was (`/ext` or `/lfs`), 26 records each: 3952 B, one 4 KB block. Records
-  are those of `contacts3`; the load stops at the first chunk missing or not full.
-- A save walks the contacts once per chunk, compares each record with the chunk on flash, and rewrites only a chunk
-  that differs, in place (truncate and sync). Chunks past the last one used are removed, the last first, so the
-  chunks left never have a gap. A save needs one block free.
+- The store is upstream's `ZephyrFsChunks`. The fork's own store is gone.
+- `contact_chunks_adopt()` (`adapters/datastore/ContactChunks.{h,c}`, `ZTC-CCHUNK-*`) renames the `.N` chunks of
+  ZephtaCore 1.19.0 at boot, the last first, so a power cut resumes. It writes no contact data and needs no free
+  block. `.N` chunks next to complete `.NNN` ones were written by a downgrade and win; next to a single `contacts3`
+  they are older and are removed.
+- A contact chunk that cannot be read, or a conversion that fails, blocks contact saves until a reboot reads it.
+  Upstream's load ignores a read error, and its next save would remove the contacts that were not read. The check
+  compares the records read with the sizes of the chunks, so `ZephyrFsChunks` carries no fork change.
+- A move of the contacts to `/ext` that fails keeps them on `/lfs` for that boot and is tried again.
 - A Meshtastic contact keeps its node's X25519 key in the first 32 bytes of `out_path`, which it does not use: it has
   no MeshCore path (`helpers/meshtastic/MtContactKey.h`, `ZTC-MTCKEY-*`). An edit from the app keeps those bytes. The
-  keys of nodes that are not contacts yet are held in RAM (8, `mt::KeyCache`). The companion has no `mtkeys` file;
-  repeaters keep theirs.
-- No migration: `contacts3` and the companion's `mtkeys` are removed at boot without being read. Contacts are added
-  again from adverts and NodeInfo.
-- A board that gains `/ext` copies the internal chunks to it, the last first, so `/ext` chunk 0 means all were copied,
-  then removes the internal ones.
+  keys of nodes that are not contacts yet are held in RAM (8, `mt::KeyCache`). The companion's `mtkeys` file of before
+  1.19.0 is removed without being read, before the contacts are migrated, for its space; repeaters keep theirs.
 - The nRF52840 companions with only the 128 KB `/lfs` whose Zephtacore build stays at or under 90 % static RAM at
   510 contacts go to 510: T1000-E, RAK4631, RAK3401 1 W, RAK WisMesh Tag, ProMicro SX1262, ProMicro LR2021, ThinkNode M3, ThinkNode M6, Ikoka Nano 30 dBm and Muziworks R1 Neo. Heltec T114, T1, T096 and GAT562 30S (90.4 to 91.2 %), XIAO MG24
   (92.1 %) and Heltec Wireless Tracker V2 (dram0 98.9 %) stay at 350: their limit is RAM, not storage.
 
 ## Consequences
 
-- Upgrading loses every companion's contacts, on all boards, those from Arduino MeshCore or ZephCore included.
-  Identity, `prefs.json` and channels are kept.
-- Going back to a firmware from before this change loses them too (it does not read the chunks). The chunks keep
-  their space (up to 20 blocks) until a firmware with this change removes them or the volume is formatted.
+- An upgrade keeps the contacts, from ZephtaCore 1.19.0 and from the single file of 1.18 and before. Coming from 1.18
+  or before, the keys of Meshtastic contacts are learned again from the next NodeInfo.
+- Going back to a firmware from before this change starts with an empty list; its contacts win at the next upgrade.
 - A Meshtastic contact restored from an app backup has no key until its node's next NodeInfo, which also gives it back
   its node number.
 - A key of a node that is not a contact (no name yet, table full, auto-add off) is lost at a reboot.
-- A power cut or a failed write in the middle of a save that rewrites several chunks (a contact removed from the
-  middle shifts every later chunk) can leave the later chunks from before the save: a removed contact may come back,
-  and one that is in two chunks is loaded once, from the first. This holds because contacts only move up the list: a
-  contact moved down could be in no chunk.
-- A move of the chunks to `/ext` that fails keeps the contacts on `/lfs` for that boot and is tried again.
+- A power cut in the middle of a save that rewrites several chunks can bring back a removed contact or leave one in two
+  chunks; the second copy is dropped at load.
 - This ADR replaces ADR 0012's storage of node keys for the companion: `out_path` is exported to the app (a public
   key), and the app's edits and path resets keep it.
-- Space on a 128 KB `/lfs` with 510 contacts: 27 of 32 blocks with metadata, channels, `adv_blobs`, `prefs.json` and a
-  legacy `new_prefs` (host run of the pinned LittleFS: 4000 random saves without a failure).
-- Hardware (T1000-E and ThinkNode M1, 2026-12-09): 510 contacts stored and a change kept across a reboot; Meshtastic
-  direct messages with ACK both ways, also after an app edit, a path reset and a reboot (the LR1110 of the T1000-E
-  lost some frames at close range).
-- A chunk that cannot be read stops the load there, and contacts are not saved until a reboot reads it; one that stays
-  unreadable (flash damage) stops contact saves until a factory reset.
+- One chunk that stays unreadable (flash damage) stops contact saves until a factory reset.

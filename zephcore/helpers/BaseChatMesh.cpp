@@ -32,6 +32,7 @@ mesh::Packet* BaseChatMesh::createSelfAdvert(const char* name) {
   uint8_t app_data_len;
   {
     AdvertDataBuilder builder(ADV_TYPE_CHAT, name);
+    ZC_TAG_ADVERT(builder);  // ZEPHCORE: FEAT2 ZephCore tag (CONFIG_ZEPHCORE_ADVERT_TAG)
     app_data_len = builder.encodeTo(app_data);
   }
 
@@ -43,6 +44,7 @@ mesh::Packet* BaseChatMesh::createSelfAdvert(const char* name, double lat, doubl
   uint8_t app_data_len;
   {
     AdvertDataBuilder builder(ADV_TYPE_CHAT, name, lat, lon);
+    ZC_TAG_ADVERT(builder);  // ZEPHCORE: FEAT2 ZephCore tag (CONFIG_ZEPHCORE_ADVERT_TAG)
     app_data_len = builder.encodeTo(app_data);
   }
 
@@ -142,6 +144,11 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   AdvertDataParser parser(app_data, app_data_len);
   if (!(parser.isValid() && parser.hasName())) {
     MESH_DEBUG_PRINTLN("onAdvertRecv: invalid app_data, or name is missing: len=%d", app_data_len);
+    return;
+  }
+  if (parser.getType() == ADV_TYPE_NONE) {
+    // ADV_TYPE_NONE marks our own temporary (anon request) slots; a contact must never be stored with it
+    MESH_DEBUG_PRINTLN("onAdvertRecv: ignoring advert with type NONE");
     return;
   }
 

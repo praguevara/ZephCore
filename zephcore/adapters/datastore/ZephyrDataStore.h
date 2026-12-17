@@ -13,7 +13,6 @@
 #include <NodePrefs.h>
 #include <ContactInfo.h>
 #include <ChannelDetails.h>
-#include <zephyr/sys/util_macro.h> /* ZTC */
 
 class DataStoreHost {
 public:
@@ -111,9 +110,7 @@ private:
 	bool prefsRadioImplausible() const;
 	bool hasOldSettingsFile() const;
 	void migrateToExternalFS();
-	void removeLegacyContactFiles();                                  /* ZTC */
-	void migrateContactChunksToExternalFS();                          /* ZTC */
-	void removeContactChunks(const char *base, const char *kept_base); /* ZTC */
+	void adoptContactFiles();       /* ZTC */
 	bool _contacts_unread = false;  /* ZTC: a contact file could not be read */
 	bool _contacts_on_lfs = false;  /* ZTC: the move to /ext failed this boot */
 	bool copyFile(const char *src, const char *dst);

@@ -1,30 +1,37 @@
-# ZephCore 1.19.0 sync exceptions; see sync-1.19.0.md.
-line | custom_builder_web/js/flasher-backup.js | say(summary(await window.ZephtacoreBackup.restore(loaded, send, await usesLegacyCommands()))); | Pass the already-detected destination role so the optional setting is not restored to other roles.
-line | custom_builder_web/js/node-backup.js | function restoreSteps(backup, legacy = false) { | The planner accepts an optional destination role, retaining the existing default behavior.
-line | custom_builder_web/js/node-backup.js | ...settingSteps(backup.settings, SETTINGS.filter((s) => !s.last), legacy), | Only the new read-only setting is removed from this pass and handled according to role and write order.
-line | custom_builder_web/js/node-backup.js | async function restore(backup, send, legacy = false) { | Thread the optional destination role through the public restore API.
-line | custom_builder_web/js/node-backup.js | for (const s of restoreSteps(backup, legacy)) { | Forward the destination role while keeping the existing restore loop.
-line | tests/web/node-backup.test.js | assert.deepEqual(secrets, ["get prv.key", "get password", "get guest.password", "mc.room.password"]); | The same assertion now also requires masking get ro.password on a repeater.
-line | docs/CLI_commands.md | An empty one is refused: a stored empty admin password matches no login, | The existing command entry now also describes the upstream distinct-password rule.
-line | docs/zephtacore/UPSTREAM_SYNC.md | Sync logs: [1.18.3](sync-1.18.3.md). | The list also links the 1.19.0 inventory; the old log remains.
-line | docs/zephtacore/UPSTREAM_SYNC.md | Firmware version `"1.18.3-ztc.1"` (ADR 0020) | The seam inventory now names 1.19.0-ztc.1.
-line | docs/zephtacore/sync-1.18.3.md | outside [sync-audit-allow.txt](sync-audit-allow.txt). | The 1.18.3 allow file is retained under its versioned filename.
-line | zephcore/CMakeLists.txt | set(ZEPHCORE_FIRMWARE_VERSION "1.18.3-ztc.1") | Superseded by the new fork version.
-line | zephcore/app/RepeaterRoom.cpp | if (sender_timestamp < client->last_req_timestamp) { | The virtual room now drops equal timestamps like the upstream standalone room.
-line | zephcore/helpers/CommonCLI.cpp | StrHelper::strzcpy(_prefs->guest_password, &config[15], sizeof(_prefs->guest_password)); | Copy to a bounded local buffer and check the other passwords before changing live preferences.
-upline | docs/CLI_commands.md | An empty one is refused: a stored empty admin password matches no login, | Combined the upstream distinct-password rule with the fork's companion guard in the same entry.
-upline | docs/CLI_commands.md | *(upstream 1.19)* Read-only password: a login with it gets the read-only role | The same entry now also documents the fork's companion guard.
-upline | zephcore/CMakeLists.txt | set(ZEPHCORE_FIRMWARE_VERSION "1.19.0-zephcore") | The fork sets 1.19.0-ztc.1 and retains upstream's release notes.
-upline | zephcore/helpers/CommonCLI.cpp | } else if (memcmp(config, "ro.password", 11) == 0) { | The read-only password setter checks the token boundary, retaining exact-name set and clear.
-upline | zephcore/helpers/CommonCLI.cpp | snprintf(reply, CLI_REPLY_SIZE, "> %s", _prefs->ro_password); | Keep the response but use the fork's role guard and reply capacity.
-line | custom_builder_web/js/node-backup.js | { ...plain("guest.password"), secret: true }, | Same setting, named GUEST_PASSWORD so the password pass can use it.
-line | tests/web/node-backup.test.js | assert.deepEqual(cmds.slice(-4), | The guest password is now written after the admin one.
-line | tests/web/node-backup.test.js | "set guest.password ••••", "mc.room.password ••••", "password ••••", "set prv.key ••••" | Same masking check in the new write order, with the clearing step.
-line | tests/web/node-backup.test.js | assert.deepEqual(refused[1], | The same refusal is looked up by command, not by position.
-line | zephcore/app/RepeaterRoom.cpp | strncpy(_room_posts[_room_next_post_idx].text, postData, MAX_POST_TEXT_LEN); | Replaced by a cut between UTF-8 characters.
-line | zephcore/app/RepeaterRoom.cpp | _room_posts[_room_next_post_idx].text[MAX_POST_TEXT_LEN] = '\0'; | The terminator now follows the cut length.
-upline | docs/ARCHITECTURE.md | - **Authentication**: Password-based login | Same paragraph, plus the UTF-8 cut of stored room posts (liquidraver/ZephCore#124).
-upline | docs/ARCHITECTURE.md | reading holds up nobody. Pushes go to every client, lossy. | Same sentence, extended with the dropped held reply (liquidraver/ZephCore#125).
-upline | zephcore/app/CompanionSerial.h | if (!listening(_held_for) | retry() now reports a reply dropped unsent (liquidraver/ZephCore#125).
-line | docs/zephtacore/UPSTREAM_SYNC.md | `zc.stats`/`zc.tx.stalls`, rescue hooks | Same seam row, extended with the UTF-8 cut of stored posts (liquidraver/ZephCore#124).
-line | docs/zephtacore/UPSTREAM_SYNC.md | MT channels (`CompanionMeshtastic`), `ZCommand`, notice stream | Same seam row, extended with the dropped held reply (liquidraver/ZephCore#125).
+# ZephCore 1.19.1 sync exceptions; see sync-1.19.1.md.
+line | README.md | ESP32 family | Generated board table; the new release adds a board.
+line | docs/ARCHITECTURE.md | Roles that keep nothing on `/ext` put the flash | Same sentence, with the roles and the function upstream now names.
+line | docs/ARCHITECTURE.md | contacts3.N | The store is upstream's contacts3.NNN (ztc ADR 0032).
+line | docs/ARCHITECTURE.md | still performs a factory wipe. Repeater, room server and observer | Same sentence, plus the sensor role.
+line | docs/ARCHITECTURE.md | among *those three* | Four roles now.
+line | docs/DESIGN.md | and ZephtaCore fork decisions in | Same sentence, after upstream's new ADR 0017.
+line | docs/adr/ztc/0032-contacts-in-chunk-files.md | - | The ADR is amended: upstream's store, with migration.
+line | docs/adr/ztc/README.md | Companion contacts in one-block chunk files | Same row, amended decision.
+line | docs/zephtacore/UPSTREAM_SYNC.md | - | Seam rows extended, new version and sync log link.
+line | docs/zephtacore/README.md | hears only weak Meshtastic. | Same sentence, with the 2026-12-17 measurement.
+line | docs/zephtacore/BBS_SYNC.md | `DISCOVERY_MS` | Same row, with the effect of the 1.19.1 dead-pair filter.
+line | docs/zephtacore/sync-1.18.3.md | sync-audit-allow.txt | Link only.
+line | docs/zephtacore/sync-audit-allow.txt | - | One allow file per sync; the 1.19.0 one is sync-audit-1.19.0-allow.txt.
+line | tests/support/zephyr/sys/crc.h | - | Upstream's stub and support/crc32_ieee.c compute the same CRC.
+line | tests/CMakeLists.ztc.cmake | unit/ztc_contact_chunks_tests.cpp | Moved to the LittleFS test binary.
+line | tests/unit/ztc_contact_chunks_tests.cpp | - | Rewritten for the conversion to upstream's store, on real LittleFS.
+test | - | ZTC-CCHUNK- | The fork's store is gone; upstream's UNIT-CHUNK-* cover the store, ZTC-CCHUNK-* the conversion.
+line | zephcore/CMakeLists.txt | set(ZEPHCORE_FIRMWARE_VERSION | New fork version.
+line | zephcore/adapters/datastore/ContactChunks.h | - | The fork's store is replaced by upstream's ZephyrFsChunks (ztc ADR 0032).
+line | zephcore/adapters/datastore/ZephyrDataStore.cpp | - | Same: every line reported is of the fork's old store. Reviewed one by one 2026-12-17.
+line | zephcore/adapters/datastore/ZephyrDataStore.h | - | Same.
+line | zephcore/app/RepeaterMesh.cpp | _filter.matches(packet) | Upstream removed the old FwdFilter API; the dead-pair filter acts in allowPacketForward().
+line | zephcore/patches/zephyr/0003-lora-sx126x-native.patch | - | Patch re-cut on the new Zephyr: hunk headers, and the airtime the driver now takes from lora_radio.c with the TX preamble.
+line | zephcore/zephtacore.cmake | CONFIG_ZEPHCORE_ROLE_FORWARDER | Same conditions, plus the sensor role.
+upline | README.md | ESP32 family | The fork publishes fewer ESP32 boards.
+upline | docs/ARCHITECTURE.md | contacts3.NNN | Same row, plus the conversion of the fork's chunks.
+upline | docs/ARCHITECTURE.md | ZephyrDataStore::hasPrefs() | The fork keeps volumes on a role change (ztc ADR 0042).
+upline | docs/ARCHITECTURE.md | crowds out writes. Repeater, room server, sensor | Same.
+upline | docs/ARCHITECTURE.md | and observer share `/lfs/repeater/` | Same; the fork's text names the sensor too.
+upline | docs/DESIGN.md | the sensor role (0017). | The sentence goes on with the fork's ADRs.
+upline | zephcore/CMakeLists.txt | set(ZEPHCORE_FIRMWARE_VERSION | The fork sets 1.19.1-ztc.1.
+upline | zephcore/adapters/datastore/ZephyrDataStore.cpp | onContactLoaded(c); | The sink also notes a full table (unread-contact guard).
+upline | zephcore/adapters/datastore/ZephyrDataStore.cpp | zephcore_chunks_load(path | Same.
+upline | zephcore/app/SensorMesh.* | savePrefs() | bool savePrefs(), the fork's CommonCLICallbacks.
+upline | zephcore/patches/zephyr/0003-lora-sx126x-native.patch | - | Hunk headers, and the tx parameter of sx126x_set_configured_packet_params().
+upline | zephcore/app/SensorMesh.h | formatNeighborsReply | Takes the reply size, the fork's CommonCLICallbacks.
