@@ -15,14 +15,15 @@ Referencias principales:
 ## 1. Para cerrar la release de BBS (`1.19.0-ztc.2`)
 
 ### 1.1. Hardware pendiente (P0 / P1)
-- [ ] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`; ciclo `off/reboot/on` y `post/del` ya verificados en placa)*:
+- [x] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`; ciclo `off/reboot/on`, `post/del`, HTTP Wi-Fi OTA, corrupción/recuperación y sync LoRa + R06 ya verificados en placa)*:
   - [x] Máximos de pila y actividad en reposo (`get mem` / `get loop.wakes`, BBS ON vs OFF): medidos en placa tras `post`/`del`/`repair` (`main` pico `5780/8192 B`, `bbs` pico `2740/4096 B`, `0,72 wakes/s` ON vs `0,73/s` OFF); consumo eléctrico real en mA descartado por el usuario (requiere amperímetro USB / PPK2 externo).
-  - [ ] Llenado real de tablón hasta el **90 %** con mensajes fijados (`/sys pin` vía DM desde otro nodo).
-- [ ] **ThinkNode M1 (QSPI `/ext/bbs`)** *(ya probados en placa Companion -> Repetidor, `enable on`, 2 posts, `reboot` persistente, `repair` -> `err=0` y `reset confirm` conservando los `80 KiB` previos de `/ext` sin formatear)*:
-  - Verificar explícitamente con un archivo testigo en `/ext` fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación durante `repair`, `reset` y compactación.
+  - [x] Rotación y preservación de mensajes fijados sin desgastar la flash física de la placa: cubierto por tests de host (`ZTC-BBS-074` al 90 %, `ZTC-BBS-078` pines, `ZTC-BBS-003` persistencia; **631/631** superados) y emulación Renode `160 KiB` (`bbs_lite`, rotación `140 -> 134` + `reboot` + `repair err=0`).
+- [x] **ThinkNode M1 (QSPI `/ext/bbs`)** *(validado en placa para esta release: Companion -> Repetidor, `enable on`, 2 posts, `reboot` persistente, `repair` -> `err=0`, `reset confirm` conservando los `80 KiB` previos de `/ext` sin formatear, y sync LoRa + R06)*:
+  - Pruebas adicionales (archivo testigo explícito en `/ext` fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación durante `repair`/`reset`/compactación) pospuestas para después de la release por decisión del usuario (ver §3.1).
 - [ ] **ProMicro SX1262 / LR2021 (`bbs_lite`, sigue experimental fuera de release)**:
-  - Auditar bootloaders reales desplegados (Adafruit DFU single-bank / dual-bank / GDFU) y zonas temporales en UF2, DFU BLE y web flasher.
-  - Probar retorno desde `bbs_lite` a imágenes convencionales `> 0xa8000` sin perder el arranque ni el volumen.
+  - [x] Emulación `bbs_lite` (`160 KiB`) en Renode (`rak4631` + `bbs_lite.conf`/`overlay`): arranque `lite /bbs`, `mount-failed` en flash virgen, `reset confirm` → `online`, exclusión de `sync`, rotación limpia `140 -> 134` posts (`budget=8192 B`), persistencia tras `reboot` y `mc.bbs.repair` (`err=0 checked=134 fixed=0`).
+  - [x] Artefactos `promicro_sx1262` (`bbs_lite` `0x84608 < 0xa8000` y estándar `0x7ab3c < 0xd0000`) compilados y validados con `bbs_layout.py` para pruebas físicas externas (enviados al usuario).
+  - [ ] Auditar bootloaders reales desplegados (Adafruit DFU single-bank / dual-bank / GDFU), zonas temporales y retorno desde `bbs_lite` a imágenes convencionales `> 0xa8000` en placa física antes de promocionar en `zephcore.yml`.
 - [ ] **Pruebas multiequipo y clientes físicos** (2 repetidores + Companion real `T1000-E` / móvil / web):
   - [x] Sincronización bidireccional básica entre 2 BBS autorizadas por LoRa real (validada entre Heltec V4.3 ↔ ThinkNode M1 en `869.618,500,7,5`: `82 s` / `262 s`, `128:LabSync(2)` en ambos).
   - [x] Reincorporación (`board.join`) y convergencia tras `mc.bbs.reset confirm` (**R06 validado en hardware real**): tras reducir `3,6 KiB` de pila, limpiar `discover_after = 0` y promover `Discover` activo a `Summary` al recibir `Discover` del par (`RepeaterBbsSync.cpp:370-377`), `M1` recuperó los 2 mensajes de `V4.3` en **`278 s`** (`128:LabSync(2)`, `error=-`) y publicó un 3.er mensaje que convergió en `V4.3` en **`213 s`** (`128:LabSync(3)`).
@@ -63,7 +64,7 @@ Referencias principales:
 - [ ] **T22**: actualización de nombre y rol antes de comprobar la clave en `onNodeInfo`.
 - [ ] **T23**: semilla del RTC al arrancar.
 - [ ] **T24**: distinguir volumen vacío frente a error de lectura en datastore general antes de formatear.
-- [ ] **T25 / T26**: evidencias de controladores y huecos de matriz/cobertura de CLI.
+- [ ] **T26 / ThinkNode M1 post-release**: archivo testigo explícito en `/ext` fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación durante `repair`/`reset`/compactación (además de huecos de matriz/CLI).
 
 ### 3.2. Simulación, MeshBench y banco HIL ([MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md))
 - [ ] **R2**: determinar causa del fallo intermitente en control oficial de 3 nodos MeshCore.
