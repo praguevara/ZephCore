@@ -17,6 +17,8 @@ last ZephtaCore prerelease are also in [1.19.0-ztc.2](RELEASE_NOTES_1.19.0-ztc.2
   the BBS do not carry it and keep the full length.
 - **Ten fewer contacts** on the Heltec V3 (110) and the Heltec Wireless Tracker (100), as in ZephCore.
 - **Less RAM on repeaters:** `twin.guard` needs about 510 bytes instead of 3 KB.
+- **The USB console of ESP32-S3 and C-series boards keeps working** when something is typed or sent while the board
+  starts. Before, it stopped answering until the board was connected to esptool.
 - The sensor role and the Radiacode meter are not in the published firmware: build them with `boards/common/sensor.conf`
   or `boards/common/radiacode.conf`.
 

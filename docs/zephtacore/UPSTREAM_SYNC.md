@@ -134,4 +134,5 @@ Generic improvements currently carried in ZephtaCore that do not depend on Mesht
    - `boards/common/sensors-i2c.dtsi` (+ `lilygo_techo.dts`): do not auto-probe `bosch,bmp388` at `0x77` because its Zephyr driver soft-resets `0x7E` before reading chip ID.
    - `CMakeLists.txt` + `thinknode_m9/board.overlay`: `zephcore,companion-uart` chosen node auto-enabling `serial_companion.conf`.
    - `zephcore/Kconfig` + `gat562_30s` / `wio_tracker_l1_1w` Kconfigs: `ZEPHCORE_UI_JOYSTICK` default driven from `$(dt_nodelabel_enabled,joystick_up)`.
+   - `patches/zephyr/0023-serial-esp32-usb-rx-enable-waiting-data.patch`: ESP32 USB Serial/JTAG input sent during boot no longer leaves the console deaf. For Zephyr too: its `main` has the same driver (2026-12-17).
 9. **Future generic feature candidates:** Byte-sized companion offline queue (ADR 0030), 510 contacts + PSRAM secret cache, pinned RX duty-cycle window unit tests (`1093b50e`), low-battery LPCOMP auto-shutdown/wake on `gat562_30s` & `promicro_sx1262` (ADR 0017), `RescueCopy` (ADR 0021).
