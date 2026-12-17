@@ -82,8 +82,8 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 	flash_path.write_bytes(flash)
 
 	# Do NOT pass -m 2M to qemu-system-xtensa -machine esp32s3 (breaks MCUboot slot0 verification).
-	# Boards using usb_serial_jtag (Heltec V4.3) do not log to uart0, so run detached for 10s
-	# and verify the actual flash overwrite in slot0 directly (no PIPE to avoid pytest hang).
+	# Boards using usb_serial_jtag (Heltec V4.3) do not log to uart0, so poll flash until MCUboot
+	# clears the slot1 trailer (before the newly booted app mounts/formats LittleFS on sentinel data).
 	import time
 	proc = subprocess.Popen(
 		[
@@ -91,7 +91,7 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 			"-nographic",
 			"-machine", "esp32s3",
 			"-drive", f"file={flash_path},if=mtd,format=raw",
-			"-serial", "stdio",
+			"-serial", "null",
 			"-monitor", "none",
 		],
 		stdin=subprocess.DEVNULL,
@@ -99,14 +99,26 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 		stderr=subprocess.DEVNULL,
 	)
 	try:
-		time.sleep(10)
+		deadline = time.monotonic() + 20.0
+		while time.monotonic() < deadline:
+			with flash_path.open("rb") as fh:
+				fh.seek(SLOT1_END - 16)
+				if fh.read(16) == b"\xff" * 16:
+					break
+			time.sleep(0.2)
 	finally:
 		proc.kill()
 		proc.wait(timeout=5)
 
 	after = flash_path.read_bytes()
-	assert after[SLOT0_OFF:SLOT0_OFF + len(app)] == app, "MCUboot did not overwrite slot0 from slot1"
-	assert after[SLOT1_END - 16:SLOT1_END] == b"\xff" * 16, "MCUboot did not clear slot1 trailer"
-	assert after[BBS_START:BBS_END] == bbs_sentinel, "MCUboot overwrite modified bbs_data region"
-	assert after[NVS_OFF:NVS_END] == nvs_sentinel, "MCUboot overwrite modified NVS region"
-	assert after[LFS_OFF:LFS_END] == lfs_sentinel, "MCUboot overwrite modified LittleFS region"
+	# Evaluate byte-slice equality in booleans so pytest never runs difflib over multi-MiB blobs.
+	slot0_ok = after[SLOT0_OFF:SLOT0_OFF + len(app)] == app
+	trailer_ok = after[SLOT1_END - 16:SLOT1_END] == b"\xff" * 16
+	bbs_ok = after[BBS_START:BBS_END] == bbs_sentinel
+	nvs_ok = after[NVS_OFF:NVS_END] == nvs_sentinel
+	lfs_ok = after[LFS_OFF:LFS_END] == lfs_sentinel
+	assert slot0_ok, "MCUboot did not overwrite slot0 from slot1"
+	assert trailer_ok, "MCUboot did not clear slot1 trailer"
+	assert bbs_ok, "MCUboot overwrite modified bbs_data region"
+	assert nvs_ok, "MCUboot overwrite modified NVS region"
+	assert lfs_ok, "MCUboot overwrite modified LittleFS region"

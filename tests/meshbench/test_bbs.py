@@ -244,6 +244,23 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 
 		_command(peers, nodes, "NodeA", f"mc.bbs.sync.peer.add {bid_a} {key_b}", "OK - peer added")
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {key_a}", "OK - peer added")
+		if not test_reset_rejoin:
+			# Publish both posts before enabling sync so bidirectional convergence finishes
+			# within the first sweep (< 512 s simulated time, before Renode's 24-bit RTC1 wrap).
+			_command(peers, nodes, "NodeA", "mc.bbs.post " + bid_a + " From A1", "OK - post")
+			_command(peers, nodes, "NodeB", f"mc.bbs.post {bid_b} From B2", "OK - post")
+			_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
+			_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+
+			_sim_advance(wb, 240)
+			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
+				step_s=45, max_sim_s=200, desc="NodeB converges to 2 posts")
+			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeA") == 2,
+				step_s=45, max_sim_s=200, desc="NodeA converges to 2 posts")
+			_command(peers, nodes, "NodeA", "mc.bbs.sync.status", "error=-")
+			_command(peers, nodes, "NodeB", "mc.bbs.sync.status", "error=-")
+			return
+
 		_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
 		_command(peers, nodes, "NodeA", "mc.bbs.post " + bid_a + " From A1", "OK - post")

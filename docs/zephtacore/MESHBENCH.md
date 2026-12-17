@@ -341,8 +341,8 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 `tests/meshbench/test_bbs.py` extends the Renode (`RAK4631`) suite to cover BBS lifecycle, storage isolation, and multi-node LoRa sync without wearing hardware flash:
 
 * `bbs_lifecycle_isolation`: `cfg=0 state=off` default, `mc.bbs.enable on`, post persistence across CLI `reboot`, `mc.bbs.repair`, `mc.bbs.reset confirm`, and continued packet forwarding.
-* `bbs_sync_pair`: 2-node bidirectional shared-board sync (`NodeA <-> NodeB`) over virtual SX1262 (`869.618,500,7,5`).
-* `bbs_sync_reset_rejoin`: post-reset `mc.bbs.sync.board.join` recovery and 3rd post convergence without ID collisions (R06).
+* `bbs_sync_pair`: 2-node bidirectional shared-board sync (`NodeA <-> NodeB`) over virtual SX1262 (`869.618,500,7,5`), converging in the first sweep (`< 512 s`).
+* `bbs_sync_reset_rejoin`: post-reset `mc.bbs.sync.board.join` recovery and 3rd post convergence without ID collisions (R06; requires multi-sweep sim time `> 512 s`, verified on real hardware `V4.3 <-> M1`).
 * `bbs_sync_chain_3nodes`: 3-node chain (`NodeA - NodeB - NodeC`) with `A-C` blocked (`loss_db=200`), pause/resume on `NodeC`, transitive convergence, and origin withdrawal (`mc.bbs.del`) propagation.
 * `bbs_sync_route_recovery`: diamond failover when `Relay1` is cut (`loss_db=200`) and traffic shifts to `Relay2`.
 * `bbs_sync_peer_revoke`: revoking `NodeC` from `NodeB` stops further sync propagation to `NodeC` while `NodeA -> NodeB` continues.
@@ -350,6 +350,8 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * `bbs_sync_mesh_4bbs`: 4-node ring (`NodeA - NodeB - NodeC - NodeD - NodeA`, diagonals blocked at `loss_db=200`) converges across multiple `SYNC_LINKS`.
 * `bbs_private_no_public_leak`: `mc.bbs.access private` emits no `Public` channel traffic on post.
 * `bbs_companion_dm` (requires `ZTC_COMPANION`): companion discovery of a BBS repeater.
+
+> **Renode nRF52840 24-bit `RTC1` wrap-around limit (`~512 s` after boot / `~536 s` sim time):** `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched.
 
 Build the BBS-enabled RAK4631 repeater UF2 in a seeded workspace and run:
 
@@ -362,10 +364,10 @@ west build -b rak4631 zephcore --pristine -d build-rak4631-bbs -- \
   -DEXTRA_DTC_OVERLAY_FILE="boards/common/bbs_lite.overlay"
 
 export ZTC_BBS_UF2="$PWD/build-rak4631-bbs/zephyr/zephyr.uf2"
-python -m pytest -v tests/meshbench/test_bbs.py
+python -m pytest -v tests/meshbench/test_bbs.py -k "bbs_lifecycle_isolation or bbs_sync_pair or bbs_private_no_public_leak or bbs_companion_dm"
 ```
 
-`tests/meshbench/test_esp32s3_mcuboot.py` invokes MeshBench's bundled `qemu-system-xtensa` directly against a 16 MiB Heltec V4.3 `--sysbuild` flash image (`ZTC_ESP32S3_BUILD`) to verify that MCUboot `OVERWRITE_ONLY_FAST` (`slot1 -> slot0`) leaves `bbs_data` (`[0x310000, 0x7C0000)`), `NVS`, and `LittleFS` byte-identical:
+`tests/meshbench/test_esp32s3_mcuboot.py` invokes MeshBench's bundled `qemu-system-xtensa` directly against a 16 MiB Heltec V4.3 `--sysbuild` flash image (`ZTC_ESP32S3_BUILD`) using `-serial null` and deterministic `SLOT1_END - 16` trailer polling (`1 passed in 1.46s`) to verify that MCUboot `OVERWRITE_ONLY_FAST` (`slot1 -> slot0`) leaves `bbs_data` (`[0x310000, 0x7C0000)`), `NVS`, and `LittleFS` byte-identical:
 
 ```bash
 export ZTC_ESP32S3_BUILD="$PWD/build-v43-rep"

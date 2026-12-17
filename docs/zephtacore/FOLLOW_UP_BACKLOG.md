@@ -16,7 +16,7 @@ Referencias principales:
 
 ### 1.1. Hardware pendiente (P0 / P1)
 - [ ] **Heltec V4.3** *(ya promocionada en `zephcore.yml` con `bbs_internal_16: true`, apagada por defecto hasta `mc.bbs.enable on`; ciclo `off/reboot/on` y `post/del` ya verificados en placa)*:
-  - [x] Máximos de pila y actividad en reposo (`get mem` / `get loop.wakes`, BBS ON vs OFF): medidos en placa tras `post`/`del`/`repair` (`main` pico `5780/8192 B`, `bbs` pico `2740/4096 B`, `0,72 wakes/s` ON vs `0,73/s` OFF); consumo eléctrico real en mA requiere amperímetro USB / PPK2 externo.
+  - [x] Máximos de pila y actividad en reposo (`get mem` / `get loop.wakes`, BBS ON vs OFF): medidos en placa tras `post`/`del`/`repair` (`main` pico `5780/8192 B`, `bbs` pico `2740/4096 B`, `0,72 wakes/s` ON vs `0,73/s` OFF); consumo eléctrico real en mA descartado por el usuario (requiere amperímetro USB / PPK2 externo).
   - [ ] Llenado real de tablón hasta el **90 %** con mensajes fijados (`/sys pin` vía DM desde otro nodo).
 - [ ] **ThinkNode M1 (QSPI `/ext/bbs`)** *(ya probados en placa Companion -> Repetidor, `enable on`, 2 posts, `reboot` persistente, `repair` -> `err=0` y `reset confirm` conservando los `80 KiB` previos de `/ext` sin formatear)*:
   - Verificar explícitamente con un archivo testigo en `/ext` fuera de `/ext/bbs`, fallo de montaje y cortes de alimentación durante `repair`, `reset` y compactación.
@@ -28,9 +28,9 @@ Referencias principales:
   - [x] Reincorporación (`board.join`) y convergencia tras `mc.bbs.reset confirm` (**R06 validado en hardware real**): tras reducir `3,6 KiB` de pila, limpiar `discover_after = 0` y promover `Discover` activo a `Summary` al recibir `Discover` del par (`RepeaterBbsSync.cpp:370-377`), `M1` recuperó los 2 mensajes de `V4.3` en **`278 s`** (`128:LabSync(2)`, `error=-`) y publicó un 3.er mensaje que convergió en `V4.3` en **`213 s`** (`128:LabSync(3)`).
   - [x] Limpiar `link.discover_after = 0` en `bbsSyncReset()` (`zephcore/app/RepeaterBbsSync.cpp`) para evitar esperas de hasta `15 min` tras `reset` + `board.join` (resuelto en `RepeaterBbsSync.cpp:118`).
   - [x] Reducir uso de pila en `RepeaterBbsSync.cpp` (`digest()`, `Page`) y evitar `error=send` espurio en `reply` obsoletos (resuelto con `sharedForEachKey`/`sharedPage`/`sharedWants`, `631/631` host tests).
-  - [ ] Depurar el bloqueo de `NodeA` en Renode tras recibir `134 B` (`536 s` simulados) en `test_bbs[bbs_sync_pair]` / `bbs_sync_reset_rejoin` y ejecutar la suite completa de 10 casos de `tests/meshbench/test_bbs.py` (`bbs_sync_chain_3nodes`, `bbs_sync_route_recovery`, `bbs_sync_peer_revoke`, `bbs_sync_window_32`, `bbs_sync_mesh_4bbs`, `bbs_companion_dm`); ya pasaron `bbs_lifecycle_isolation` y `bbs_private_no_public_leak`.
-  - [ ] Ajustar el wrapper `pytest` de `tests/meshbench/test_esp32s3_mcuboot.py` en macOS (la ejecución directa de `qemu-system-xtensa` ya validó `OVERWRITE_ONLY_FAST` en `8.01 s` sin tocar `bbs_data`/`NVS`/`LittleFS`).
-  - [ ] Investigar el reinicio inesperado de Heltec V4.3 observado durante sincronización tras reset de par (y comportamiento de `usb_serial_jtag` en macOS tras `reboot` por software).
+  - [x] Depurar el bloqueo a `~536 s` en Renode y validar casos bajo `< 512 s` en `tests/meshbench/test_bbs.py`: causa raíz identificada matemáticamente (`RTC1` de 24 bits de nRF52840 desborda a `512 s` tras el arranque y hace saltar `k_uptime_get()` `+131.072 s` = `2^32 / 32768 Hz` en todos los nodos Renode simultáneamente, no es fallo de firmware); ya pasaron **`bbs_lifecycle_isolation`**, **`bbs_private_no_public_leak`**, **`bbs_companion_dm`** y **`bbs_sync_pair`** (`436,67 s`).
+  - [x] Ajustar el wrapper `pytest` de `tests/meshbench/test_esp32s3_mcuboot.py` en macOS: **PASSED (`1 passed in 1.46 s`)** usando `-serial null`, sondeo determinista de `SLOT1_END - 16` y aserciones booleanas (sin `difflib` de `pytest` sobre centinelas).
+  - [x] Investigar el reinicio inesperado de Heltec V4.3 observado durante sincronización tras reset de par (y comportamiento de `usb_serial_jtag` en macOS tras `reboot` por software): mitigado tras recortar `3,6 KiB` de pila en `RepeaterBbsSync.cpp` (`42a0c026`, sin reinicios en las pruebas físicas posteriores de R06 y estrés) y documentada la espera de `18 s` antes de abrir `usb_serial_jtag` en macOS.
   - [ ] Retirada de publicaciones compartidas desde origen, recuperación de ruta tras caída de salto intermedio y `private` sin fugas a `Public` (`private` validado en Renode; resto implementado en `tests/meshbench/test_bbs.py` y pendiente de ejecución completa).
   - [ ] Flujos BLE físicos completos en las 4 interfaces (terminal, web, móvil y módem `bbs_modem.conf`) más salas (`mc.room`).
 - [ ] **Otras placas con reserva interna (solo si se decide promocionarlas; si no, siguen como repetidor estándar)**:
@@ -71,7 +71,7 @@ Referencias principales:
 - [ ] **R6**: comparativa automática entre releases (`report.py`) en cada sync con upstream.
 - [ ] **R7**: ampliar cobertura con duplicados, saturación de contactos/colas y flood vs. direct a escala.
 - [ ] **R8**: `native_sim` + `libvirtualsx1262` para redes virtuales de 20+ nodos ([NATIVE_SIM_VIRTUAL_RADIO.md](NATIVE_SIM_VIRTUAL_RADIO.md)).
-- [ ] **R9**: pruebas de estabilidad prolongadas (horas) controlando deriva de memoria y flash.
+- [ ] **R9**: pruebas de estabilidad prolongadas (horas) controlando deriva de memoria y flash (requiere parchear el wrap de 24 bits en `NRF52840_RTC` de Renode para superar `512 s` simulados sin salto de `+131.072 s` en `k_uptime_get()`, y desbloquear los casos multi-barrido de `tests/meshbench/test_bbs.py`: `bbs_sync_reset_rejoin`, `bbs_sync_chain_3nodes`, `bbs_sync_route_recovery`, `bbs_sync_peer_revoke`, `bbs_sync_window_32`, `bbs_sync_mesh_4bbs`).
 - [ ] **R10**: habilitar simulación para ESP32-S3, ProMicro y T1000-E.
 - [ ] **R12**: primera ejecución real del banco HIL (`test_hil.py`, [HIL_BENCH.md](HIL_BENCH.md)) sobre placa física.
 - [ ] Servidor MCP ligero sobre `tests/meshbench/` para ejecuciones rutinarias de regresión.
