@@ -16,6 +16,7 @@ Marcas: **[C]** comprobado (código, hoja de datos, norma, compilación); **[E]*
 | ¿La radio lo soporta? | SX1262 sí: el driver GFSK de Zephyr ya está en el árbol, apagado; activarlo cuesta **+936 B de flash y 0 B de RAM** [C]. LR2021/LR11xx: hace falta escribir el modo FSK en nuestro driver [C]. |
 | ¿Dónde se guarda la imagen? | Hoy no hay sitio seguro: imagen repetidor 339 KiB y companion 461 KiB en una partición de 680 KiB [C]. |
 | ¿Quién la activa? | **El bootloader Adafruit no puede**: no copia nada al arrancar y, si la app queda inválida, solo se recupera por USB [C]. La vía a prueba de cortes es **MCUboot en 0x26000 con un *firmware loader* por radio** (ver §4). Exige una migración por USB, una sola vez. |
+| ¿Hace falta mandar todo? | No. Un **parche *in-place*** de `detools` entre releases seguidas ocupa **≈32 KB frente a 346 KB** [C], ≈6 s de aire en GFSK 50k. La imagen completa queda como alternativa (§3.1). |
 | ¿Quién envía? | Prueba de concepto: **companion por USB + script Python**. Producto: **flasher web (Web Serial)**. Después, BLE desde el móvil. |
 
 ## 1. Marco legal (UE y España)
@@ -91,8 +92,36 @@ Tamaños medidos [C] (`zephyr.bin`, `promicro_sx1262`, variante zephtacore):
   es decir, deja de caber en cuanto crezca. Comprimida (≈242 KB) cabe con holgura, pero choca con la reserva BBS Lite
   (160 KiB, ztc ADR 0036).
 - Companion: solo cabe un delta. El companion ya se actualiza por BLE DFU desde el móvil; queda fuera de alcance.
-- El delta reduce el tiempo de aire unas 10 veces, pero necesita la imagen vieja intacta mientras se reconstruye la
-  nueva, así que solo sirve con dos ranuras (placas con QSPI o PSRAM, ESP32 con MCUboot).
+- Un delta normal necesita la imagen vieja intacta mientras se reconstruye la nueva; en la ProMicro solo cabe el
+  parche *in-place* de §3.1.
+
+### 3.1. Actualización incremental
+
+Parches `detools` 0.x (PyPI) entre los binarios publicados de 1.18.3-ztc.1 y 1.19.0-ztc.1 [C]:
+
+| Lo que se envía | Repetidor | Companion | Aire en GFSK 50k [E] |
+|---|---|---|---|
+| Imagen completa | 346 348 B | 470 204 B | ≈ 75 s (repetidor) |
+| Parche secuencial, heatshrink | 30 758 B | 50 963 B | ≈ 6 s |
+| Parche secuencial, lzma | 21 519 B | 35 711 B | ≈ 4 s |
+| **Parche *in-place*, heatshrink** (segmentos de 4 KiB) | **31 889 B** | 52 644 B | **≈ 6 s** |
+
+- El parche secuencial lee la imagen vieja y escribe la nueva en otro sitio: necesita dos ranuras. El *in-place*
+  transforma la imagen sobre su propia región, segmento a segmento; es el que encaja en la ranura única del loader.
+- `detools` en C (BSD-2) reanuda tras un corte: `detools_apply_patch_in_place_init()` recibe las funciones
+  `step_set`/`step_get` para guardar y recuperar el paso [C] (`c/detools.h`). El paso se guarda en flash, junto a la
+  sesión del loader.
+- No está en el manifiesto de west: sería un módulo nuevo o una copia en el árbol (AGENTS regla 5). Falta medir cuánto
+  ocupa en el loader el aplicador *in-place* con heatshrink.
+- Con 10 veces menos datos caben modos lentos de largo alcance: LoRa SF7/BW250 a 500 mW, ≈25 s; incluso los ajustes
+  de la malla (SF8/BW62,5, CR 4/8) darían ≈280 s de emisión, dentro del 10 % horario, a un salto y sin cambiar de modo,
+  pero con el canal de la malla ocupado todo ese tiempo [E].
+- Condiciones:
+  - El emisor necesita el binario exacto que lleva el repetidor. Con releases basta guardar los binarios publicados;
+    las compilaciones del builder web son únicas y habría que conservarlas, o mandar la imagen completa.
+  - El parche es pequeño mientras el código no se desplace mucho. Entre versiones lejanas, o si cambia el orden del
+    enlazado, crece; siempre se puede caer a la imagen completa.
+  - Sin el loader (opción A de §4) el parche acorta la transferencia, pero no la ventana de riesgo de la copia.
 
 ## 4. Activación: el punto crítico
 
@@ -135,12 +164,15 @@ Código de Adafruit_nRF52_Bootloader leído en las etiquetas 0.6.0, 0.9.2, 0.10.
 
 ## 5. Protocolo punto a punto (esbozo)
 
-1. En LoRa, por la malla: login de administrador al repetidor y orden remota (nombre en el espacio `z.`, ztc ADR
-   0014/0026). La orden lleva modo, frecuencia, potencia, tamaño, versión destino y **SHA-256 de la imagen**.
+1. En LoRa, por la malla: login de administrador al repetidor, que informa del **SHA-256 de su imagen actual**, y
+   orden remota (nombre en el espacio `z.`, ztc ADR 0014/0026). La orden lleva modo, frecuencia, potencia, tipo de
+   carga (imagen completa o parche desde ese SHA-256), tamaño, versión destino y **SHA-256 de la imagen resultante**.
 2. El repetidor comprueba placa y versión, guarda la sesión y reinicia en el loader. El emisor cambia a GFSK.
 3. Bloques de ≤ 240 B con número de secuencia y CRC del paquete; ACK con mapa de bits cada 16 paquetes; reenvío
    selectivo. Contabilidad del ciclo de trabajo en los dos extremos.
-4. El loader solo acepta una imagen cuyo SHA-256 coincida con el recibido en la sesión autenticada. Inyectar paquetes
+4. Con parche, el loader lo guarda en flash, comprueba la imagen de origen y lo aplica *in-place* guardando el paso;
+   tras un corte sigue desde ese paso. Si algo falla, pide la imagen completa.
+   El loader solo acepta una imagen cuyo SHA-256 coincida con el recibido en la sesión autenticada. Inyectar paquetes
    en GFSK puede abortar la transferencia, pero no instalar otra imagen.
 5. Fin: MCUboot valida y arranca la app; el emisor vuelve a LoRa y comprueba la versión por la malla.
 
@@ -174,7 +206,8 @@ El companion no tiene sitio para 410 KiB: el host le pasa trozos al ritmo de la 
 | 1. PoC de enlace | GFSK entre dos ProMicro, sin escribir flash: tasa de error, alcance, tiempo real | +0,9 KB flash |
 | 2. Loader + MCUboot | Layout nuevo, imagen loader, migración UF2, prueba de cortes de luz | MCUboot + loader ≈96-128 KiB de flash [E]; medir |
 | 3. Sesión y emisor | Orden `z.` en el repetidor, orden del fork en el companion, script Python | Medir |
-| 4. Producto | Flasher web; BLE; LR2021 FSK; delta en placas con dos ranuras | — |
+| 4. Incremental | Parche *in-place* `detools` en el loader; el emisor guarda los binarios publicados | Medir el aplicador |
+| 5. Producto | Flasher web; BLE; LR2021 FSK | — |
 
 ## 8. Lo que falta medir
 
@@ -184,4 +217,6 @@ El companion no tiene sitio para 410 KiB: el host le pasa trozos al ritmo de la 
 - Retención de los registros GFSK en el warm-start.
 - Potencia real del E22-900M30S a +2…+20 dBm con vatímetro.
 - Alcance y tasa de error de GFSK 50 kb/s en el aire.
+- Tamaño del aplicador *in-place* de `detools` con heatshrink y tiempo de aplicación en el nRF52840.
+- Tamaño de los parches entre versiones más separadas y con compilaciones del builder web.
 - Nada de esto se ha probado en hardware.
