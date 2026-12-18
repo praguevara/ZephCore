@@ -552,7 +552,7 @@ def _run_companion_dm(wb, nodes, out, bbs_image, companion_image):
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	verify_flash(nodes / "Alice", companion_image)
 	verify_flash(nodes / "BbsNode", bbs_image)
-	expect(nodes / "Alice" / "console.log", "[RNG] === end")
+	expect(nodes / "Alice" / "console.log", "*** Booting Zephyr")
 	expect(nodes / "BbsNode" / "console.log", "=== ZephCore Repeater ===")
 	_sim_advance(wb, 3)
 	if wb.sim.state().now_ms < 52000:

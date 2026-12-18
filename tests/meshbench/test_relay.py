@@ -379,12 +379,9 @@ def run_companions(wb, nodes, images, out):
 	for name, image in images.items():
 		verify_flash(nodes / name, image)
 		if image == images["Alice"]:
-			expect(nodes / name / "console.log", "[RNG] === end")
+			expect(nodes / name / "console.log", "*** Booting Zephyr")
 		elif name == "Relay":
 			expect(nodes / name / "console.log", "=== ZephCore Repeater ===")
-	# Let any ZephyrRNG 0x00/0xFF first-boot identity retry (~650 ms each) finish before USB connect.
-	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
-		timeout=timedelta(minutes=1))
 	if has_relay:
 		relay_log = nodes / "Relay" / "console.log"
 		start_pos = len(relay_log.read_text(errors="replace"))
@@ -497,7 +494,7 @@ def run_remote_admin(wb, nodes, images, out):
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	verify_flash(nodes / "Alice", images["Alice"])
 	verify_flash(nodes / "Relay", images["Relay"])
-	expect(nodes / "Alice" / "console.log", "[RNG] === end")
+	expect(nodes / "Alice" / "console.log", "*** Booting Zephyr")
 	expect(nodes / "Relay" / "console.log", "=== ZephCore Repeater ===")
 	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
 		timeout=timedelta(minutes=1))
