@@ -1219,7 +1219,8 @@ bbs::RoomPostResult RepeaterMesh::roomPostFromBbs(const uint8_t *pub, const char
 		return bbs::RoomPostResult::InvalidText;
 	}
 	const size_t len = strnlen(text, MAX_POST_TEXT_LEN + 1);
-	if (!StrHelper::isTextThenPadding(text, len, true)) {
+	// ZTC: the text buffer is validated as protocol bytes.
+	if (!StrHelper::isTextThenPadding(reinterpret_cast<const uint8_t *>(text), len, true)) {
 		return bbs::RoomPostResult::InvalidText;
 	}
 	mesh::Identity author(pub);
