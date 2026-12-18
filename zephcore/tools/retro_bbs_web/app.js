@@ -11,6 +11,7 @@
 
   // BbsModemFraming.h binary opcodes
   const MODEM_CMD_LIST_CONTACTS = 0x01;
+  const MODEM_CONTACTS_FULL     = 0x01;
   const MODEM_CMD_SEND_DM       = 0x02;
   const MODEM_CMD_SELF_INFO     = 0x03;
   const MODEM_CMD_COMPANION     = 0x04;
@@ -417,7 +418,7 @@
       el('st-transport').textContent = `LINK: BLE MODEM (${dev.name || 'Node'})`;
       playHandshakeSfx();
       await rx.writeValue(new Uint8Array([MODEM_CMD_SELF_INFO]));
-      await rx.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+      await rx.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS, MODEM_CONTACTS_FULL]));
     } catch (_) {
       const svc = await server.getPrimaryService(NUS_SVC_UUID);
       const rx = await svc.getCharacteristic(NUS_RX_UUID);
