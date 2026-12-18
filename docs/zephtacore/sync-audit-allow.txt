@@ -35,3 +35,7 @@ upline | zephcore/adapters/datastore/ZephyrDataStore.cpp | zephcore_chunks_load(
 upline | zephcore/app/SensorMesh.* | savePrefs() | bool savePrefs(), the fork's CommonCLICallbacks.
 upline | zephcore/patches/zephyr/0003-lora-sx126x-native.patch | - | Hunk headers, and the tx parameter of sx126x_set_configured_packet_params().
 upline | zephcore/app/SensorMesh.h | formatNeighborsReply | Takes the reply size, the fork's CommonCLICallbacks.
+line | docs/zephtacore/ARCHITECTURE.md | Keys, ACKs and NAKs follow Meshtastic's | Same paragraph; the RAM key cache is ztc ADR 0032, not 0033.
+line | docs/zephtacore/ARCHITECTURE.md | - **Contacts**: 350 by default | Same clause, with upstream's chunk store and the 1.19.0 rename (ztc ADR 0032).
+line | zephcore/app/RepeaterMesh.cpp | FwdFilter::isAddressedTo(packet, _room_id.pub_key[0])) return false; | Moved to addressedToVirtual(), also used by the dead-pair filter.
+line | zephcore/app/RepeaterMesh.cpp | FwdFilter::isAddressedTo(packet, _bbs_id.pub_key[0])) return false; | Moved to addressedToVirtual(), also used by the dead-pair filter.
