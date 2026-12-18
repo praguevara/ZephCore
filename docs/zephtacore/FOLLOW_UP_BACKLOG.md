@@ -59,6 +59,8 @@ Referencias principales:
 ### 3.1. Base y auditorías de seguridad (`odd/review-ledger.md`, T20–T26)
 - [ ] Sincronización con upstream ZephCore siguiendo [ztc ADR 0031](../adr/ztc/0031-upstream-sync-and-fork-seams.md) y [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md).
 - [ ] Evoluciones de radio Meshtastic / LR11xx / LR2021 (GFSK y múltiples SF).
+- [ ] Actualización por radio de repetidores nRF52 ([RADIO_OTA_STUDY.md](RADIO_OTA_STUDY.md), [ztc ADR 0043](../adr/ztc/0043-radio-firmware-update.md)): medir MCUboot + loader, versión real del bootloader Adafruit, PoC de enlace GFSK.
+- [ ] Revisar el comentario de `promicro_sx1262/board.conf` («10 dBm in, ~30 dBm at the antenna»): las medidas del E22-900M30S dan ≈17-21 dBm.
 - [ ] **T20**: revisar `TLS_PEER_VERIFY_NONE` en MQTT.
 - [ ] **T21**: tratamiento del fallo de entropía.
 - [ ] **T22**: actualización de nombre y rol antes de comprobar la clave en `onNodeInfo`.
