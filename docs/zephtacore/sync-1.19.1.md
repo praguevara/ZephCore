@@ -69,12 +69,10 @@ Meshtastic texts of the T1000-E and the traffic of the Heltec, and both repeater
 Not tested: sanitizers (Linux only), OTA from 1.19.0, the dead-pair filter with a real dead pair, the contact store on
 `/ext`, ESP32 companions and the sensor role on hardware.
 
-### Found on the way, not changed here
+### Found on the way
 
-On an ESP32 with its console on USB Serial/JTAG, bytes that arrive before the console is ready leave its input dead:
-`serial_esp32_usb_irq_rx_enable()` (Zephyr) clears the pending receive interrupt, the bytes stay in the FIFO and no new
-interrupt comes. The FIFO survives a reset through RTS; entering the ROM loader with esptool empties it. 1.19.0-ztc.1
-does the same on the same board, and the driver did not change. The node itself keeps working. Own fix, in Zephyr.
+On an ESP32 with its console on USB Serial/JTAG, bytes that arrived before the console was ready left its input dead,
+also on 1.19.0-ztc.1. Fixed apart, by patch `0023-serial-esp32-usb-rx-enable-waiting-data`.
 
 ### Code review (2026-12-18)
 
@@ -93,6 +91,6 @@ A review of `fork/dev...` this branch and the ESP32 console fix (PR #60) found, 
 After the fixes: host tests 677/677, `sync_audit.py` clean but for the allowed lines, and T1000-E companion, ThinkNode
 M1 repeater and Heltec V4.3 repeater (sysbuild) built.
 
-Left for the console fix branch: the KISS modem's UART callback (`ZephyrUartStream.cpp`) does not leave its loop when
-its ring is full; on the ESP32 USB console, whose `irq_rx_ready()` reports waiting data with RX disabled, that loop
-does not end.
+On the console fix branch: the KISS modem's UART callback (`ZephyrUartStream.cpp`) did not leave its loop when its
+ring was full; on the ESP32 USB console, whose `irq_rx_ready()` reports waiting data with RX disabled, that loop did not
+end, and patch 0023 adds a call of it from `read()`. It now leaves the loop, as `cli_uart_isr()` does.
