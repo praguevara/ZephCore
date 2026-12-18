@@ -395,8 +395,17 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t bbsSyncDeadline() const { return mesh::MAINTENANCE_IDLE; }
   bool bbsSyncCommand(bool, const char*, const char*, char*, size_t) { return false; }
 #endif
+  struct BbsKnownRoom {
+    bool valid;
+    uint8_t pubkey[PUB_KEY_SIZE];
+    char name[bbs::ROOM_NAME_MAX + 1];
+    uint32_t last_heard;
+    int8_t snr_x4;
+    uint8_t hops;
+  };
   struct BbsRam {
     BbsPeer peers[bbs::MAX_USERS];
+    BbsKnownRoom rooms[bbs::MAX_KNOWN_ROOMS];
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
     BbsSyncState sync{};
 #endif
@@ -442,6 +451,17 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   void bbsSendSelfAdvert(int delay_millis, bool flood);
   void bbsScheduleStaggeredAdvert(bool flood);
   void bbsOnChatAdvert(const mesh::Identity& id, const char* name);
+  void bbsOnRoomAdvert(const mesh::Identity& id, const char* name, int8_t snr_x4, uint8_t hops);
+public:
+  int bbsListKnownRooms(int page, int per_page, bbs::RoomDirEntry* out, int& total_out) const;
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+  bool roomGetBridgeInfo(bbs::RoomInfo& out) const;
+  bool roomCheckBbsAccess(const uint8_t* pub, bool session_authed, bool is_sysop, bool write);
+  bbs::RoomPostResult roomAuthBbs(const uint8_t* pub, const char* pw, uint32_t now_secs);
+  int roomCopyPosts(uint32_t since_ts, int page, int per_page, bbs::RoomPostView* out, int& total_out);
+  bbs::RoomPostResult roomPostFromBbs(const uint8_t* pub, const char* text, uint32_t& out_ts);
+#endif
+private:
   int bbsSearchPeersByHash(const uint8_t* hash);
   void bbsGetPeerSharedSecret(uint8_t* dest_secret, int peer_idx);
   void bbsOnPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len);

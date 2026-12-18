@@ -81,8 +81,8 @@ void formatB1Reply(char* reply, size_t cap, const char* status, const char* seq,
 }  // namespace
 
 BbsEngine::BbsEngine()
-	: _store(nullptr), _cfg(nullptr), _reply_tokens(GLOBAL_REPLY_BURST), _reply_refill_at(0),
-	  _global_fails(0), _global_fail_start(0)
+	: _store(nullptr), _cfg(nullptr), _room_bridge(nullptr), _reply_tokens(GLOBAL_REPLY_BURST),
+	  _reply_refill_at(0), _global_fails(0), _global_fail_start(0)
 {
 	for (int i = 0; i < MAX_SESSIONS; i++) {
 		_sessions[i].clear();
@@ -107,7 +107,10 @@ void BbsEngine::begin(BbsStore* store, const Config* cfg)
 
 void BbsEngine::revokeSessions()
 {
-	for (auto& session : _sessions) session.authed_private = 0;
+	for (auto& session : _sessions) {
+		session.authed_private = 0;
+		session.room_authed = 0;
+	}
 }
 
 bool BbsEngine::admitMessage(uint32_t now_secs)
@@ -689,6 +692,99 @@ void BbsEngine::renderWho(Session& s, const UserRecord& u, uint16_t page, char* 
 	finishReply(reply, cap, used);
 }
 
+static void formatHexPrefix(const uint8_t* pub, size_t bytes, char* out, size_t cap)
+{
+	static constexpr char kHex[] = "0123456789abcdef";
+	size_t w = 0;
+	for (size_t i = 0; i < bytes && w + 2 < cap; i++) {
+		out[w++] = kHex[pub[i] >> 4];
+		out[w++] = kHex[pub[i] & 0x0f];
+	}
+	if (cap > 0) out[w] = '\0';
+}
+
+static const char* roomAccessShort(uint8_t access)
+{
+	if (access == ACCESS_READ_ONLY) return "ro";
+	if (access == ACCESS_PRIVATE) return "priv";
+	return "open";
+}
+
+void BbsEngine::renderRoom(Session& s, const UserRecord& u, bool is_sysop, uint16_t page,
+			   char* reply, size_t cap)
+{
+	RoomInfo info{};
+	if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+		safeFormat(reply, cap, tr(u.lang, STR_ROOM_OFF));
+		return;
+	}
+	if (!_room_bridge->canRead(u.pubkey, s.room_authed != 0, is_sysop)) {
+		safeFormat(reply, cap, tr(u.lang, STR_ROOM_AUTH));
+		return;
+	}
+	if (page < 1) page = 1;
+	RoomPostView posts[2];
+	int total = 0;
+	int got = _room_bridge->listPosts(0, page, 2, posts, total);
+	int total_pages = total > 0 ? (total + 1) / 2 : 1;
+	if (page > total_pages) {
+		page = (uint16_t)total_pages;
+		got = _room_bridge->listPosts(0, page, 2, posts, total);
+	}
+	s.menu_state = MENU_ROOM;
+	s.page = page;
+
+	if (got <= 0) {
+		int n = snprintf(reply, cap, "[%s] %s", info.name, tr(u.lang, STR_ROOM_EMPTY));
+		finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
+		return;
+	}
+	int n = snprintf(reply, cap, "[%s %d/%d]\n", info.name, (int)page, total_pages);
+	size_t used = n < 0 ? 0 : (size_t)n;
+	for (int i = 0; i < got; i++) {
+		char txt[44];
+		copyText(posts[i].text, txt, sizeof(txt));
+		char line[76];
+		int l = snprintf(line, sizeof(line), "@%s: %s\n", posts[i].author_name, txt);
+		appendItem(reply, cap, used, line, l, sizeof(line));
+	}
+	finishReply(reply, cap, used);
+}
+
+void BbsEngine::renderRooms(const UserRecord& u, uint32_t now_secs, char* reply, size_t cap)
+{
+	RoomInfo local{};
+	const bool has_local = _room_bridge && _room_bridge->getInfo(local) && local.available;
+	RoomDirEntry entries[3];
+	int remote_tot = 0;
+	int got = _room_bridge ? _room_bridge->listKnownRooms(1, 3, entries, remote_tot) : 0;
+
+	if (!has_local && got <= 0) {
+		safeFormat(reply, cap, tr(u.lang, STR_ROOMS_EMPTY));
+		return;
+	}
+	int n = snprintf(reply, cap, "Rooms (%d):\n", (has_local ? 1 : 0) + remote_tot);
+	size_t used = n < 0 ? 0 : (size_t)n;
+	if (has_local) {
+		char pk[9];
+		formatHexPrefix(local.pubkey, 4, pk, sizeof(pk));
+		char line[48];
+		int l = snprintf(line, sizeof(line), "*%s [%s]\n", local.name, pk);
+		appendItem(reply, cap, used, line, l, sizeof(line));
+	}
+	for (int i = 0; i < got; i++) {
+		char pk[9];
+		formatHexPrefix(entries[i].pubkey, 4, pk, sizeof(pk));
+		uint32_t age_m = (now_secs >= entries[i].last_heard)
+				 ? (now_secs - entries[i].last_heard) / 60 : 0;
+		char line[48];
+		int l = snprintf(line, sizeof(line), "%s [%s] %uh %um\n",
+				 entries[i].name, pk, (unsigned)entries[i].hops, (unsigned)age_m);
+		appendItem(reply, cap, used, line, l, sizeof(line));
+	}
+	finishReply(reply, cap, used);
+}
+
 /* ── SysOp DM Commands ──────────────────────────────────────────────── */
 
 bool BbsEngine::handleSysOpText(UserRecord& u, uint32_t now_secs, const char* args,
@@ -867,6 +963,9 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 #endif
 		case MENU_WHO:
 			renderWho(s, u, pg, reply, cap);
+			return;
+		case MENU_ROOM:
+			renderRoom(s, u, is_sysop, pg, reply, cap);
 			return;
 #ifdef CONFIG_ZEPHCORE_REPEATER_BBS_FEEDS
 		case MENU_NEWS: {
@@ -1139,6 +1238,96 @@ void BbsEngine::handleText(Session& s, UserRecord& u, int user_idx, uint32_t now
 		const char* arg = skipSpaces(input + 4);
 		if (arg[0]) parseU32(arg, pg);
 		renderWho(s, u, (uint16_t)pg, reply, cap);
+		return;
+	}
+	if (startsWithCi(input, "/rooms")) {
+		renderRooms(u, now_secs, reply, cap);
+		return;
+	}
+	if (startsWithCi(input, "/say ")) {
+		const char* text = skipSpaces(input + 5);
+		RoomInfo info{};
+		if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+			safeFormat(reply, cap, tr(u.lang, STR_ROOM_OFF));
+			return;
+		}
+		if (!_room_bridge->canPost(u.pubkey, s.room_authed != 0, is_sysop)) {
+			safeFormat(reply, cap, tr(u.lang, info.access == ACCESS_PRIVATE ? STR_ROOM_AUTH : STR_ROOM_RO));
+			return;
+		}
+		uint32_t out_ts = 0;
+		switch (_room_bridge->post(u.pubkey, u.handle, text, out_ts)) {
+		case RoomPostResult::Ok:
+			safeFormat(reply, cap, tr(u.lang, STR_ROOM_POST_OK));
+			break;
+		case RoomPostResult::RateLimited:
+			safeFormat(reply, cap, tr(u.lang, STR_RATE_LIMIT));
+			break;
+		case RoomPostResult::ReadOnly:
+			safeFormat(reply, cap, tr(u.lang, STR_ROOM_RO));
+			break;
+		case RoomPostResult::AuthRequired:
+			safeFormat(reply, cap, tr(u.lang, STR_ROOM_AUTH));
+			break;
+		default:
+			safeFormat(reply, cap, tr(u.lang, STR_BAD_CMD));
+			break;
+		}
+		return;
+	}
+	if (strcmp(input, "/room") == 0 || startsWithCi(input, "/room ")) {
+		const char* arg = startsWithCi(input, "/room ") ? skipSpaces(input + 6) : "";
+		if (startsWithCi(arg, "pass ")) {
+			if (!_room_bridge) {
+				safeFormat(reply, cap, tr(u.lang, STR_ROOM_OFF));
+				return;
+			}
+			const RoomPostResult res = _room_bridge->authenticate(u.pubkey, skipSpaces(arg + 5), now_secs);
+			if (res == RoomPostResult::Ok) {
+				s.room_authed = 1;
+				safeFormat(reply, cap, tr(u.lang, STR_PASS_OK));
+			} else if (res == RoomPostResult::RoomOff) {
+				safeFormat(reply, cap, tr(u.lang, STR_ROOM_OFF));
+			} else if (res == RoomPostResult::RateLimited) {
+				safeFormat(reply, cap, tr(u.lang, STR_RATE_LIMIT));
+			} else {
+				safeFormat(reply, cap, tr(u.lang, STR_PASS_BAD));
+			}
+			return;
+		}
+		if (strcmp(arg, "info") == 0) {
+			RoomInfo info{};
+			if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+				safeFormat(reply, cap, tr(u.lang, STR_ROOM_OFF));
+				return;
+			}
+			char pk[13];
+			formatHexPrefix(info.pubkey, 6, pk, sizeof(pk));
+			int n = snprintf(reply, cap, "%s [%s] pk=%s posts=%u cli=%u",
+					 info.name, roomAccessShort(info.access), pk,
+					 (unsigned)info.post_count, (unsigned)info.client_count);
+			finishReply(reply, cap, n < 0 ? 0 : (size_t)n);
+			return;
+		}
+		if (startsWithCi(arg, "post ")) {
+			const char* text = skipSpaces(arg + 5);
+			RoomInfo info{};
+			if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+				safeFormat(reply, cap, tr(u.lang, STR_ROOM_OFF));
+				return;
+			}
+			if (!_room_bridge->canPost(u.pubkey, s.room_authed != 0, is_sysop)) {
+				safeFormat(reply, cap, tr(u.lang, info.access == ACCESS_PRIVATE ? STR_ROOM_AUTH : STR_ROOM_RO));
+				return;
+			}
+			uint32_t out_ts = 0;
+			safeFormat(reply, cap, _room_bridge->post(u.pubkey, u.handle, text, out_ts) == RoomPostResult::Ok
+					       ? tr(u.lang, STR_ROOM_POST_OK) : tr(u.lang, STR_BAD_CMD));
+			return;
+		}
+		uint32_t pg = 1;
+		if (arg[0]) parseU32(arg, pg);
+		renderRoom(s, u, is_sysop, (uint16_t)pg, reply, cap);
 		return;
 	}
 	if (startsWithCi(input, "/nick ")) {
@@ -1534,11 +1723,22 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 #endif
 		char motd_clean[44];
 		copyField(_cfg->motd, motd_clean, sizeof(motd_clean));
-		char payload[128];
+		RoomInfo rinfo{};
+		const bool has_rm = _room_bridge && _room_bridge->getInfo(rinfo) && rinfo.available;
+		char rm_extra[36] = "";
+		if (has_rm) {
+			char rpk[13];
+			formatHexPrefix(rinfo.pubkey, 6, rpk, sizeof(rpk));
+			snprintf(rm_extra, sizeof(rm_extra), ";rm=%s;rmpk=%s",
+				 roomAccessShort(rinfo.access), rpk);
+		} else {
+			snprintf(rm_extra, sizeof(rm_extra), ";rm=0");
+		}
+		char payload[168];
 		snprintf(payload, sizeof(payload),
-			 "v=1;lang=%s;acc=%s;mail=%u;turn=%u;b=%d;n=%s;m=%s",
+			 "v=1;lang=%s;acc=%s;mail=%u;turn=%u;b=%d%s;n=%s;m=%s",
 			 langName(u.lang), accessName(_cfg->access), (unsigned)unread,
-			 (unsigned)turns, _store->countBoards(), u.handle, motd_clean);
+			 (unsigned)turns, _store->countBoards(), rm_extra, u.handle, motd_clean);
 		formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
 		return;
 	}
@@ -1741,6 +1941,45 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			return;
 		}
 #endif
+		if (strcmp(what, "rooms") == 0) {
+			RoomInfo local{};
+			const bool has_local = _room_bridge && _room_bridge->getInfo(local) && local.available;
+			RoomDirEntry entries[MAX_KNOWN_ROOMS];
+			int remote_tot = 0;
+			int remote_got = _room_bridge ? _room_bridge->listKnownRooms(1, MAX_KNOWN_ROOMS, entries, remote_tot) : 0;
+			int total = (has_local ? 1 : 0) + remote_got;
+			int total_pages = total > 0 ? (total + 2) / 3 : 1;
+			if (pg < 1) pg = 1;
+			if ((int)pg > total_pages) pg = (uint32_t)total_pages;
+			int start = (int)(pg - 1) * 3;
+			int end = start + 3;
+			for (int idx = start; idx < end && idx < total; idx++) {
+				char pk[13];
+				char name_clean[ROOM_NAME_MAX + 1];
+				char kind = 'R';
+				uint32_t age_s = 0;
+				uint8_t hops = 0;
+				if (has_local && idx == 0) {
+					kind = 'L';
+					formatHexPrefix(local.pubkey, 6, pk, sizeof(pk));
+					copyField(local.name, name_clean, sizeof(name_clean));
+				} else {
+					const RoomDirEntry& e = entries[idx - (has_local ? 1 : 0)];
+					formatHexPrefix(e.pubkey, 6, pk, sizeof(pk));
+					copyField(e.name, name_clean, sizeof(name_clean));
+					age_s = (now_secs >= e.last_heard) ? (now_secs - e.last_heard) : 0;
+					hops = e.hops;
+				}
+				char item[64];
+				int l = snprintf(item, sizeof(item), "%s%c:%s:%s:%u:%u",
+						 used ? "|" : "", kind, pk, name_clean,
+						 (unsigned)age_s, (unsigned)hops);
+				appendItem(payload, sizeof(payload), used, item, l, sizeof(item));
+			}
+			payload[used] = '\0';
+			formatB1Reply(reply, cap, "OK", seq, (int)pg, total_pages, payload);
+			return;
+		}
 		formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_LIST");
 		return;
 	}
@@ -2519,6 +2758,115 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		return;
 	}
 #endif
+
+	if (strcmp(cmd, "ROOM_INFO") == 0) {
+		RoomInfo info{};
+		if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+			formatB1Reply(reply, cap, "OK", seq, 1, 1, "on=0");
+			return;
+		}
+		char pk[13], name_clean[ROOM_NAME_MAX + 1];
+		formatHexPrefix(info.pubkey, 6, pk, sizeof(pk));
+		copyField(info.name, name_clean, sizeof(name_clean));
+		const bool rd = _room_bridge->canRead(u.pubkey, s.room_authed != 0, is_sysop);
+		const bool wr = _room_bridge->canPost(u.pubkey, s.room_authed != 0, is_sysop);
+		char payload[136];
+		snprintf(payload, sizeof(payload),
+			 "on=1;acc=%s;rd=%d;wr=%d;n=%s;pk=%s;cnt=%u;cl=%u",
+			 roomAccessShort(info.access), rd ? 1 : 0, wr ? 1 : 0, name_clean, pk,
+			 (unsigned)info.post_count, (unsigned)info.client_count);
+		formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
+		return;
+	}
+
+	if (strcmp(cmd, "ROOM_AUTH") == 0) {
+		if (!_room_bridge) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_OFF");
+			return;
+		}
+		char pw[20];
+		nextColonField(p, pw, sizeof(pw));
+		const RoomPostResult res = _room_bridge->authenticate(u.pubkey, pw, now_secs);
+		if (res == RoomPostResult::Ok) {
+			s.room_authed = 1;
+			formatB1Reply(reply, cap, "OK", seq, 1, 1, "authed=1");
+		} else if (res == RoomPostResult::RoomOff) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_OFF");
+		} else if (res == RoomPostResult::RateLimited) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "RATE_LIMIT");
+		} else {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_PASS");
+		}
+		return;
+	}
+
+	if (strcmp(cmd, "ROOM_READ") == 0) {
+		RoomInfo info{};
+		if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_OFF");
+			return;
+		}
+		if (!_room_bridge->canRead(u.pubkey, s.room_authed != 0, is_sysop)) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_AUTH");
+			return;
+		}
+		char arg[20];
+		nextColonField(p, arg, sizeof(arg));
+		uint32_t since_ts = 0, pg = 1;
+		if (strncmp(arg, "s=", 2) == 0) {
+			parseU32(arg + 2, since_ts);
+		} else if (arg[0]) {
+			parseU32(arg, pg);
+			if (pg < 1) pg = 1;
+		}
+		RoomPostView posts[2];
+		int total = 0;
+		int got = _room_bridge->listPosts(since_ts, (int)pg, 2, posts, total);
+		int total_pages = total > 0 ? (total + 1) / 2 : 1;
+		char payload[136] = "";
+		size_t used = 0;
+		for (int i = 0; i < got; i++) {
+			char txt[44], auth[HANDLE_MAX + 1];
+			copyField(posts[i].text, txt, sizeof(txt));
+			copyField(posts[i].author_name, auth, sizeof(auth));
+			char item[80];
+			int l = snprintf(item, sizeof(item), "%s%u@%s:%s",
+					 used ? "|" : "", (unsigned)posts[i].timestamp, auth, txt);
+			appendItem(payload, sizeof(payload), used, item, l, sizeof(item));
+		}
+		payload[used] = '\0';
+		formatB1Reply(reply, cap, "OK", seq, (int)pg, total_pages, payload);
+		return;
+	}
+
+	if (strcmp(cmd, "ROOM_POST") == 0) {
+		RoomInfo info{};
+		if (!_room_bridge || !_room_bridge->getInfo(info) || !info.available) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_OFF");
+			return;
+		}
+		if (!_room_bridge->canPost(u.pubkey, s.room_authed != 0, is_sysop)) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0,
+				       info.access == ACCESS_PRIVATE ? "ROOM_AUTH" : "ROOM_RO");
+			return;
+		}
+		uint32_t out_ts = 0;
+		const RoomPostResult res = _room_bridge->post(u.pubkey, u.handle, p, out_ts);
+		if (res == RoomPostResult::Ok) {
+			char payload[24];
+			snprintf(payload, sizeof(payload), "ts=%u", (unsigned)out_ts);
+			formatB1Reply(reply, cap, "OK", seq, 1, 1, payload);
+		} else if (res == RoomPostResult::RateLimited) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "RATE_LIMIT");
+		} else if (res == RoomPostResult::ReadOnly) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_RO");
+		} else if (res == RoomPostResult::AuthRequired) {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "ROOM_AUTH");
+		} else {
+			formatB1Reply(reply, cap, "ERR", seq, 0, 0, "BAD_TEXT");
+		}
+		return;
+	}
 
 	formatB1Reply(reply, cap, "ERR", seq, 0, 0, "UNKNOWN_CMD");
 }

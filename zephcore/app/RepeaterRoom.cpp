@@ -1074,3 +1074,159 @@ bool RepeaterMesh::roomHandleCommand(uint32_t sender_timestamp, const char *comm
 	snprintf(reply, cap, "Error: unknown command %s", command);
 	return true;
 }
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+
+bool RepeaterMesh::roomGetBridgeInfo(bbs::RoomInfo &out) const
+{
+	out = {};
+	if (!_prefs.vroom.enabled || !_room_id_loaded) {
+		return false;
+	}
+	out.available = true;
+	out.access = _prefs.vroom.access;
+	memcpy(out.pubkey, _room_id.pub_key, PUB_KEY_SIZE);
+	vroom::formatRoomName(_prefs.node_name, _prefs.vroom.access, out.name, sizeof(out.name));
+	uint16_t cnt = 0;
+	for (int k = 0; k < MAX_UNSYNCED_POSTS; k++) {
+		if (_room_posts[k].post_timestamp != 0) {
+			cnt++;
+		}
+	}
+	out.post_count = cnt;
+	out.client_count = (uint16_t)_room_acl.getNumClients();
+	return true;
+}
+
+bool RepeaterMesh::roomCheckBbsAccess(const uint8_t *pub, bool session_authed, bool is_sysop, bool write)
+{
+	if (!_prefs.vroom.enabled || !_room_id_loaded) {
+		return false;
+	}
+	if (is_sysop) {
+		return true;
+	}
+	ClientInfo *c = pub ? _room_acl.getClient(pub, PUB_KEY_SIZE) : nullptr;
+	if (c && c->isAdmin()) {
+		return true;
+	}
+	if (_prefs.vroom.access == vroom::ACCESS_OPEN) {
+		return true;
+	}
+	if (_prefs.vroom.access == vroom::ACCESS_READ_ONLY) {
+		return !write || session_authed || (c && vroom::canPost(c->permissions));
+	}
+	return session_authed || (c && (c->permissions & PERM_ACL_ROLE_MASK) != PERM_ACL_GUEST);
+}
+
+bbs::RoomPostResult RepeaterMesh::roomAuthBbs(const uint8_t *pub, const char *pw, uint32_t now_secs)
+{
+	(void)pub;
+	if (!_prefs.vroom.enabled || !_room_id_loaded) {
+		return bbs::RoomPostResult::RoomOff;
+	}
+	uint32_t rtc_now = getRTCClock() ? getRTCClock()->getCurrentTime() : now_secs;
+	if (_room_login_fail_limiter.blocked(rtc_now)) {
+		return bbs::RoomPostResult::RateLimited;
+	}
+	uint8_t received[sizeof(_prefs.vroom.password)] = {0};
+	uint8_t room_pw[sizeof(_prefs.vroom.password)] = {0};
+	if (pw) {
+		size_t r_len = strnlen(pw, sizeof(received) - 1);
+		memcpy(received, pw, r_len);
+	}
+	memcpy(room_pw, _prefs.vroom.password, strnlen(_prefs.vroom.password, sizeof(room_pw) - 1));
+	bool match = _prefs.vroom.password[0] != '\0' &&
+		     mesh::Utils::constantTimeEqual(received, room_pw, sizeof(received));
+	if (!match) {
+		if (!_room_login_fail_limiter.allow(rtc_now)) {
+			return bbs::RoomPostResult::RateLimited;
+		}
+		return bbs::RoomPostResult::AuthRequired;
+	}
+	return bbs::RoomPostResult::Ok;
+}
+
+int RepeaterMesh::roomCopyPosts(uint32_t since_ts, int page, int per_page,
+				bbs::RoomPostView *out, int &total_out)
+{
+	total_out = 0;
+	if (!_prefs.vroom.enabled || !_room_id_loaded || !out || per_page <= 0) {
+		return 0;
+	}
+	int idxs[MAX_UNSYNCED_POSTS];
+	int count = 0;
+	for (int k = 0; k < MAX_UNSYNCED_POSTS; k++) {
+		if (_room_posts[k].post_timestamp == 0) continue;
+		if (since_ts > 0 && _room_posts[k].post_timestamp <= since_ts) continue;
+		idxs[count++] = k;
+	}
+	total_out = count;
+	if (count == 0) {
+		return 0;
+	}
+	/* Sort chronological ascending when polling since_ts, newest-first when paging. */
+	for (int i = 0; i < count - 1; i++) {
+		for (int j = i + 1; j < count; j++) {
+			bool swap_it = since_ts > 0
+				? (_room_posts[idxs[j]].post_timestamp < _room_posts[idxs[i]].post_timestamp)
+				: (_room_posts[idxs[j]].post_timestamp > _room_posts[idxs[i]].post_timestamp);
+			if (swap_it) {
+				int tmp = idxs[i];
+				idxs[i] = idxs[j];
+				idxs[j] = tmp;
+			}
+		}
+	}
+	int start = (since_ts > 0) ? 0 : ((page > 1 ? page - 1 : 0) * per_page);
+	if (start >= count) {
+		return 0;
+	}
+	int got = 0;
+	for (int i = start; i < count && got < per_page; i++) {
+		const RoomPostInfo &p = _room_posts[idxs[i]];
+		bbs::RoomPostView &v = out[got++];
+		v.timestamp = p.post_timestamp;
+		memcpy(v.author_prefix, p.author.pub_key, 4);
+		int uidx = _bbs_store.findUserByPubKey(p.author.pub_key);
+		const bbs::UserRecord *ur = uidx >= 0 ? _bbs_store.getUser(uidx) : nullptr;
+		if (ur && ur->handle[0]) {
+			snprintf(v.author_name, sizeof(v.author_name), "%s", ur->handle);
+		} else if (p.author.matches(_room_id)) {
+			snprintf(v.author_name, sizeof(v.author_name), "Room");
+		} else {
+			int pidx = bbsFindPeer(p.author.pub_key);
+			if (pidx >= 0 && _bbs_peers[pidx].name[0]) {
+				snprintf(v.author_name, sizeof(v.author_name), "%s", _bbs_peers[pidx].name);
+			} else {
+				snprintf(v.author_name, sizeof(v.author_name), "%02x%02x%02x%02x",
+					 p.author.pub_key[0], p.author.pub_key[1],
+					 p.author.pub_key[2], p.author.pub_key[3]);
+			}
+		}
+		snprintf(v.text, sizeof(v.text), "%s", p.text);
+	}
+	return got;
+}
+
+bbs::RoomPostResult RepeaterMesh::roomPostFromBbs(const uint8_t *pub, const char *text, uint32_t &out_ts)
+{
+	out_ts = 0;
+	if (!_prefs.vroom.enabled || !_room_id_loaded) {
+		return bbs::RoomPostResult::RoomOff;
+	}
+	if (!pub || !text || !text[0]) {
+		return bbs::RoomPostResult::InvalidText;
+	}
+	const size_t len = strnlen(text, MAX_POST_TEXT_LEN + 1);
+	if (!StrHelper::isTextThenPadding(text, len, true)) {
+		return bbs::RoomPostResult::InvalidText;
+	}
+	mesh::Identity author(pub);
+	roomAddPost(author, text);
+	int last = (_room_next_post_idx + MAX_UNSYNCED_POSTS - 1) % MAX_UNSYNCED_POSTS;
+	out_ts = _room_posts[last].post_timestamp;
+	return bbs::RoomPostResult::Ok;
+}
+
+#endif /* CONFIG_ZEPHCORE_REPEATER_BBS */

@@ -95,6 +95,29 @@ bool CompanionMesh::bbsModemAwaiting() const
 	       k_uptime_get() < _bbs_answer_by;
 }
 
+void CompanionMesh::bbsModemTrackRoom(const uint8_t pk6[6])
+{
+	if (bbsModemHasRoom(pk6)) {
+		return;
+	}
+	if (_bbs_room_count < BBS_MAX_ROOM_PEERS) {
+		memcpy(_bbs_room_peers[_bbs_room_count++], pk6, 6);
+	} else {
+		memmove(_bbs_room_peers[0], _bbs_room_peers[1], (BBS_MAX_ROOM_PEERS - 1) * 6);
+		memcpy(_bbs_room_peers[BBS_MAX_ROOM_PEERS - 1], pk6, 6);
+	}
+}
+
+bool CompanionMesh::bbsModemHasRoom(const uint8_t pk6[6]) const
+{
+	for (uint8_t i = 0; i < _bbs_room_count; i++) {
+		if (memcmp(_bbs_room_peers[i], pk6, 6) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* Calls the handlers directly: handleCmdFrame() would also reach the v-contact's
  * local CLI. */
 void CompanionMesh::bbsModemCommand(uint32_t session, const uint8_t *data, size_t len)
@@ -104,19 +127,27 @@ void CompanionMesh::bbsModemCommand(uint32_t session, const uint8_t *data, size_
 		_bbs_pending = {};
 		_bbs_trace_tag = 0;
 		_bbs_cli_waiting = false;
+		_bbs_room_count = 0;
 	}
 	bbsModemEnter(session);
+	bool room_text = false;
 	if (!bbs::isTunnelAllowed(data, len)) {
-		writeErrFrame(ERR_UNSUPPORTED);
-		bbsModemLeave();
-		return;
+		if (data && len >= 14 && data[0] == CMD_SEND_TXT_MSG && data[1] == TXT_TYPE_PLAIN) {
+			ContactInfo *c = lookupContactByPubKey(&data[7], 6);
+			room_text = c && bbs::isRoomTextTunnelAllowed(data, len, c->type);
+		}
+		if (!room_text) {
+			writeErrFrame(ERR_UNSUPPORTED);
+			bbsModemLeave();
+			return;
+		}
 	}
 	if (data[0] != CMD_SEND_SELF_ADVERT) {
 		_bbs_answer_by = k_uptime_get() + BBS_ANSWER_WAIT_MS;
 	}
 	switch (data[0]) {
 	case CMD_SEND_TXT_MSG:
-		if (len >= 13) {
+		if (!room_text && len >= 13) {
 			memcpy(_bbs_cli_peer, &data[7], sizeof(_bbs_cli_peer));
 			_bbs_cli_waiting = true;
 		}
@@ -132,6 +163,12 @@ void CompanionMesh::bbsModemCommand(uint32_t session, const uint8_t *data, size_
 		handleCmdSendSelfAdvert(data, len);
 		break;
 	case CMD_SEND_LOGIN:
+		if (len >= 1 + PUB_KEY_SIZE) {
+			ContactInfo *c = lookupContactByPubKey(&data[1], PUB_KEY_SIZE);
+			if (c && c->type == ADV_TYPE_ROOM) {
+				bbsModemTrackRoom(c->id.pub_key);
+			}
+		}
 		handleCmdSendLogin(data, len);
 		break;
 	case CMD_SEND_STATUS_REQ:
@@ -164,6 +201,24 @@ bool CompanionMesh::bbsModemTakeTrace(uint32_t tag, const uint8_t *frame, size_t
 	}
 	_bbs_trace_tag = 0;
 	bbsModemSend(_bbs_owner, frame, len);
+	return true;
+}
+
+bool CompanionMesh::bbsModemTakeSignedMessage(const ContactInfo &contact, mesh::Packet *pkt,
+					      uint32_t sender_timestamp,
+					      const uint8_t *sender_prefix, const char *text)
+{
+	(void)pkt;
+	if (!_bbs_owner || _bbs_owner != zephcore_ble_bbs_session() ||
+	    !sender_prefix || !text || !bbsModemHasRoom(contact.id.pub_key)) {
+		return false;
+	}
+	uint8_t frame[MAX_FRAME_SIZE - 1];
+	const size_t len = bbs::encodeSignedMsg(frame, sizeof(frame), contact.id.pub_key,
+						sender_timestamp, sender_prefix, text);
+	if (len) {
+		bbsModemSend(_bbs_owner, frame, len);
+	}
 	return true;
 }
 

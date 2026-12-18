@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "../../app/CompanionProtocol.h"
+#include "../AdvertDataHelpers.h"
 #include "../TxtDataHelpers.h"
 
 namespace bbs {
@@ -24,8 +25,9 @@ enum ModemOpcode : uint8_t {
 	MODEM_EVT_COMPANION     = 0x85, /* [0x85][companion reply or push frame] */
 };
 
-/* Last byte of MODEM_EVT_SELF_INFO: the modem takes MODEM_CMD_COMPANION. */
+/* Last byte of MODEM_EVT_SELF_INFO: capabilities supported by the modem. */
 static constexpr uint8_t MODEM_CAP_COMPANION = 0x01;
+static constexpr uint8_t MODEM_CAP_ROOM      = 0x02;
 /* Second byte of MODEM_CMD_LIST_CONTACTS: each contact as a full record in MODEM_EVT_COMPANION. */
 static constexpr uint8_t MODEM_CONTACTS_FULL = 0x01;
 
@@ -104,7 +106,7 @@ inline size_t encodeSelfInfo(uint8_t *out, size_t cap,
 	if (nlen > 0) {
 		memcpy(out + 8, name, nlen);
 	}
-	out[8 + nlen] = MODEM_CAP_COMPANION;
+	out[8 + nlen] = MODEM_CAP_COMPANION | MODEM_CAP_ROOM;
 	return 9 + nlen;
 }
 
@@ -227,6 +229,35 @@ inline bool isTunnelAllowed(const uint8_t *frame, size_t len)
 	default:
 		return false;
 	}
+}
+
+/* True for plain-text room messages tunneled through MODEM_CMD_COMPANION. */
+inline bool isRoomTextTunnelAllowed(const uint8_t *frame, size_t len, uint8_t contact_type)
+{
+	return frame && len >= 14 && frame[0] == CMD_SEND_TXT_MSG &&
+	       frame[1] == TXT_TYPE_PLAIN && contact_type == ADV_TYPE_ROOM;
+}
+
+/* Signed room post in V2 message frame:
+ * [0x07][pubkey6][path_len=0xFF][TXT_TYPE_SIGNED_PLAIN][ts_le4][sender_prefix(4)][text...] */
+inline size_t encodeSignedMsg(uint8_t *out, size_t cap, const uint8_t pubkey6[6],
+			      uint32_t timestamp, const uint8_t sender_prefix[4], const char *text)
+{
+	if (!out || !pubkey6 || !sender_prefix || !text || cap < 17) {
+		return 0;
+	}
+	out[0] = PACKET_CONTACT_MSG_RECV;
+	memcpy(out + 1, pubkey6, 6);
+	out[7] = 0xff;
+	out[8] = TXT_TYPE_SIGNED_PLAIN;
+	putLe32(out + 9, timestamp);
+	memcpy(out + 13, sender_prefix, 4);
+	size_t tlen = strlen(text);
+	if (tlen > cap - 17) {
+		tlen = cap - 17;
+	}
+	memcpy(out + 17, text, tlen);
+	return 17 + tlen;
 }
 
 /* [0x85][companion frame...], the frame clipped to what fits. */

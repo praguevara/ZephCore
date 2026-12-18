@@ -458,6 +458,91 @@ static bool bbsMillisPassed(uint32_t target)
 
 RepeaterMesh::BbsRam RepeaterMesh::_bbs_ram ZTC_BBS_EXT_RAM;
 
+namespace {
+
+class ZephyrBbsRoomBridge final : public bbs::RoomBridge {
+public:
+	RepeaterMesh *mesh = nullptr;
+
+	bool getInfo(bbs::RoomInfo &out) const override
+	{
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+		return mesh && mesh->roomGetBridgeInfo(out);
+#else
+		out = {};
+		return false;
+#endif
+	}
+
+	bool canRead(const uint8_t *pub, bool session_authed, bool is_sysop) const override
+	{
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+		return mesh && mesh->roomCheckBbsAccess(pub, session_authed, is_sysop, false);
+#else
+		(void)pub; (void)session_authed; (void)is_sysop;
+		return false;
+#endif
+	}
+
+	bool canPost(const uint8_t *pub, bool session_authed, bool is_sysop) const override
+	{
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+		return mesh && mesh->roomCheckBbsAccess(pub, session_authed, is_sysop, true);
+#else
+		(void)pub; (void)session_authed; (void)is_sysop;
+		return false;
+#endif
+	}
+
+	bbs::RoomPostResult authenticate(const uint8_t *pub, const char *password,
+					   uint32_t now_secs) override
+	{
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+		return mesh ? mesh->roomAuthBbs(pub, password, now_secs)
+			    : bbs::RoomPostResult::RoomOff;
+#else
+		(void)pub; (void)password; (void)now_secs;
+		return bbs::RoomPostResult::RoomOff;
+#endif
+	}
+
+	int listPosts(uint32_t since_ts, int page, int per_page,
+		      bbs::RoomPostView *out, int &total_out) const override
+	{
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+		return mesh ? mesh->roomCopyPosts(since_ts, page, per_page, out, total_out) : 0;
+#else
+		(void)since_ts; (void)page; (void)per_page; (void)out;
+		total_out = 0;
+		return 0;
+#endif
+	}
+
+	bbs::RoomPostResult post(const uint8_t *pub, const char *handle, const char *text,
+				 uint32_t &out_ts) override
+	{
+		(void)handle;
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+		return mesh ? mesh->roomPostFromBbs(pub, text, out_ts)
+			    : bbs::RoomPostResult::RoomOff;
+#else
+		(void)pub; (void)text;
+		out_ts = 0;
+		return bbs::RoomPostResult::RoomOff;
+#endif
+	}
+
+	int listKnownRooms(int page, int per_page, bbs::RoomDirEntry *out,
+			   int &total_out) const override
+	{
+		return mesh ? mesh->bbsListKnownRooms(page, per_page, out, total_out) : 0;
+	}
+};
+
+ZephyrBbsRoomBridge s_room_bridge;
+
+}  // namespace
+
 const mesh::LocalIdentity *RepeaterMesh::getSecondaryIdentity(int slot) const
 {
 	if (slot == BBS_SEC_SLOT) {
@@ -612,6 +697,7 @@ bool RepeaterMesh::bbsBegin()
 		_bbs_peers[i].last_timestamp = 0;
 		_bbs_peers[i].last_activity = 0;
 	}
+	memset(_bbs_ram.rooms, 0, sizeof(_bbs_ram.rooms));
 
 	if (_prefs.bbs.reset_pending) {
 		_bbs_state = "repeat-reset";
@@ -644,6 +730,8 @@ bool RepeaterMesh::bbsBegin()
 		return false;
 	}
 	_bbs_engine.begin(&_bbs_store, &_prefs.bbs);
+	s_room_bridge.mesh = this;
+	_bbs_engine.setRoomBridge(&s_room_bridge);
 	bbsSyncPeersFromStore();
 	_bbs_running = true;
 	_bbs_state = "online";
@@ -768,6 +856,103 @@ void RepeaterMesh::bbsOnChatAdvert(const mesh::Identity &id, const char *name)
 		memcpy(_bbs_peers[idx].name, name, n);
 		_bbs_peers[idx].name[n] = '\0';
 	}
+}
+
+void RepeaterMesh::bbsOnRoomAdvert(const mesh::Identity &id, const char *name,
+				   int8_t snr_x4, uint8_t hops)
+{
+	if (!_bbs_running) {
+		return;
+	}
+	if (id.matches(self_id) || id.matches(_bbs_id)) {
+		return;
+	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+	if (_room_id_loaded && id.matches(_room_id)) {
+		return;
+	}
+#endif
+	uint32_t now = getRTCClock()->getCurrentTime();
+	int free_idx = -1;
+	int oldest_idx = 0;
+	for (size_t i = 0; i < bbs::MAX_KNOWN_ROOMS; i++) {
+		BbsKnownRoom &r = _bbs_ram.rooms[i];
+		if (r.valid && memcmp(r.pubkey, id.pub_key, PUB_KEY_SIZE) == 0) {
+			r.last_heard = now;
+			r.snr_x4 = snr_x4;
+			r.hops = hops;
+			if (name && name[0]) {
+				const size_t n = zcmd::utf8Cut(name, bbs::ROOM_NAME_MAX);
+				memcpy(r.name, name, n);
+				r.name[n] = '\0';
+			}
+			return;
+		}
+		if (!r.valid && free_idx < 0) {
+			free_idx = (int)i;
+		} else if (r.valid && r.last_heard < _bbs_ram.rooms[oldest_idx].last_heard) {
+			oldest_idx = (int)i;
+		}
+	}
+	int slot = free_idx >= 0 ? free_idx : oldest_idx;
+	BbsKnownRoom &dst = _bbs_ram.rooms[slot];
+	dst.valid = true;
+	memcpy(dst.pubkey, id.pub_key, PUB_KEY_SIZE);
+	dst.last_heard = now;
+	dst.snr_x4 = snr_x4;
+	dst.hops = hops;
+	if (name && name[0]) {
+		const size_t n = zcmd::utf8Cut(name, bbs::ROOM_NAME_MAX);
+		memcpy(dst.name, name, n);
+		dst.name[n] = '\0';
+	} else {
+		snprintf(dst.name, sizeof(dst.name), "Room %02x%02x",
+			 id.pub_key[0], id.pub_key[1]);
+	}
+}
+
+int RepeaterMesh::bbsListKnownRooms(int page, int per_page, bbs::RoomDirEntry *out,
+				    int &total_out) const
+{
+	total_out = 0;
+	if (!out || per_page <= 0) {
+		return 0;
+	}
+	int idxs[bbs::MAX_KNOWN_ROOMS];
+	int count = 0;
+	for (size_t i = 0; i < bbs::MAX_KNOWN_ROOMS; i++) {
+		if (_bbs_ram.rooms[i].valid) {
+			idxs[count++] = (int)i;
+		}
+	}
+	total_out = count;
+	if (count == 0) {
+		return 0;
+	}
+	for (int i = 0; i < count - 1; i++) {
+		for (int j = i + 1; j < count; j++) {
+			if (_bbs_ram.rooms[idxs[j]].last_heard > _bbs_ram.rooms[idxs[i]].last_heard) {
+				int tmp = idxs[i];
+				idxs[i] = idxs[j];
+				idxs[j] = tmp;
+			}
+		}
+	}
+	int start = (page > 1 ? page - 1 : 0) * per_page;
+	if (start >= count) {
+		return 0;
+	}
+	int got = 0;
+	for (int i = start; i < count && got < per_page; i++) {
+		const BbsKnownRoom &src = _bbs_ram.rooms[idxs[i]];
+		bbs::RoomDirEntry &dst = out[got++];
+		memcpy(dst.pubkey, src.pubkey, PUB_KEY_SIZE);
+		snprintf(dst.name, sizeof(dst.name), "%s", src.name);
+		dst.last_heard = src.last_heard;
+		dst.snr_x4 = src.snr_x4;
+		dst.hops = src.hops;
+	}
+	return got;
 }
 
 mesh::Packet *RepeaterMesh::bbsCreateSelfAdvert()
