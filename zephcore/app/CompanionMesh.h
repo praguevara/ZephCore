@@ -534,6 +534,11 @@ private:
 	uint32_t _bbs_trace_tag = 0;
 	uint8_t _bbs_cli_peer[6]{};
 	bool _bbs_cli_waiting = false;
+	static constexpr int BBS_MAX_ROOM_PEERS = 4;
+	uint8_t _bbs_room_peers[BBS_MAX_ROOM_PEERS][6]{};
+	uint8_t _bbs_room_count = 0;
+	void bbsModemTrackRoom(const uint8_t pk6[6]);
+	bool bbsModemHasRoom(const uint8_t pk6[6]) const;
 	bool bbsReplying() const { return _bbs_reply != 0; }
 	bool bbsModemSend(uint32_t session, const uint8_t *data, size_t len);
 	void bbsModemCommand(uint32_t session, const uint8_t *data, size_t len);
@@ -545,6 +550,9 @@ private:
 	bool bbsModemTakeTrace(uint32_t tag, const uint8_t *frame, size_t len);
 	bool bbsModemTakeCliReply(const ContactInfo &contact, uint32_t sender_timestamp,
 				  const char *text);
+	bool bbsModemTakeSignedMessage(const ContactInfo &contact, mesh::Packet *pkt,
+				       uint32_t sender_timestamp, const uint8_t *sender_prefix,
+				       const char *text);
 	size_t bbsModemContactRecord(uint8_t *out, size_t cap, int &next);
 #else
 	static constexpr bool bbsReplying() { return false; }  /* ZTC */

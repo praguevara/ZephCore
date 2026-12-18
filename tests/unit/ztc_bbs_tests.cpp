@@ -1448,7 +1448,7 @@ TEST(bbs_modem_framing, "ZTC-BBS-026", "BbsModemFraming detects @B1: frames and 
 	size_t n = bbs::encodeSelfInfo(buf, sizeof(buf), pk, "V43-Comp");
 	CHECK(n == 9 + 8 && buf[0] == bbs::MODEM_EVT_SELF_INFO && buf[7] == 8);
 	CHECK(memcmp(buf + 1, pk, 6) == 0);
-	CHECK(buf[16] == bbs::MODEM_CAP_COMPANION);
+	CHECK((buf[16] & bbs::MODEM_CAP_COMPANION) != 0);
 
 	n = bbs::encodeSendAck(buf, sizeof(buf), 0, 0x12345678U, 2500U);
 	CHECK(n == 10 && buf[0] == bbs::MODEM_EVT_SEND_ACK && buf[1] == 0);
@@ -4039,4 +4039,287 @@ TEST(ztc_bbs_sync_stack_001, "ZTC-BBS-SYNC-STACK-001",
 	memcpy(unseen.origin, bob, bbs::PUBKEY_LEN);
 	unseen.counter = all[0].counter + 10;
 	CHECK(s.sharedWants(board, unseen) == 1);
+}
+
+namespace {
+
+class FakeRoomBridge final : public bbs::RoomBridge {
+public:
+	bool available = true;
+	uint8_t access = bbs::ACCESS_OPEN;
+	uint8_t pubkey[bbs::PUBKEY_LEN]{};
+	std::string name = "TestNode Room";
+	std::string password = "secret";
+	int fail_count = 0;
+	std::vector<bbs::RoomPostView> posts;
+	std::vector<bbs::RoomDirEntry> known_rooms;
+
+	FakeRoomBridge() { memset(pubkey, 0xaa, sizeof(pubkey)); }
+
+	bool getInfo(bbs::RoomInfo& out) const override {
+		out = {};
+		if (!available) return false;
+		out.available = true;
+		out.access = access;
+		memcpy(out.pubkey, pubkey, bbs::PUBKEY_LEN);
+		snprintf(out.name, sizeof(out.name), "%s", name.c_str());
+		out.post_count = (uint16_t)posts.size();
+		out.client_count = 2;
+		return true;
+	}
+
+	bool canRead(const uint8_t*, bool session_authed, bool is_sysop) const override {
+		if (!available) return false;
+		if (is_sysop || access != bbs::ACCESS_PRIVATE) return true;
+		return session_authed;
+	}
+
+	bool canPost(const uint8_t*, bool session_authed, bool is_sysop) const override {
+		if (!available) return false;
+		if (is_sysop || access == bbs::ACCESS_OPEN) return true;
+		return session_authed;
+	}
+
+	bbs::RoomPostResult authenticate(const uint8_t*, const char* pw, uint32_t) override {
+		if (!available) return bbs::RoomPostResult::RoomOff;
+		if (fail_count >= 4) return bbs::RoomPostResult::RateLimited;
+		if (pw && password == pw) {
+			fail_count = 0;
+			return bbs::RoomPostResult::Ok;
+		}
+		fail_count++;
+		return bbs::RoomPostResult::AuthRequired;
+	}
+
+	int listPosts(uint32_t since_ts, int page, int per_page,
+		      bbs::RoomPostView* out, int& total_out) const override {
+		std::vector<bbs::RoomPostView> filtered;
+		for (const auto& p : posts) {
+			if (since_ts == 0 || p.timestamp > since_ts) filtered.push_back(p);
+		}
+		total_out = (int)filtered.size();
+		if (filtered.empty() || per_page <= 0) return 0;
+		if (since_ts == 0) {
+			std::reverse(filtered.begin(), filtered.end());
+		}
+		int start = (since_ts > 0) ? 0 : ((page > 1 ? page - 1 : 0) * per_page);
+		int got = 0;
+		for (int i = start; i < (int)filtered.size() && got < per_page; ++i) {
+			out[got++] = filtered[i];
+		}
+		return got;
+	}
+
+	bbs::RoomPostResult post(const uint8_t* pub, const char* handle, const char* text,
+				  uint32_t& out_ts) override {
+		if (!available) return bbs::RoomPostResult::RoomOff;
+		if (!text || !text[0]) return bbs::RoomPostResult::InvalidText;
+		bbs::RoomPostView v{};
+		v.timestamp = posts.empty() ? 1000 : posts.back().timestamp + 10;
+		memcpy(v.author_prefix, pub, 4);
+		snprintf(v.author_name, sizeof(v.author_name), "%s", handle ? handle : "user");
+		snprintf(v.text, sizeof(v.text), "%s", text);
+		posts.push_back(v);
+		out_ts = v.timestamp;
+		return bbs::RoomPostResult::Ok;
+	}
+
+	int listKnownRooms(int page, int per_page, bbs::RoomDirEntry* out,
+			   int& total_out) const override {
+		total_out = (int)known_rooms.size();
+		int start = (page > 1 ? page - 1 : 0) * per_page;
+		int got = 0;
+		for (int i = start; i < (int)known_rooms.size() && got < per_page; ++i) {
+			out[got++] = known_rooms[i];
+		}
+		return got;
+	}
+};
+
+}  // namespace
+
+TEST(bbs_room_text_mode, "ZTC-BBS-ROOM-001",
+     "TEXT mode /room, /say, /room info, /rooms, pagination, and null bridge work within 150B") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x31, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	// Null bridge reports room off
+	eng.handleMessage(alice, "alice", 100, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("off") != std::string::npos);
+
+	FakeRoomBridge bridge;
+	bbs::RoomDirEntry dir{};
+	memset(dir.pubkey, 0x55, sizeof(dir.pubkey));
+	snprintf(dir.name, sizeof(dir.name), "Ridge Room");
+	dir.last_heard = 90;
+	dir.hops = 2;
+	bridge.known_rooms.push_back(dir);
+	eng.setRoomBridge(&bridge);
+
+	eng.handleMessage(alice, "alice", 110, "/say hello room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+	eng.handleMessage(alice, "alice", 115, "/room post second msg", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+	eng.handleMessage(alice, "alice", 120, "/say third msg", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+	CHECK(bridge.posts.size() == 3);
+
+	eng.handleMessage(alice, "alice", 125, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(strlen(reply) <= bbs::MAX_REPLY_BYTES);
+	CHECK(std::string(reply).find("1/2") != std::string::npos);
+	CHECK(std::string(reply).find("third msg") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 130, "n", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("2/2") != std::string::npos);
+	CHECK(std::string(reply).find("hello room") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 135, "/room info", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("TestNode Room [open]") != std::string::npos);
+	CHECK(std::string(reply).find("posts=3") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 140, "/rooms", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("*TestNode Room") != std::string::npos);
+	CHECK(std::string(reply).find("Ridge Room") != std::string::npos);
+}
+
+TEST(bbs_room_access_control, "ZTC-BBS-ROOM-002",
+     "Virtual room access modes (readonly, private), /room pass, rate limit, and SysOp override") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	FakeRoomBridge bridge;
+	bridge.access = bbs::ACCESS_READ_ONLY;
+	eng.setRoomBridge(&bridge);
+
+	uint8_t bob[bbs::PUBKEY_LEN]{};
+	memset(bob, 0x41, sizeof(bob));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(bob, "bob", 100, "/say nope", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("Read-only") != std::string::npos);
+	// SysOp bypasses read-only
+	eng.handleMessage(bob, "bob", 105, "/say sysop ok", snap, true, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+
+	bridge.access = bbs::ACCESS_PRIVATE;
+	eng.handleMessage(bob, "bob", 110, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("Private") != std::string::npos);
+
+	// 4 bad passwords hit rate limit
+	for (int i = 0; i < 4; ++i) {
+		eng.handleMessage(bob, "bob", 112 + i, "/room pass wrong", snap, false, reply, sizeof(reply), nev);
+		CHECK(std::string(reply) == "Invalid password.");
+	}
+	eng.handleMessage(bob, "bob", 120, "/room pass wrong", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("rate limit") != std::string::npos);
+
+	bridge.fail_count = 0;
+	eng.handleMessage(bob, "bob", 125, "/room pass secret", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Access granted!");
+	eng.handleMessage(bob, "bob", 130, "/say unlocked", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+}
+
+TEST(bbs_room_b1_protocol, "ZTC-BBS-ROOM-003",
+     "@B1: HELLO rm/rmpk, ROOM_INFO, ROOM_READ paged & since=, ROOM_POST, ROOM_AUTH, LIST:rooms") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	FakeRoomBridge bridge;
+	bridge.access = bbs::ACCESS_PRIVATE;
+	bbs::RoomDirEntry dir{};
+	memset(dir.pubkey, 0x77, sizeof(dir.pubkey));
+	snprintf(dir.name, sizeof(dir.name), "Peak Room");
+	dir.last_heard = 80;
+	dir.hops = 1;
+	bridge.known_rooms.push_back(dir);
+	eng.setRoomBridge(&bridge);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x51, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(alice, "alice", 100, "@B1:HELLO:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find(";rm=priv;rmpk=aaaaaaaaaaaa") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 105, "@B1:ROOM_INFO:2", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("on=1;acc=priv;rd=0;wr=0") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 110, "@B1:ROOM_READ:3:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:ERR:3:0/0:ROOM_AUTH");
+
+	eng.handleMessage(alice, "alice", 115, "@B1:ROOM_AUTH:4:secret", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:4:1/1:authed=1");
+
+	eng.handleMessage(alice, "alice", 120, "@B1:ROOM_POST:5:first b1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:5:1/1:ts=1000");
+
+	eng.handleMessage(alice, "alice", 125, "@B1:ROOM_POST:6:second b1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:6:1/1:ts=1010");
+
+	eng.handleMessage(alice, "alice", 130, "@B1:ROOM_READ:7:s=1000", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:7:1/1:1010@alice:second b1");
+
+	eng.handleMessage(alice, "alice", 135, "@B1:LIST:8:rooms:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("L:aaaaaaaaaaaa:TestNode Room:0:0|R:777777777777:Peak Room:") != std::string::npos);
+}
+
+TEST(bbs_modem_room_tunnel, "ZTC-BBS-MODEM-ROOM-001",
+     "BbsModemFraming advertises MODEM_CAP_ROOM, permits plain text only for ADV_TYPE_ROOM, and encodes signed room pushes") {
+	uint8_t self_buf[48]{};
+	uint8_t pk6[6] = {1, 2, 3, 4, 5, 6};
+	size_t n = bbs::encodeSelfInfo(self_buf, sizeof(self_buf), pk6, "Comp");
+	CHECK(n == 13);
+	CHECK(self_buf[12] == (bbs::MODEM_CAP_COMPANION | bbs::MODEM_CAP_ROOM));
+
+	uint8_t tx[20]{};
+	tx[0] = CMD_SEND_TXT_MSG;
+	tx[1] = TXT_TYPE_PLAIN;
+	CHECK(bbs::isRoomTextTunnelAllowed(tx, sizeof(tx), ADV_TYPE_ROOM));
+	CHECK(!bbs::isRoomTextTunnelAllowed(tx, sizeof(tx), ADV_TYPE_CHAT));
+	tx[1] = TXT_TYPE_CLI_DATA;
+	CHECK(!bbs::isRoomTextTunnelAllowed(tx, sizeof(tx), ADV_TYPE_ROOM));
+
+	uint8_t sender4[4] = {0xde, 0xad, 0xbe, 0xef};
+	uint8_t msg[64]{};
+	size_t mlen = bbs::encodeSignedMsg(msg, sizeof(msg), pk6, 1700000123u, sender4, "hi room");
+	CHECK(mlen == 17 + 7);
+	CHECK(msg[0] == PACKET_CONTACT_MSG_RECV);
+	CHECK(memcmp(msg + 1, pk6, 6) == 0);
+	CHECK(msg[7] == 0xff);
+	CHECK(msg[8] == TXT_TYPE_SIGNED_PLAIN);
+	CHECK(bbs::getLe32(msg + 9) == 1700000123u);
+	CHECK(memcmp(msg + 13, sender4, 4) == 0);
+	CHECK(memcmp(msg + 17, "hi room", 7) == 0);
 }

@@ -1201,6 +1201,11 @@ void CompanionMesh::onSignedMessageRecv(const ContactInfo &contact, mesh::Packet
 
 	markConnectionActive(contact);
 	markContactsDirty();
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)
+	if (bbsModemTakeSignedMessage(contact, pkt, sender_timestamp, sender_prefix, text)) {  // ZTC
+		return;
+	}
+#endif
 	// sender_prefix is 4 bytes
 	queueMessage(contact, TXT_TYPE_SIGNED_PLAIN, pkt, sender_timestamp, sender_prefix, 4, text);
 	pushMsgWaiting();

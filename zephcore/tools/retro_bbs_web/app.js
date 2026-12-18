@@ -11,24 +11,32 @@
 
   // BbsModemFraming.h binary opcodes
   const MODEM_CMD_LIST_CONTACTS = 0x01;
+  const MODEM_CONTACTS_FULL     = 0x01;
   const MODEM_CMD_SEND_DM       = 0x02;
   const MODEM_CMD_SELF_INFO     = 0x03;
+  const MODEM_CMD_COMPANION     = 0x04;
   const MODEM_EVT_CONTACTS      = 0x81;
   const MODEM_EVT_SEND_ACK      = 0x82;
   const MODEM_EVT_RX_DM         = 0x83;
   const MODEM_EVT_SELF_INFO     = 0x84;
+  const MODEM_EVT_COMPANION     = 0x85;
+  const MODEM_CAP_ROOM          = 0x02;
 
   // MeshCore Companion protocol opcodes (NUS / USB Serial fallback)
   const CMD_APP_START     = 0x01;
   const CMD_SEND_TXT_MSG  = 0x02;
   const CMD_GET_CONTACTS  = 0x04;
+  const CMD_SEND_LOGIN    = 0x1A;
   const PACKET_CONTACT    = 0x03;
   const PACKET_CONTACT_END = 0x04;
   const PACKET_SELF_INFO  = 0x05;
   const PACKET_SENT       = 0x06;
+  const PACKET_CONTACT_MSG_RECV = 0x07;
   const PACKET_CONTACT_MSG_V3 = 0x10;
   const PUSH_MSG_WAITING  = 0x83;
   const CMD_SYNC_NEXT_MSG = 0x0A;
+  const ADV_TYPE_ROOM     = 3;
+  const TXT_TYPE_SIGNED_PLAIN = 2;
 
   const CHESS_GLYPHS = {
     K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
@@ -43,6 +51,9 @@
     seq: 1,
     contacts: [],
     selectedPkHex: '',
+    modemCaps: 0,
+    roomLastTs: 0,
+    bbsKnownRooms: [],
     activeBoardId: 1,
     activeBoardPage: 1,
     mailPage: 1,
@@ -160,6 +171,12 @@
     if (kv.mail !== undefined) el('st-mail').textContent = `MAIL: ${kv.mail}`;
     if (kv.turn !== undefined) el('st-turns').textContent = `TURNS: ${kv.turn}`;
     if (kv.m !== undefined) el('st-motd').textContent = `MOTD: ${kv.m || '-'}`;
+    if (kv.rm !== undefined) {
+      el('lbl-room-status').textContent = kv.rm === '0'
+        ? 'Local BBS Room: off'
+        : `Local BBS Room: ${kv.rm} (${kv.rmpk || '-'})`;
+      refreshRoomSelect();
+    }
   }
 
   function parseKvPayload(payload) {
@@ -267,7 +284,8 @@
     if (op === MODEM_EVT_SELF_INFO && u8.length >= 8) {
       const nameLen = u8[7];
       const name = new TextDecoder().decode(u8.slice(8, 8 + nameLen));
-      appendLog('line-sys', `Modem Self: ${name} (${hexFromBytes(u8.slice(1, 7))})`);
+      state.modemCaps = u8.length > 8 + nameLen ? u8[8 + nameLen] : 0;
+      appendLog('line-sys', `Modem Self: ${name} (${hexFromBytes(u8.slice(1, 7))}) caps=0x${state.modemCaps.toString(16)}`);
     } else if (op === MODEM_EVT_CONTACTS && u8.length >= 3) {
       const done = u8[1] !== 0;
       const cnt = u8[2];
@@ -283,6 +301,7 @@
         }
       }
       refreshContactSelect();
+      refreshRoomSelect();
       if (done) appendLog('line-sys', `Contacts synced: ${state.contacts.length}`);
     } else if (op === MODEM_EVT_SEND_ACK && u8.length >= 10) {
       const st = u8[1];
@@ -293,6 +312,8 @@
       const tlen = u8[12];
       const txt = new TextDecoder().decode(u8.slice(13, 13 + tlen));
       handleIncomingBbsText(pkHex, txt, ` ${(snrRaw / 4).toFixed(1)}dB`);
+    } else if (op === MODEM_EVT_COMPANION && u8.length >= 2) {
+      handleCompanionFrame(u8.slice(1));
     }
   }
 
@@ -303,21 +324,49 @@
       sendCompanionFrame(new Uint8Array([CMD_GET_CONTACTS]));
     } else if (code === PACKET_CONTACT && u8.length >= 132) {
       const pkHex = hexFromBytes(u8.slice(1, 7));
+      const pkFullHex = hexFromBytes(u8.slice(1, 33));
       const type = u8[33];
       const name = readCString(u8, 100, 32);
-      if (!state.contacts.some((c) => c.pkHex === pkHex)) {
-        state.contacts.push({ pkHex, type, name: name || pkHex });
+      const existing = state.contacts.find((c) => c.pkHex === pkHex);
+      if (existing) {
+        existing.pkFullHex = pkFullHex;
+      } else {
+        state.contacts.push({ pkHex, pkFullHex, type, name: name || pkHex });
       }
       refreshContactSelect();
+      refreshRoomSelect();
     } else if (code === PACKET_CONTACT_END) {
       appendLog('line-sys', `Contacts synced: ${state.contacts.length}`);
     } else if (code === PUSH_MSG_WAITING) {
       sendCompanionFrame(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+    } else if (code === PACKET_CONTACT_MSG_RECV && u8.length >= 13) {
+      const pkHex = hexFromBytes(u8.slice(1, 7));
+      const txtType = u8[8];
+      const ts = u8[9] | (u8[10] << 8) | (u8[11] << 16) | (u8[12] << 24);
+      if (txtType === TXT_TYPE_SIGNED_PLAIN && u8.length >= 17) {
+        const senderPrefix = hexFromBytes(u8.slice(13, 17));
+        const txt = new TextDecoder().decode(u8.slice(17));
+        appendRoomLog('line-rx', pkHex, senderPrefix, ts, txt);
+      } else {
+        const txt = new TextDecoder().decode(u8.slice(13));
+        handleIncomingBbsText(pkHex, txt);
+      }
+      if (state.transportMode !== 'ble-modem') {
+        sendCompanionFrame(new Uint8Array([CMD_SYNC_NEXT_MSG]));
+      }
     } else if (code === PACKET_CONTACT_MSG_V3 && u8.length >= 16) {
       const snrRaw = (u8[1] << 24) >> 24;
       const pkHex = hexFromBytes(u8.slice(4, 10));
-      const txt = new TextDecoder().decode(u8.slice(15));
-      handleIncomingBbsText(pkHex, txt, ` ${(snrRaw / 4).toFixed(1)}dB`);
+      const txtType = u8[11];
+      if (txtType === TXT_TYPE_SIGNED_PLAIN && u8.length >= 20) {
+        const ts = u8[12] | (u8[13] << 8) | (u8[14] << 16) | (u8[15] << 24);
+        const senderPrefix = hexFromBytes(u8.slice(16, 20));
+        const txt = new TextDecoder().decode(u8.slice(20));
+        appendRoomLog('line-rx', pkHex, senderPrefix, ts, txt);
+      } else {
+        const txt = new TextDecoder().decode(u8.slice(15));
+        handleIncomingBbsText(pkHex, txt, ` ${(snrRaw / 4).toFixed(1)}dB`);
+      }
       sendCompanionFrame(new Uint8Array([CMD_SYNC_NEXT_MSG]));
     } else if (code === PACKET_SENT) {
       // TX accepted by radio
@@ -325,7 +374,12 @@
   }
 
   async function sendCompanionFrame(frame) {
-    if (state.transportMode === 'ble-nus') {
+    if (state.transportMode === 'ble-modem') {
+      const wrapped = new Uint8Array(1 + frame.length);
+      wrapped[0] = MODEM_CMD_COMPANION;
+      wrapped.set(frame, 1);
+      await state.bleRxChar.writeValue(wrapped);
+    } else if (state.transportMode === 'ble-nus') {
       await state.bleRxChar.writeValue(frame);
     } else if (state.transportMode === 'serial') {
       const pkt = new Uint8Array(3 + frame.length);
@@ -364,7 +418,7 @@
       el('st-transport').textContent = `LINK: BLE MODEM (${dev.name || 'Node'})`;
       playHandshakeSfx();
       await rx.writeValue(new Uint8Array([MODEM_CMD_SELF_INFO]));
-      await rx.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS]));
+      await rx.writeValue(new Uint8Array([MODEM_CMD_LIST_CONTACTS, MODEM_CONTACTS_FULL]));
     } catch (_) {
       const svc = await server.getPrimaryService(NUS_SVC_UUID);
       const rx = await svc.getCharacteristic(NUS_RX_UUID);
@@ -442,6 +496,10 @@
     nextGameId: 1,
     nextSeq: 2,
     doorsScore: 30,
+    roomPosts: [
+      { ts: 1796255900, author: 'SysOp', text: 'Welcome to the local Virtual Room!' },
+      { ts: 1796255960, author: 'Ana', text: 'Signal from ridge +6dB' },
+    ],
     nextMediaId: 2,
     media: [{
       id: 1,
@@ -478,12 +536,13 @@
     const seq = parts[1] || '1';
     if (cmd === 'HELLO') {
       const turnCount = [...demoDb.chess.values(), ...demoDb.checkers.values()].filter((g) => g.turn === 'w').length;
-      demoReply(seq, `v=1;lang=${demoDb.lang};acc=open;mail=${demoDb.mail.length};turn=${turnCount};b=${demoDb.boards.length};n=DemoUser;m=${demoDb.motd}`);
+      demoReply(seq, `v=1;lang=${demoDb.lang};acc=open;mail=${demoDb.mail.length};turn=${turnCount};b=${demoDb.boards.length};rm=open;rmpk=aabbccddeeff;n=DemoUser;m=${demoDb.motd}`);
     } else if (cmd === 'NODE') {
       demoReply(seq, 'n=V43-Repeater;mv=4120;up=1840;nb=5;snr=8.5;rssi=-79;h=0');
     } else if (cmd === 'LIST') {
       const what = parts[2];
-      if (what === 'boards') demoReply(seq, demoDb.boards.map((b) => `${b.id}:${b.name}:${b.posts.length}`).join('|'));
+      if (what === 'rooms') demoReply(seq, 'L:aabbccddeeff:DemoNode Room:0:0|R:112233445566:Hilltop Room:45:1');
+      else if (what === 'boards') demoReply(seq, demoDb.boards.map((b) => `${b.id}:${b.name}:${b.posts.length}`).join('|'));
       else if (what === 'mail') demoReply(seq, demoDb.mail.map((m) => `${m.id}${m.unread ? '*' : '_'}${m.from}:${m.text}`).join('|'));
       else if (what === 'wall') demoReply(seq, demoDb.wall.map((w) => `${w.id}@${w.author}:${w.text}`).join('|'));
       else if (what === 'bulletins') demoReply(seq, demoDb.bulletins.map((b) => `${b.id}:${b.key}:${b.title}`).join('|'));
@@ -513,6 +572,25 @@
         if (!b) demoReply(seq, 'NOT_FOUND', false, '0/0');
         else demoReply(seq, `${b.title}:${b.body}`);
       }
+    } else if (cmd === 'ROOM_INFO') {
+      demoReply(seq, `on=1;acc=open;rd=1;wr=1;n=DemoNode Room;pk=aabbccddeeff;cnt=${demoDb.roomPosts.length};cl=2`);
+    } else if (cmd === 'ROOM_AUTH') {
+      demoReply(seq, 'authed=1');
+    } else if (cmd === 'ROOM_READ') {
+      const arg = parts[2] || '1';
+      let posts = demoDb.roomPosts;
+      if (arg.startsWith('s=')) {
+        const s = Number(arg.slice(2)) || 0;
+        posts = posts.filter((p) => p.ts > s);
+      } else {
+        posts = [...posts].reverse().slice(0, 2);
+      }
+      demoReply(seq, posts.map((p) => `${p.ts}@${p.author}:${p.text}`).join('|'));
+    } else if (cmd === 'ROOM_POST') {
+      const txt = parts.slice(2).join(':');
+      const ts = Math.floor(Date.now() / 1000);
+      demoDb.roomPosts.push({ ts, author: 'DemoUser', text: txt });
+      demoReply(seq, `ts=${ts}`);
     } else if (cmd === 'POST') {
       const bid = Number(parts[2]), msg = parts.slice(3).join(':');
       const b = demoDb.boards.find((x) => x.id === bid);
@@ -1215,4 +1293,171 @@
       appendLog('line-err', e.message);
     }
   };
+
+  // ── Rooms Tab (Local BBS Room + Direct Mesh Rooms) ─────────────────────
+  function appendRoomLog(cls, roomPk, author, ts, text) {
+    const log = el('room-log');
+    if (!log) return;
+    const div = document.createElement('div');
+    div.className = cls;
+    const tStr = ts ? new Date(ts * 1000).toTimeString().slice(0, 8) : new Date().toTimeString().slice(0, 8);
+    div.textContent = `[${tStr}] [${roomPk.slice(0, 8)}] @${author}: ${text}`;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function refreshRoomSelect() {
+    const sel = el('sel-room-target');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    const localOpt = document.createElement('option');
+    localOpt.value = 'local-bbs';
+    localOpt.textContent = 'Local BBS Room (@B1:ROOM_*)';
+    sel.appendChild(localOpt);
+    for (const c of state.contacts) {
+      if (c.type === ADV_TYPE_ROOM) {
+        const opt = document.createElement('option');
+        opt.value = `mesh:${c.pkHex}`;
+        opt.textContent = `Mesh Room: ${c.name} (${c.pkHex.slice(0, 8)})`;
+        sel.appendChild(opt);
+      }
+    }
+    for (const r of state.bbsKnownRooms) {
+      if (!state.contacts.some((c) => c.pkHex === r.pkHex)) {
+        const opt = document.createElement('option');
+        opt.value = `dir:${r.pkHex}`;
+        opt.textContent = `Heard (${r.kind}): ${r.name} (${r.pkHex.slice(0, 8)}, ${r.hops}h)`;
+        sel.appendChild(opt);
+      }
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  async function syncLocalBbsRoom(incremental = true) {
+    const info = await sendB1('ROOM_INFO');
+    if (!info.ok) { el('lbl-room-status').textContent = info.payload; return; }
+    const kv = parseKvPayload(info.payload);
+    if (kv.on === '0') { el('lbl-room-status').textContent = 'Local BBS Room is off.'; return; }
+    el('lbl-room-status').textContent = `${kv.n} [${kv.acc}] posts=${kv.cnt} cli=${kv.cl}`;
+    const arg = (incremental && state.roomLastTs > 0) ? `s=${state.roomLastTs}` : '1';
+    const res = await sendB1(`ROOM_READ:${arg}`);
+    if (!res.ok) { el('lbl-room-status').textContent = res.payload; return; }
+    if (!res.payload) return;
+    for (const item of res.payload.split('|')) {
+      const at = item.indexOf('@');
+      const col = item.indexOf(':', at + 1);
+      if (at > 0 && col > at) {
+        const ts = Number(item.slice(0, at)) || 0;
+        const author = item.slice(at + 1, col);
+        const text = item.slice(col + 1);
+        if (ts > state.roomLastTs) state.roomLastTs = ts;
+        appendRoomLog('line-rx', kv.pk || 'local', author, ts, text);
+      }
+    }
+  }
+
+  el('btn-rooms-discover').onclick = async () => {
+    try {
+      const res = await sendB1('LIST:rooms:1');
+      if (!res.ok) { el('lbl-room-status').textContent = res.payload; return; }
+      state.bbsKnownRooms = [];
+      if (res.payload) {
+        for (const item of res.payload.split('|')) {
+          const p = item.split(':');
+          if (p.length >= 5) {
+            state.bbsKnownRooms.push({ kind: p[0], pkHex: p[1], name: p[2], age: Number(p[3]), hops: Number(p[4]) });
+          }
+        }
+      }
+      refreshRoomSelect();
+      el('lbl-room-status').textContent = `Discovered ${state.bbsKnownRooms.length} room(s).`;
+    } catch (e) {
+      appendLog('line-err', e.message);
+    }
+  };
+
+  el('btn-room-auth').onclick = async () => {
+    try {
+      const target = el('sel-room-target').value;
+      const pw = el('txt-room-pass').value;
+      if (target === 'local-bbs') {
+        const res = await sendB1(`ROOM_AUTH:${pw}`);
+        el('lbl-room-status').textContent = res.ok ? 'Local room authenticated.' : res.payload;
+        if (res.ok) await syncLocalBbsRoom(false);
+        return;
+      }
+      if (target.startsWith('dir:')) {
+        el('lbl-room-status').textContent = 'Add this room to Companion contacts first to login directly.';
+        return;
+      }
+      const pkHex = target.slice(5);
+      const contact = state.contacts.find((c) => c.pkHex === pkHex);
+      if (!contact || !contact.pkFullHex) {
+        el('lbl-room-status').textContent = 'Full 32-byte key required (sync contacts with full mode).';
+        return;
+      }
+      const pk = bytesFromHex(contact.pkFullHex);
+      const pwBytes = new TextEncoder().encode(pw);
+      const frame = new Uint8Array(1 + 32 + pwBytes.length);
+      frame[0] = CMD_SEND_LOGIN;
+      frame.set(pk.slice(0, 32), 1);
+      frame.set(pwBytes, 33);
+      await sendCompanionFrame(frame);
+      el('lbl-room-status').textContent = `Login sent to ${pkHex.slice(0, 8)}...`;
+    } catch (e) {
+      appendLog('line-err', e.message);
+    }
+  };
+
+  el('btn-room-sync').onclick = () => {
+    const target = el('sel-room-target').value;
+    if (target === 'local-bbs') {
+      syncLocalBbsRoom(true).catch((e) => appendLog('line-err', e.message));
+    } else {
+      el('btn-room-auth').click();
+    }
+  };
+
+  el('btn-room-send').onclick = async () => {
+    try {
+      const target = el('sel-room-target').value;
+      const msg = el('txt-room-msg').value.trim();
+      if (!msg) return;
+      if (target === 'local-bbs') {
+        const res = await sendB1(`ROOM_POST:${msg}`);
+        if (!res.ok) { el('lbl-room-status').textContent = res.payload; return; }
+        el('txt-room-msg').value = '';
+        await syncLocalBbsRoom(true);
+        return;
+      }
+      if (target.startsWith('dir:')) {
+        el('lbl-room-status').textContent = 'Direct mesh chat requires the room in Companion contacts.';
+        return;
+      }
+      const pkHex = target.slice(5);
+      const pk = bytesFromHex(pkHex);
+      const txtBytes = new TextEncoder().encode(msg);
+      const frame = new Uint8Array(13 + txtBytes.length);
+      const ts = Math.floor(Date.now() / 1000);
+      frame[0] = CMD_SEND_TXT_MSG;
+      frame[1] = 0x00; // TXT_TYPE_PLAIN
+      frame[2] = 0x00;
+      frame[3] = ts & 0xff;
+      frame[4] = (ts >> 8) & 0xff;
+      frame[5] = (ts >> 16) & 0xff;
+      frame[6] = (ts >> 24) & 0xff;
+      frame.set(pk.slice(0, 6), 7);
+      frame.set(txtBytes, 13);
+      await sendCompanionFrame(frame);
+      appendRoomLog('line-tx', pkHex, 'Me', ts, msg);
+      el('txt-room-msg').value = '';
+    } catch (e) {
+      appendLog('line-err', e.message);
+    }
+  };
+
+  refreshRoomSelect();
 })();

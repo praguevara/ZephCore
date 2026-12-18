@@ -50,6 +50,12 @@ enum StrId : uint8_t {
 	STR_MAIL_QUOTA,
 	STR_POLL_FULL,
 	STR_STORE_ERR,
+	STR_ROOM_OFF,
+	STR_ROOM_AUTH,
+	STR_ROOM_RO,
+	STR_ROOM_POST_OK,
+	STR_ROOM_EMPTY,
+	STR_ROOMS_EMPTY,
 	STR_COUNT
 };
 
@@ -60,8 +66,8 @@ inline const char* tr(uint8_t lang, StrId id)
 		"1.Tablones 2.Mail 3.Nodo",
 		"4.Muro/Enc 5.Juegos 6.Info",
 		"7.Feeds 0.Who/Lang (?=ayuda)",
-		"Atajos: /boards /read B /post B T /mail /send @u T /node /wall",
-		"/polls /info /who /wordle /hangman /bj /trivia /hof /lang",
+		"Atajos: /boards /read B /post B T /mail /send @u T /room /say",
+		"/rooms /node /wall /polls /info /who /wordle /hangman /bj /trivia /hof /lang",
 		"Acceso denegado: usuario baneado.",
 		"Espera un poco (limite de envio).",
 		"BBS solo lectura. Usa /pass <clave> si tienes acceso.",
@@ -94,6 +100,12 @@ inline const char* tr(uint8_t lang, StrId id)
 		"Tienes demasiados correos sin leer pendientes.",
 		"Encuesta completa: no admite mas votos.",
 		"No se pudo guardar el cambio.",
+		"Sala local desactivada.",
+		"Sala privada. Envia: /room pass <clave>",
+		"Sala solo lectura. Usa /room pass <clave> si tienes permiso.",
+		"Publicado en la sala.",
+		"Sala vacia.",
+		"Sin salas conocidas aun.",
 	};
 
 	static constexpr const char* const kEn[STR_COUNT] = {
@@ -101,8 +113,8 @@ inline const char* tr(uint8_t lang, StrId id)
 		"1.Boards 2.Mail 3.Node",
 		"4.Wall/Polls 5.Games 6.Info",
 		"7.Feeds 0.Who/Lang (?=help)",
-		"Cmds: /boards /read B /post B T /mail /send @u T /node /wall",
-		"/polls /info /who /wordle /hangman /bj /trivia /hof /lang",
+		"Cmds: /boards /read B /post B T /mail /send @u T /room /say",
+		"/rooms /node /wall /polls /info /who /wordle /hangman /bj /trivia /hof /lang",
 		"Access denied: banned user.",
 		"Slow down (rate limit).",
 		"Read-only BBS. Use /pass <key> if allowed.",
@@ -135,6 +147,12 @@ inline const char* tr(uint8_t lang, StrId id)
 		"Too many of your mails are still unread.",
 		"Poll is full: no more votes.",
 		"Could not save the change.",
+		"Local room is off.",
+		"Private room. Send: /room pass <key>",
+		"Read-only room. Use /room pass <key> if allowed.",
+		"Posted to room.",
+		"Room is empty.",
+		"No known rooms yet.",
 	};
 
 	const size_t idx = (size_t)id;
