@@ -713,7 +713,7 @@ void CompanionMesh::countMissedAcks()
 /* DataStoreHost interface */
 bool CompanionMesh::onContactLoaded(const ContactInfo &c)
 {
-	/* ZTC: a save cut between two chunk files leaves a contact in both; the first is the newer */
+	/* A save cut by a power loss can store a contact twice (ZephyrFsChunks.h). */
 	if (lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE)) {
 		return true;
 	}

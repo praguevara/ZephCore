@@ -23,7 +23,7 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0028](0028-meshtastic-origin-window-from-channel-utilisation.md) | Own Meshtastic frame contention window sized from Meshtastic channel utilisation alone |
 | [0030](0030-offline-queue-in-bytes.md) | Companion offline message queue sized in bytes (128 full frames default) |
 | [0031](0031-upstream-sync-and-fork-seams.md) | Upstream sync workflow, Thin-Seam & Sidecar architecture, and Upstream-First policy |
-| [0032](0032-contacts-in-chunk-files.md) | Companion contacts in one-block chunk files; a save rewrites only what changed |
+| [0032](0032-contacts-in-chunk-files.md) | Companion contacts in upstream's one-block chunk files, conversion of the 1.19.0 ones, no save over unread contacts |
 | [0033](0033-repeater-native-bbs.md) | Repeater-native BBS on a virtual chat identity with a dedicated `/bbs` partition |
 | [0034](0034-bbs-shared-boards.md) | Opt-in, multi-writer BBS boards over MeshCore LoRa |
 | [0035](0035-bbs-release-policy.md) | Local post retention, media and Public announcements |

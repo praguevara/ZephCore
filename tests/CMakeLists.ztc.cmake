@@ -1,5 +1,14 @@
 # ZephtaCore host unit test additions, included from tests/CMakeLists.txt via the # ZTC: seam.
 
+# RX enable of the ESP32 USB Serial/JTAG driver, taken from its patch.
+set(SERIAL_ESP32_USB_PATCH "${PRODUCTION}/patches/zephyr/0023-serial-esp32-usb-rx-enable-waiting-data.patch")
+set(SERIAL_ESP32_USB_EXTRACT "${CMAKE_CURRENT_LIST_DIR}/support/extract_serial_esp32_usb.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${SERIAL_ESP32_USB_PATCH}" "${SERIAL_ESP32_USB_EXTRACT}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${SERIAL_ESP32_USB_EXTRACT}"
+  "${SERIAL_ESP32_USB_PATCH}" "${CMAKE_CURRENT_BINARY_DIR}/serial_esp32_usb.inc"
+  COMMAND_ERROR_IS_FATAL ANY)
+
 target_sources(zephcore_unit PRIVATE
   unit/foreign_relay_tests.cpp
   unit/meshtastic_tests.cpp
@@ -17,8 +26,8 @@ target_sources(zephcore_unit PRIVATE
   unit/region_pages_tests.cpp
   unit/vroom_tests.cpp
   unit/ztc_chat_tests.cpp
-  unit/ztc_contact_chunks_tests.cpp
   unit/ztc_dispatcher_tests.cpp
+  unit/ztc_esp32_usb_tests.cpp
   unit/ztc_lora_timing_tests.cpp
   unit/ztc_mt_contact_key_tests.cpp
   unit/ztc_policy_tests.cpp
@@ -56,3 +65,11 @@ target_include_directories(zephcore_unit PRIVATE
   ${PRODUCTION}/helpers/ui
   ${PRODUCTION}/adapters/datastore
 )
+
+# Contact chunk conversion on the pinned LittleFS.
+if(TARGET zephcore_fs_unit)
+  target_sources(zephcore_fs_unit PRIVATE
+    unit/ztc_contact_chunks_tests.cpp
+    ${PRODUCTION}/adapters/datastore/ContactChunks.c
+  )
+endif()

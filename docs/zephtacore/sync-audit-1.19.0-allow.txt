@@ -1,0 +1,30 @@
+# ZephCore 1.19.0 sync exceptions; see sync-1.19.0.md.
+line | custom_builder_web/js/flasher-backup.js | say(summary(await window.ZephtacoreBackup.restore(loaded, send, await usesLegacyCommands()))); | Pass the already-detected destination role so the optional setting is not restored to other roles.
+line | custom_builder_web/js/node-backup.js | function restoreSteps(backup, legacy = false) { | The planner accepts an optional destination role, retaining the existing default behavior.
+line | custom_builder_web/js/node-backup.js | ...settingSteps(backup.settings, SETTINGS.filter((s) => !s.last), legacy), | Only the new read-only setting is removed from this pass and handled according to role and write order.
+line | custom_builder_web/js/node-backup.js | async function restore(backup, send, legacy = false) { | Thread the optional destination role through the public restore API.
+line | custom_builder_web/js/node-backup.js | for (const s of restoreSteps(backup, legacy)) { | Forward the destination role while keeping the existing restore loop.
+line | tests/web/node-backup.test.js | assert.deepEqual(secrets, ["get prv.key", "get password", "get guest.password", "mc.room.password"]); | The same assertion now also requires masking get ro.password on a repeater.
+line | docs/CLI_commands.md | An empty one is refused: a stored empty admin password matches no login, | The existing command entry now also describes the upstream distinct-password rule.
+line | docs/zephtacore/UPSTREAM_SYNC.md | Sync logs: [1.18.3](sync-1.18.3.md). | The list also links the 1.19.0 inventory; the old log remains.
+line | docs/zephtacore/UPSTREAM_SYNC.md | Firmware version `"1.18.3-ztc.1"` (ADR 0020) | The seam inventory now names 1.19.0-ztc.1.
+line | docs/zephtacore/sync-1.18.3.md | outside [sync-audit-allow.txt](sync-audit-allow.txt). | The 1.18.3 allow file is retained under its versioned filename.
+line | zephcore/CMakeLists.txt | set(ZEPHCORE_FIRMWARE_VERSION "1.18.3-ztc.1") | Superseded by the new fork version.
+line | zephcore/app/RepeaterRoom.cpp | if (sender_timestamp < client->last_req_timestamp) { | The virtual room now drops equal timestamps like the upstream standalone room.
+line | zephcore/helpers/CommonCLI.cpp | StrHelper::strzcpy(_prefs->guest_password, &config[15], sizeof(_prefs->guest_password)); | Copy to a bounded local buffer and check the other passwords before changing live preferences.
+upline | docs/CLI_commands.md | An empty one is refused: a stored empty admin password matches no login, | Combined the upstream distinct-password rule with the fork's companion guard in the same entry.
+upline | docs/CLI_commands.md | *(upstream 1.19)* Read-only password: a login with it gets the read-only role | The same entry now also documents the fork's companion guard.
+upline | zephcore/CMakeLists.txt | set(ZEPHCORE_FIRMWARE_VERSION "1.19.0-zephcore") | The fork sets 1.19.0-ztc.1 and retains upstream's release notes.
+upline | zephcore/helpers/CommonCLI.cpp | } else if (memcmp(config, "ro.password", 11) == 0) { | The read-only password setter checks the token boundary, retaining exact-name set and clear.
+upline | zephcore/helpers/CommonCLI.cpp | snprintf(reply, CLI_REPLY_SIZE, "> %s", _prefs->ro_password); | Keep the response but use the fork's role guard and reply capacity.
+line | custom_builder_web/js/node-backup.js | { ...plain("guest.password"), secret: true }, | Same setting, named GUEST_PASSWORD so the password pass can use it.
+line | tests/web/node-backup.test.js | assert.deepEqual(cmds.slice(-4), | The guest password is now written after the admin one.
+line | tests/web/node-backup.test.js | "set guest.password ••••", "mc.room.password ••••", "password ••••", "set prv.key ••••" | Same masking check in the new write order, with the clearing step.
+line | tests/web/node-backup.test.js | assert.deepEqual(refused[1], | The same refusal is looked up by command, not by position.
+line | zephcore/app/RepeaterRoom.cpp | strncpy(_room_posts[_room_next_post_idx].text, postData, MAX_POST_TEXT_LEN); | Replaced by a cut between UTF-8 characters.
+line | zephcore/app/RepeaterRoom.cpp | _room_posts[_room_next_post_idx].text[MAX_POST_TEXT_LEN] = '\0'; | The terminator now follows the cut length.
+upline | docs/ARCHITECTURE.md | - **Authentication**: Password-based login | Same paragraph, plus the UTF-8 cut of stored room posts (liquidraver/ZephCore#124).
+upline | docs/ARCHITECTURE.md | reading holds up nobody. Pushes go to every client, lossy. | Same sentence, extended with the dropped held reply (liquidraver/ZephCore#125).
+upline | zephcore/app/CompanionSerial.h | if (!listening(_held_for) | retry() now reports a reply dropped unsent (liquidraver/ZephCore#125).
+line | docs/zephtacore/UPSTREAM_SYNC.md | `zc.stats`/`zc.tx.stalls`, rescue hooks | Same seam row, extended with the UTF-8 cut of stored posts (liquidraver/ZephCore#124).
+line | docs/zephtacore/UPSTREAM_SYNC.md | MT channels (`CompanionMeshtastic`), `ZCommand`, notice stream | Same seam row, extended with the dropped held reply (liquidraver/ZephCore#125).

@@ -34,7 +34,7 @@ Check the [board list](docs/supported_boards.md) for exact build targets and [In
 | Platform | Boards | With published firmware |
 |---|---|---|
 | nRF52840 | 22 | 21 |
-| ESP32 family | 16 | 12 |
+| ESP32 family | 17 | 12 |
 | nRF54L | 4 | 3 |
 | EFR32MG24 | 1 | 1 |
 | STM32WL | 1 | 0 |

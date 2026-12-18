@@ -265,6 +265,9 @@ protected:
 		def("twin", _p->twin_guard);
 		def("buzz_q", _p->buzzer_quiet);          /* ZTC */
 		def("auto_off_mv", _p->auto_shutdown_mv); /* ZTC */
+		def("fwd_filter", _p->fwd_filter);
+		def("rad", _p->rad_on);
+		def("rad_int", _p->rad_duty);
 	}
 
 public:
