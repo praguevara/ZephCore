@@ -39,12 +39,9 @@ jobs:
       - run: python3 -m unittest discover -s tests/harness_tests -v
       - run: node --test tests/web/*.test.*
 
-  # ZTC: Informational RAK4631 checks, manual dispatch only, independent of release publication.
+  # ZTC: RAK4631 checks, manual dispatch only, independent of release publication.
   meshbench-build:
     if: github.event_name == 'workflow_dispatch'
-    continue-on-error: true
-    outputs:
-      artifact: ${{ steps.uf2.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -85,8 +82,7 @@ jobs:
           done
           sha256sum firmware/*.uf2
           cat firmware/memory.json
-      - id: uf2
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: meshbench-rak4631
           path: |
@@ -97,8 +93,7 @@ jobs:
 
   meshbench-relay:
     needs: meshbench-build
-    if: github.event_name == 'workflow_dispatch' && needs.meshbench-build.outputs.artifact != ''
-    continue-on-error: true
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -122,26 +117,36 @@ jobs:
           ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench > "$ZTC_LAB/collected.txt"
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
           if [ -f firmware/memory.json ]; then
             cp firmware/memory.json "$ZTC_LAB/memory.json"
           fi
           python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
-      - name: Summarize relay evidence
+      # Fails the job unless every case passed or is a skip this profile expects.
+      - name: MeshBench verdict
         if: always()
+        env:
+          SOAK: ${{ inputs.soak == true }}
         run: |
           lab="$RUNNER_TEMP/meshbench"
-          if test -f "$lab/report.xml"; then
-            python tests/meshbench/report.py "$lab" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "MeshBench did not produce JUnit results." >> "$GITHUB_STEP_SUMMARY"
+          expect=(--expect-skip 'test_bbs.py::*' --expect-skip 'test_esp32s3_mcuboot.py::*' --expect-skip 'test_hil.py::*')
+          if [ "$SOAK" != true ]; then
+            expect+=(--expect-skip 'test_relay.py::test_relay[soak]')
           fi
+          set +e
+          python tests/meshbench/report.py --check "${expect[@]}" "$lab" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: meshbench-results
           path: |
             ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
             ${{ runner.temp }}/meshbench/memory.json
             ${{ runner.temp }}/meshbench/results
           retention-days: 7

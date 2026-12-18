@@ -32,6 +32,7 @@ export ZTC_LAB=$(mktemp -d /tmp/ztc-meshbench.XXXXXX)
 python3.12 -m venv "$ZTC_LAB/venv"
 source "$ZTC_LAB/venv/bin/activate"
 python -m pip install -r tests/meshbench/requirements.txt
+python -m pytest --collect-only -q tests/meshbench > "$ZTC_LAB/collected.txt"
 bash tests/meshbench/prepare.sh "$ZTC_LAB"
 # Optional companion image from the rak4631|companion|zephtacore manifest row
 # export ZTC_COMPANION=/absolute/path/to/companion.uf2
@@ -94,12 +95,26 @@ not execute ZephtaCore.
 
 [Host tests](../../.github/workflows/tests.yml) runs the `quick` host job on non-documentation PRs and pushes to master. The MeshBench jobs run **only on manual
 dispatch** (`workflow_dispatch`, optional `soak` input) until the suite is complete; see [MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md).
-The informational meshbench-build job builds both manifest rows on Ubuntu.
-The meshbench-relay job downloads both UF2s on Ubuntu 24.04 x64. macOS is for local runs only. Both use
-continue-on-error. Existing host checks remain mandatory where previously required. Publication in
-build.yml has no dependency on either job. This is a separate build of the commit, not a check of the
-published release bytes. Inspect individual steps and download meshbench-rak4631 and meshbench-results
-within seven days. A green workflow alone does not establish that the simulation passed.
+The meshbench-build job builds both manifest rows on Ubuntu.
+The meshbench-relay job downloads both UF2s on Ubuntu 24.04 x64. macOS is for local runs only.
+Publication in build.yml has no dependency on either job, so a red MeshBench run does not block a
+release. This is a separate build of the commit, not a check of the published release bytes.
+
+Its `MeshBench verdict` step runs `report.py --check` and fails the job, and so the run, unless every
+collected case passed or is a skip the profile expects (`--expect-skip`: BBS, BBS-Lite, MCUboot and HIL
+cases, and `soak` unless requested). Each case is reported as one of:
+
+| Verdict | Meaning |
+|---|---|
+| passed | Passed, and a relay/BBS case left `results/<case>/engine.log` |
+| functional failure | `AssertionError` or `pytest.fail()`: a finding about the firmware |
+| infrastructure error | Any other exception, a setup/teardown error, missing `engine.log`, no or unreadable JUnit, or no `collected.txt` |
+| expected skip | Skipped and matched by `--expect-skip` |
+| unexpected skip | Skipped and not expected by the profile |
+| missing | In `collected.txt` (written by `pytest --collect-only` before the lab is prepared) but absent from JUnit |
+
+JUnit, the inventory and every `results/<case>` directory are uploaded even when a step fails. Download
+meshbench-rak4631 and meshbench-results within seven days.
 
 ### Reading the evidence
 

@@ -1,0 +1,164 @@
+"""Pins how tests/meshbench/report.py classifies each MeshBench outcome."""
+
+import contextlib
+import importlib.util
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("meshbench_report", ROOT / "tests/meshbench/report.py")
+report = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(report)
+
+COLLECTED = """tests/meshbench/test_relay.py::test_relay[candidate]
+tests/meshbench/test_relay.py::test_relay[chain]
+tests/meshbench/test_relay.py::test_relay[interop]
+tests/meshbench/test_relay.py::test_relay[soak]
+tests/meshbench/test_bbs.py::test_bbs[bbs_sync_pair]
+tests/meshbench/test_bbs.py::test_bbs_lite_rotation
+tests/meshbench/test_hil.py::test_hil_cli_smoke
+
+7 tests collected in 0.05s
+"""
+
+
+def case(module, name, body=""):
+	return f'<testcase classname="tests.meshbench.{module}" name="{name}" time="1.0">{body}</testcase>'
+
+
+def junit(*cases):
+	return '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest">' + "".join(cases) + "</testsuite></testsuites>"
+
+
+PASS_CANDIDATE = case("test_relay", "test_relay[candidate]")
+FAIL_ASSERT = case("test_relay", "test_relay[chain]", '<failure message="AssertionError: Bob got 0&#10;assert 0 == 1">tb</failure>')
+FAIL_PYTEST = case("test_relay", "test_relay[chain]", '<failure message="Failed: missing reply">tb</failure>')
+FAIL_EXCEPTION = case("test_relay", "test_relay[interop]", '<failure message="TimeoutError: engine timed out">tb</failure>')
+SETUP_ERROR = case("test_relay", "test_relay[interop]", '<error message="failed on setup with &quot;OSError: socket&quot;">tb</error>')
+SKIP_SOAK = case("test_relay", "test_relay[soak]", '<skipped type="pytest.skip" message="extended run">x</skipped>')
+SKIP_INTEROP = case("test_relay", "test_relay[interop]", '<skipped type="pytest.skip" message="requires companion UF2">x</skipped>')
+SKIP_BBS = case("test_bbs", "test_bbs[bbs_sync_pair]", '<skipped type="pytest.skip" message="requires ZTC_BBS_UF2">x</skipped>')
+PASS_BBS = case("test_bbs", "test_bbs[bbs_sync_pair]")
+PASS_LITE = case("test_bbs", "test_bbs_lite_rotation")
+SKIP_LITE = case("test_bbs", "test_bbs_lite_rotation", '<skipped type="pytest.skip" message="requires ZTC_BBS_LITE_UF2">x</skipped>')
+SKIP_HIL = case("test_hil", "test_hil_cli_smoke", '<skipped type="pytest.skip" message="requires bench">x</skipped>')
+
+PROFILE = ["test_relay.py::test_relay[soak]", "test_bbs.py::*", "test_hil.py::*"]
+
+
+class Lab:
+	def __init__(self, xml=None, collected=COLLECTED, evidence=("candidate", "chain", "interop")):
+		self._tmp = tempfile.TemporaryDirectory()
+		self.path = Path(self._tmp.name)
+		if xml is not None:
+			(self.path / "report.xml").write_text(xml)
+		if collected is not None:
+			(self.path / "collected.txt").write_text(collected)
+		for name in evidence:
+			out = self.path / "results" / name
+			out.mkdir(parents=True)
+			(out / "engine.log").write_text("")
+
+	def states(self, expect_skip=PROFILE):
+		return {cid: state for cid, state, _ in report.verdict(self.path, expect_skip)}
+
+	def run(self, *argv):
+		buf = io.StringIO()
+		with contextlib.redirect_stdout(buf):
+			code = report.main([str(self.path), *argv])
+		return code, buf.getvalue()
+
+	def close(self):
+		self._tmp.cleanup()
+
+
+class MeshbenchReportTests(unittest.TestCase):
+	def lab(self, *args, **kwargs):
+		lab = Lab(*args, **kwargs)
+		self.addCleanup(lab.close)
+		return lab
+
+	def full(self, *cases):
+		base = {"candidate": PASS_CANDIDATE, "chain": case("test_relay", "test_relay[chain]"),
+			"interop": case("test_relay", "test_relay[interop]"), "soak": SKIP_SOAK, "bbs": SKIP_BBS, "lite": SKIP_LITE, "hil": SKIP_HIL}
+		for key, value in cases:
+			base[key] = value
+		return junit(*base.values())
+
+	def test_clean_profile_passes_check(self):
+		code, out = self.lab(self.full()).run("--check", *sum((["--expect-skip", p] for p in PROFILE), []))
+		self.assertEqual(code, 0)
+		self.assertIn("MeshBench verdict: PASS", out)
+
+	def test_assertion_and_pytest_fail_are_functional(self):
+		for body in (FAIL_ASSERT, FAIL_PYTEST):
+			states = self.lab(self.full(("chain", body))).states()
+			self.assertEqual(states["test_relay.py::test_relay[chain]"], report.FUNCTIONAL)
+
+	def test_other_exception_and_setup_error_are_infrastructure(self):
+		for body in (FAIL_EXCEPTION, SETUP_ERROR):
+			states = self.lab(self.full(("interop", body))).states()
+			self.assertEqual(states["test_relay.py::test_relay[interop]"], report.INFRASTRUCTURE)
+
+	def test_skip_outside_profile_is_unexpected(self):
+		lab = self.lab(self.full(("interop", SKIP_INTEROP)))
+		self.assertEqual(lab.states()["test_relay.py::test_relay[interop]"], report.UNEXPECTED_SKIP)
+		self.assertEqual(lab.states()["test_relay.py::test_relay[soak]"], report.EXPECTED_SKIP)
+
+	def test_bracket_in_pattern_is_literal(self):
+		states = self.lab(self.full()).states(["test_relay.py::test_relay[s]", "test_bbs.py::*", "test_hil.py::*"])
+		self.assertEqual(states["test_relay.py::test_relay[soak]"], report.UNEXPECTED_SKIP)
+
+	def test_collected_case_absent_from_junit_is_missing(self):
+		xml = junit(PASS_CANDIDATE, SKIP_SOAK, SKIP_BBS, SKIP_LITE, SKIP_HIL)
+		states = self.lab(xml).states()
+		self.assertEqual(states["test_relay.py::test_relay[chain]"], report.MISSING)
+		self.assertEqual(states["test_relay.py::test_relay[interop]"], report.MISSING)
+
+	def test_no_junit_fails_and_lists_every_case(self):
+		lab = self.lab(None)
+		states = lab.states()
+		self.assertEqual(states["(run)"], report.INFRASTRUCTURE)
+		self.assertEqual(sum(s == report.MISSING for s in states.values()), 7)
+		code, out = lab.run("--check")
+		self.assertEqual(code, 1)
+		self.assertIn("MeshBench verdict: FAIL", out)
+
+	def test_unreadable_junit_is_infrastructure(self):
+		code, out = self.lab("<testsuites><testcase").run("--check")
+		self.assertEqual(code, 1)
+		self.assertIn("unreadable JUnit report", out)
+
+	def test_missing_inventory_is_infrastructure(self):
+		states = self.lab(self.full(), collected=None).states()
+		self.assertEqual(states["(run)"], report.INFRASTRUCTURE)
+
+	def test_pass_without_engine_log_is_infrastructure(self):
+		states = self.lab(self.full(), evidence=("candidate", "interop")).states()
+		self.assertEqual(states["test_relay.py::test_relay[chain]"], report.INFRASTRUCTURE)
+
+	def test_bbs_evidence_uses_its_own_scenario_directory(self):
+		lab = self.lab(self.full(("bbs", PASS_BBS), ("lite", PASS_LITE)),
+			evidence=("candidate", "chain", "interop", "bbs_sync_pair", "bbs_lite_rotation"))
+		states = lab.states()
+		self.assertEqual(states["test_bbs.py::test_bbs[bbs_sync_pair]"], report.PASSED)
+		self.assertEqual(states["test_bbs.py::test_bbs_lite_rotation"], report.PASSED)
+
+	def test_bbs_results_do_not_break_relay_table(self):
+		lab = self.lab(self.full(("bbs", PASS_BBS)), evidence=("candidate", "chain", "interop", "bbs_sync_pair"))
+		(lab.path / "results/bbs_sync_pair/images.json").write_text('{"NodeA": "aa", "NodeB": "bb"}')
+		code, out = lab.run()
+		self.assertEqual(code, 0)
+		self.assertIn("relay traffic", out)
+		self.assertNotIn("bbs_sync_pair |", out.split("relay traffic")[1])
+
+	def test_without_check_failures_still_exit_zero(self):
+		code, out = self.lab(self.full(("chain", FAIL_ASSERT))).run()
+		self.assertEqual(code, 0)
+		self.assertIn("MeshBench verdict: FAIL", out)
+
+
+if __name__ == "__main__":
+	unittest.main()
