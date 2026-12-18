@@ -9,6 +9,10 @@ The ZephtaCore Pages site serves the installer, node configurator and guides in 
 ## 4. Dispatcher and contention
 
 **Meshtastic re-contention** ([ztc ADR 0019](../adr/ztc/0019-recontention-after-a-busy-channel.md)). MeshCore forwards and retries follow upstream's `LbtBackoff` (upstream §4.7). Meshtastic frames queued with `Dispatcher::sendForeign()` draw from their `mt::TxWindow` (`Origin`, `Client`, `Router`, `Late`, `LateHeard`) and `Dispatcher::recontendForeign()` re-draws waiting foreign frames after every heard or sent frame so foreign traffic never disrupts MeshCore timing (ztc ADR 0028). The event loop keeps one TX wake (`notifyTxQueued` keeps the soonest deadline), and `Dispatcher::msUntilNextMaintenance()` exposes an abandoned-TX expiry deadline.
+**LBT slot window floor** ([ztc ADR 0044](../adr/ztc/0044-lbt-window-floor-16-slots.md)). `LBT_BACKOFF_SLOTS` is 16, not
+upstream's 10: `lbtBackoffSlots(est)` is `2·est + 2` clamped to 16..64, and 16 before warmup. Forwards and every retry
+after a busy reading draw from it, so two forwarders that heard the same reception end tie 1 in 16 instead of 1 in 10.
+
 A bot's flood reply (`Mesh::_flood_is_reply`) waits `computeForwardDelay()` through `Mesh::originFloodDelay()`, like a forward,
 because several bots answer the same message at once.
 
