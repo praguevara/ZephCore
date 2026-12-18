@@ -56,6 +56,20 @@ fresh HOME, flash and socket. Run sequentially. Results under `$ZTC_LAB/results/
 engine log, console and emulator logs, and the event window if reached. A new run reuses those output
 names. Keep the report and results together before repeating a failure.
 
+Every case also writes `run.json` (sim state with seed, workbench and client versions, environment, image
+paths, harness hashes) and `events-all.jsonl` (every event the engine holds), even when it fails. Relay
+cases add `config.json` (placement, links, Zephyr nodes) and `commands.json` (each boot banner wait and
+console command with the engine time it was sent and, if its reply arrived, accepted). `timing.json` has one entry per round:
+Alice's origin TX, the uptime reference taken before the advert, and for each relay the engine event and
+a `stats-core` sample (`uptime_secs`, `queue_len`, engine time at send and reply) taken right after
+its RX of the message, its TX and its TxDone (TX start plus the airtime in the event). The firmware does
+not log the enqueue: a `queue_len` above its idle value in the RX sample shows the forward was already
+queued. `clock_checks` lists the clock node's samples that closed the window. `diagnosis.json` gives,
+per node and round, `stats-packets` before and after with the delta, every event the node heard or sent,
+and the packet IDs that carried Alice's message. USB cases write `messages.json`: the engine time of each
+step (startup broadcast, advert, contact, message sent, received, ACK) and, per text, the matching lines at
+the sender and the receiver.
+
 | Case | Expected observation |
 | --- | --- |
 | candidate, repeat | Two separate boots of the supplied UF2. One Alice flood reaches Bob through Relay per boot. |
@@ -145,7 +159,9 @@ lags ~9x locally (and further on CI) behind engine time, stretching its 0-2.91 s
 retransmit delay plus 1.16 s TX airtime past a fixed 35 s engine window. `MESHBENCH_RENODE_LOCKSTEP=1`
 is not used because it slows execution ~14x in wall-clock time and triggers `Dispatcher::outbound_expiry`
 before `TxDone` on the official firmware. The `official` case therefore extends its observation
-window until Relay's own `stats-core` `uptime_secs` advances by at least 6 s.
+window until Relay's own `stats-core` `uptime_secs` is at least 6 s past the sample taken after its RX
+of Alice's packet (Relay2's RX of the first hop in `mixed_chain`). The reference used to be taken before
+Alice sent, which did not guarantee 6 s from RX.
 Keep that historical failure documented and capture firmware counters before asserting the final route.
 The candidate and both negative controls passed that run.
 
@@ -333,7 +349,7 @@ setting. Do not rely on that setting. The timings are observations, not comparat
 Every finding below came from local Renode, QEMU, and MeshBench runs while building out the suite:
 
 1. **Official Arduino v1.14.1 CPU lag and rejected lockstep (`official`, `mixed_chain`):**
-   Official MeshCore repeaters busy-loop (~9–12x behind `VirtualSX1262Engine` `simMs`), so fixed `35 s` engine-time windows expired before the Arduino relay's random TX backoff elapsed. Forcing `MESHBENCH_RENODE_LOCKSTEP=1` was **tested and rejected**: it slowed emulation ~14x in wall time and triggered `outbound_expiry` before `TxDone`. Instead, control runs (`clock_node = "Relay"` on `official`, `"Relay2"` on `mixed_chain`) bound observation windows by the official node's `stats-core` `uptime_secs` advancing `>= 6 s`.
+   Official MeshCore repeaters busy-loop (~9–12x behind `VirtualSX1262Engine` `simMs`), so fixed `35 s` engine-time windows expired before the Arduino relay's random TX backoff elapsed. Forcing `MESHBENCH_RENODE_LOCKSTEP=1` was **tested and rejected**: it slowed emulation ~14x in wall time and triggered `outbound_expiry` before `TxDone`. Instead, control runs (`clock_node = "Relay"` on `official`, `"Relay2"` on `mixed_chain`) bound observation windows by the official node's `stats-core` `uptime_secs` advancing `>= 6 s` past the sample taken after its RX of the message (`timing.json`).
 2. **Zephyr autonomous startup `NodeInfo` and `ZephyrRNG` first-boot retry:**
    Zephyr repeaters and companions broadcast an autonomous 88-byte Meshtastic `NodeInfo` ~30 s after boot (`~34–49 s` engine time). `run_mesh` waits until `52000 ms` (`reboot_ms + 52000 ms` after `persistence`'s `reboot`) and `run_remote_admin` waits until `52000 ms` so startup traffic leaves the air first; `run_companions` awaits RX of the 88-byte `NodeInfo` plus `5 s` settle. Separately, `ZephyrRNG::generateFirstBootIdentity()` retries `mixIdentitySeed()` (~650 ms virtual time per 1/128 `0x00`/`0xFF` leading-byte hit), so Zephyr companions wait for `[RNG] === end` plus `3 s` sim time before `companion.connect`.
 3. **Companion flood adverts, official `P0.09` hook, and `tempradio` settle:**
