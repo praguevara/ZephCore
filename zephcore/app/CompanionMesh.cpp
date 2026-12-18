@@ -4,6 +4,7 @@
  */
 
 #include "CompanionMesh.h"
+#include <helpers/bbs/BbsModemFraming.h>  /* ZTC */
 #include <mesh/Utils.h>
 #include <helpers/AdvertDataHelpers.h>  /* ZTC */
 #include <helpers/TxtDataHelpers.h>
@@ -354,6 +355,9 @@ void CompanionMesh::startInterface(BaseSerialInterface &serial)
 bool CompanionMesh::writeFrame(const uint8_t *data, size_t len)
 {
 	LOG_DBG("RSP: 0x%02x len=%u", data[0], (unsigned)len);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: a BBS modem command is being answered */
+	if (bbsReplying()) return bbsModemSend(_bbs_reply, data, len);
+#endif
 	return _serial && _serial->writeFrame(data, len) == len;
 }
 
@@ -382,7 +386,7 @@ void CompanionMesh::sendPacketSent(uint8_t result, uint32_t tag, uint32_t est_ti
 /* [push_code][data...], only while an app is listening (pushes are lossy) */
 void CompanionMesh::sendPush(uint8_t code, const uint8_t *data, size_t len)
 {
-	if (!_serial || !_serial->isConnected()) {
+	if (!bbsReplying() && (!_serial || !_serial->isConnected())) {  /* ZTC */
 		return;
 	}
 
@@ -618,6 +622,24 @@ bool CompanionMesh::continueContactIteration()
 	}
 }
 
+/* ZTC: recover a stale BBS route on demand, using the normal DM airtime estimate. */
+int CompanionMesh::sendCompanionText(ContactInfo &contact, uint32_t timestamp, uint8_t attempt,
+				    const char *text, uint32_t &ack, uint32_t &timeout)
+{
+	if (!bbs::isBbsClientFrame(text) || contact.out_path_len == OUT_PATH_UNKNOWN) {
+		return sendMessage(contact, timestamp, attempt, text, ack, timeout);
+	}
+	const uint32_t fp = routeFingerprint(contact.out_path, contact.out_path_len, MAX_PATH_SIZE);
+	const uint32_t now = (uint32_t)_ms->getMillis();
+	if (_bbs_direct.takeMiss(contact.id.pub_key, fp, now)) {
+		resetPathTo(contact);
+		_route_hold.release(contact.id.pub_key);
+	}
+	int result = sendMessage(contact, timestamp, attempt, text, ack, timeout);
+	if (result == MSG_SEND_SENT_DIRECT) _bbs_direct.track(contact.id.pub_key, fp, ack, now, timeout);
+	return result;
+}
+
 void CompanionMesh::addPendingAck(uint32_t expected, int contact_idx, const ContactInfo *direct_to,
 				 uint32_t wait_ms)
 {
@@ -691,7 +713,7 @@ void CompanionMesh::countMissedAcks()
 /* DataStoreHost interface */
 bool CompanionMesh::onContactLoaded(const ContactInfo &c)
 {
-	/* ZTC: a save cut between two chunk files leaves a contact in both; the first is the newer */
+	/* A save cut by a power loss can store a contact twice (ZephyrFsChunks.h). */
 	if (lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE)) {
 		return true;
 	}
@@ -863,6 +885,7 @@ ContactInfo *CompanionMesh::processAck(const uint8_t *data)
 
 	AckEntry e = {};
 	int contact_idx = findAndRemoveAck(ack_crc, &e);
+	_bbs_direct.confirmed(ack_crc);  /* ZTC */
 	if (contact_idx >= 0) {
 		ContactInfo ci;
 		if (getContactByIdx(contact_idx, ci)) {
@@ -909,6 +932,13 @@ void CompanionMesh::onMessageRecv(const ContactInfo &contact, mesh::Packet *pkt,
 {
 	LOG_INF("onMessageRecv: from '%s' timestamp=%u text='%s'",
 		contact.name, sender_timestamp, text);
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: @B1: DMs go to the BBS modem link */
+	if (bbsModemTakeMessage(contact, pkt, sender_timestamp, text)) {
+		markConnectionActive(contact);
+		return;
+	}
+#endif
 
 	markConnectionActive(contact);
 	queueMessage(contact, TXT_TYPE_PLAIN, pkt, sender_timestamp, nullptr, 0, text);
@@ -1071,6 +1101,9 @@ void CompanionMesh::onCommandDataRecv(const ContactInfo &contact, mesh::Packet *
 		contact.name, sender_timestamp, text);
 
 	markConnectionActive(contact);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: replies to the BBS modem's commands */
+	if (bbsModemTakeCliReply(contact, sender_timestamp, text)) return;
+#endif
 	queueMessage(contact, TXT_TYPE_CLI_DATA, pkt, sender_timestamp, nullptr, 0, text);
 	pushMsgWaiting();
 	{
@@ -1463,6 +1496,9 @@ void CompanionMesh::onContactResponse(const ContactInfo &contact, const uint8_t 
 {
 	LOG_DBG("onContactResponse: len=%d from contact", len);
 	if (len < 4) return;  // Need at least 4-byte tag
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: responses to the BBS modem's requests */
+	if (bbsModemTakeResponse(contact, data, len)) return;
+#endif
 
 	uint32_t tag;
 	memcpy(&tag, data, 4);
@@ -1485,7 +1521,7 @@ void CompanionMesh::onContactResponse(const ContactInfo &contact, const uint8_t 
 			// New login response format — start keepalive connection
 			if (len > 5) {
 				uint16_t keep_alive_secs = ((uint16_t)data[5]) * 16;
-				if (keep_alive_secs > 0) {
+				if (keep_alive_secs > 0 && !bbsReplying()) {  /* ZTC: the app's table */
 					startConnection(contact, keep_alive_secs);
 				}
 			}
@@ -1679,6 +1715,9 @@ void CompanionMesh::onTraceRecv(mesh::Packet *packet, uint32_t tag, uint32_t aut
 	memcpy(&buf[i], path_hashes, path_len); i += path_len;
 	memcpy(&buf[i], path_snrs, path_len >> path_sz); i += (path_len >> path_sz);
 	buf[i++] = (int8_t)(packet->getSNR() * 4);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: the BBS modem's trace */
+	if (bbsModemTakeTrace(tag, buf, i)) return;
+#endif
 
 	sendPush(buf[0], &buf[1], i - 1);
 }
@@ -2170,7 +2209,7 @@ bool CompanionMesh::handleCmdSendTxtMsg(const uint8_t *data, size_t len)
 				result = sendCommandData(*contact, msg_timestamp, attempt, txt_type, text,
 							 est_timeout);
 			} else {
-				result = sendMessage(*contact, msg_timestamp, attempt, text, expected_ack, est_timeout);
+				result = sendCompanionText(*contact, msg_timestamp, attempt, text, expected_ack, est_timeout);  /* ZTC */
 			}
 
 			LOG_DBG("CMD_SEND_TXT_MSG: sendMessage result=%d expected_ack=0x%08x", result, expected_ack);

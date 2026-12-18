@@ -382,16 +382,7 @@ int main(void)
 	}
 #endif
 
-	/* First boot on a volume that is not this role's: erase everything (LittleFS,
-	 * bond NVS, QSPI). Self-limiting: this boot writes the role's data. */
-	if (!data_store.hasRoleData()) {
-		LOG_WRN("Volume holds no data for this role - formatting before first boot");
-		if (!zephcore_fs_format_all(nullptr)) {
-			LOG_ERR("First-boot format failed - /lfs is not mounted");
-		}
-	}
-
-	/* Initialize LittleFS data store */
+	/* ZTC: changing roles must preserve all volumes (ztc ADR 0042). */
 	if (!data_store.begin()) {
 		LOG_ERR("RepeaterDataStore init failed");
 	}

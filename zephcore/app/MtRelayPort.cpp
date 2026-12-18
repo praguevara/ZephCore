@@ -48,9 +48,10 @@ static bool aesEcb(const uint8_t *key, size_t key_len, const uint8_t in[16], uin
 	return psa_cipher_encrypt(cached_id, PSA_ALG_ECB_NO_PADDING, in, 16, out, 16, &n) == PSA_SUCCESS;
 }
 
-bool MtRelayPort::aesBlock(const uint8_t key[16], const uint8_t in[16], uint8_t out[16])
+bool MtRelayPort::aesBlock(const uint8_t *key, size_t key_len, const uint8_t in[16],
+			   uint8_t out[16])
 {
-	return aesEcb(key, 16, in, out);
+	return aesEcb(key, key_len, in, out);
 }
 
 bool MtRelayPort::aesBlock256(const uint8_t key[32], const uint8_t in[16], uint8_t out[16])

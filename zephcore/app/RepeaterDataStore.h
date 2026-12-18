@@ -38,7 +38,6 @@ public:
 
 	/* ZTC: rescue copy of identity, prefs and regions (ADR 0021). */
 	void openRescueCopy();
-	bool formatForFirstBoot();
 	void syncRescueCopyAtBoot(uint32_t now);
 	void noteAdminCommand();
 	void followRescueCopy();
@@ -49,6 +48,8 @@ public:
 	bool saveIdentity(const mesh::LocalIdentity& id);
 	bool loadRoomIdentity(mesh::LocalIdentity& id);        /* ZTC */
 	bool saveRoomIdentity(const mesh::LocalIdentity& id);  /* ZTC */
+	bool loadBbsIdentity(mesh::LocalIdentity& id);         /* ZTC */
+	bool saveBbsIdentity(const mesh::LocalIdentity& id);   /* ZTC */
 
 	/* Prefs management */
 	bool loadPrefs(NodePrefs& prefs);
@@ -73,13 +74,6 @@ public:
 		return _mtkeys.put(MTKEYS_PATH, node, key, max_keys, keep, ctx, epoch);
 	}
 #endif
-
-	/* True if this LittleFS volume already holds THIS role's data.  False
-	 * means the volume belongs to something else - a fresh chip, a companion,
-	 * or a node that was running Arduino MeshCore, whose nRF52 filesystems
-	 * overlap our lfs_partition (devdocs/HANDOVER_lfs_arduino_overlap.md).
-	 * Callers format on false; see the note on BASE_PATH below. */
-	bool hasRoleData() const;
 
 	/* Get base path for repeater storage */
 	const char* getBasePath() const;

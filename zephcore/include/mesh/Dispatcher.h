@@ -299,7 +299,7 @@ protected:
   // ZEPHCORE: duty cycle as a percentage (upstream: getAirtimeBudgetFactor);
   // admin packets are exempt from the budget gate.
   virtual uint8_t getDutyCyclePercent() const;
-  static bool isAdminPacket(const Packet* pkt);
+  virtual bool isAdminPacket(const Packet* pkt) const;  // ZTC: locally originated BBS sync obeys the duty budget.
   // How long the driver's LBT may refuse every transmit before we conclude the
   // detector is too sensitive and relax it one step (see checkSend()).
   virtual uint32_t getTxStarvationDuration() const;

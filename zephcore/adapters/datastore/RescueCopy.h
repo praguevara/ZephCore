@@ -19,7 +19,6 @@ public:
 	void begin();
 
 	/* Drops every setting in the region. */
-	void clear();
 
 	int read(const char *key, void *buf, size_t cap);
 	bool write(const char *key, const void *data, size_t len);
@@ -82,7 +81,6 @@ public:
 	void open();
 
 	/* After a first-boot format that kept the storage. */
-	void clearUnlessWorthKeeping();
 
 	/* Before the files are loaded; see rescue::Copy::atBoot(). */
 	void atBoot(uint32_t now) { _copy.atBoot(now); }

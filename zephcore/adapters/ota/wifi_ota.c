@@ -14,6 +14,7 @@
 #include "wifi_ota.h"
 #include "ota_page.h"
 #include "../../helpers/pm_sleep_guard.h"
+#include "../../helpers/bbs/OtaCompat.h"  /* ZTC */
 #include "../board/zephyr_poweroff.h"
 
 #include <zephyr/kernel.h>
@@ -24,6 +25,7 @@
 #include <zephyr/net/http/service.h>
 #include <zephyr/net/http/server.h>
 #include <zephyr/dfu/flash_img.h>
+#include <zephyr/storage/flash_map.h>  /* ZTC */
 #include <zephyr/dfu/mcuboot.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/logging/log.h>
@@ -46,6 +48,22 @@ static bool ota_active;
 static struct flash_img_context flash_ctx;
 static size_t total_bytes_received;
 static bool flash_ctx_initialized;
+
+#if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT)
+/* ZTC: embedded compatibility marker so OTA rejects images built for another board or slot map. */
+_Static_assert(sizeof(CONFIG_BOARD) <= ZTC_OTA_BOARD_MAX, "board name exceeds OTA tag");
+static const struct ztc_ota_tag ztc_ota_self_tag __attribute__((used)) = {
+	{ 'Z', 'T', 'C', 'O', 'T', 'A', '1', ':' },
+	{
+		(uint8_t)(PARTITION_SIZE(slot0_partition) & 0xffU),
+		(uint8_t)((PARTITION_SIZE(slot0_partition) >> 8) & 0xffU),
+		(uint8_t)((PARTITION_SIZE(slot0_partition) >> 16) & 0xffU),
+		(uint8_t)((PARTITION_SIZE(slot0_partition) >> 24) & 0xffU),
+	},
+	CONFIG_BOARD,
+};
+static struct ztc_ota_scan_state ota_scan;
+#endif
 
 /* Identity strings for web page */
 static char identity_json[128];
@@ -227,6 +245,16 @@ static int upload_handler(struct http_client_ctx *client,
 			}
 			flash_ctx_initialized = true;
 			total_bytes_received = 0;
+#if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT)
+			const struct ztc_ota_tag *volatile self_tag = &ztc_ota_self_tag;
+			const struct ztc_ota_tag *tag = self_tag;
+			const uint32_t expected_slot0 =
+				(uint32_t)tag->slot0_le[0] |
+				((uint32_t)tag->slot0_le[1] << 8) |
+				((uint32_t)tag->slot0_le[2] << 16) |
+				((uint32_t)tag->slot0_le[3] << 24);
+			ztc_ota_scan_init(&ota_scan, expected_slot0, tag->board);
+#endif
 			LOG_INF("OTA upload started");
 		}
 
@@ -235,6 +263,20 @@ static int upload_handler(struct http_client_ctx *client,
 		 * flash_area handle is closed. */
 		bool is_final = (status == HTTP_SERVER_REQUEST_DATA_FINAL);
 
+#if DT_NODE_EXISTS(DT_NODELABEL(bbs_data))
+		/* ZTC: reject oversized updates before staging writes beyond the firmware budget. */
+		const size_t budget = PARTITION_OFFSET(bbs_data) - PARTITION_OFFSET(slot0_partition);
+		if (total_bytes_received > budget || request_ctx->data_len > budget - total_bytes_received) {
+			flash_area_close(flash_ctx.flash_area);
+			flash_ctx.flash_area = NULL;
+			flash_ctx_initialized = false;
+			response_ctx->status = HTTP_400_BAD_REQUEST;
+			response_ctx->body = (const uint8_t *)fail_resp;
+			response_ctx->body_len = sizeof(fail_resp) - 1;
+			response_ctx->final_chunk = true;
+			return 0;
+		}
+#endif
 		if (request_ctx->data_len > 0 || is_final) {
 			ret = flash_img_buffered_write(&flash_ctx,
 						       request_ctx->data,
@@ -251,16 +293,48 @@ static int upload_handler(struct http_client_ctx *client,
 				return 0;
 			}
 			total_bytes_received += request_ctx->data_len;
+#if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT)
+			if (request_ctx->data_len > 0) {
+				ztc_ota_scan_feed(&ota_scan,
+						  request_ctx->data,
+						  request_ctx->data_len);
+			}
+#endif
 		}
 
 		if (is_final) {
 			LOG_INF("OTA upload complete: %u bytes",
 				(unsigned)total_bytes_received);
 
-			/* No client-side validation — let MCUboot decide on next
-			 * boot. A bogus image fails signature/magic check there
-			 * and the bootloader falls back to slot0. Worst case is
-			 * an unnecessary reboot; we never brick. */
+#if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT)
+			if (ota_scan.result == ZTC_OTA_TAG_MISMATCH) {
+				LOG_ERR("OTA rejected: image built for another board or partition map");
+				flash_ctx_initialized = false;
+				response_ctx->status = HTTP_400_BAD_REQUEST;
+				response_ctx->body = (const uint8_t *)fail_resp;
+				response_ctx->body_len = sizeof(fail_resp) - 1;
+				response_ctx->final_chunk = true;
+				return 0;
+			}
+			if (ota_scan.result == ZTC_OTA_TAG_NONE) {
+				LOG_WRN("OTA image has no board tag (legacy build)");
+			}
+#endif
+
+#if DT_NODE_EXISTS(DT_NODELABEL(bbs_data))
+			/* ZTC: the bootloader still owns authentication. */
+			struct mcuboot_img_header image;
+			if (boot_read_bank_header(PARTITION_ID(slot1_partition), &image, sizeof(image)) ||
+			    image.mcuboot_version != 1 || !image.h.v1.image_size ||
+			    image.h.v1.image_size >= total_bytes_received) {
+				flash_ctx_initialized = false;
+				response_ctx->status = HTTP_400_BAD_REQUEST;
+				response_ctx->body = (const uint8_t *)fail_resp;
+				response_ctx->body_len = sizeof(fail_resp) - 1;
+				response_ctx->final_chunk = true;
+				return 0;
+			}
+#endif
 
 			/* Mark new image for boot (overwrite-only: permanent) */
 			ret = boot_request_upgrade(BOOT_UPGRADE_PERMANENT);

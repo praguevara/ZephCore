@@ -53,10 +53,9 @@ void Bridge::setPki(const PkiCrypto *crypto, const uint8_t seed[32])
 
 bool Bridge::setChannel(uint8_t channel_id, const char *name, const uint8_t *psk, size_t psk_len)
 {
-	uint8_t key[16];
-	bool enc;
+	ChannelKey key;
 
-	if (!expandPsk(psk, psk_len, key, enc)) {
+	if (!expandPsk(psk, psk_len, key)) {
 		return false;
 	}
 	Channel *slot = nullptr;
@@ -75,9 +74,8 @@ bool Bridge::setChannel(uint8_t channel_id, const char *name, const uint8_t *psk
 	}
 	slot->used = true;
 	slot->id = channel_id;
-	slot->encrypted = enc;
-	memcpy(slot->key, key, 16);
-	slot->hash = channelHash(name, key, enc);
+	slot->key = key;
+	slot->hash = channelHash(name, key);
 	return true;
 }
 
@@ -346,7 +344,7 @@ RxResult Bridge::handleFrame(const uint8_t *raw, size_t len, int8_t snr_x4, Sink
 			continue;
 		}
 		memcpy(buf, raw + kHeaderLen, plen);
-		if (c.encrypted && !ctrCrypt(_aes, c.key, h.from, h.id, buf, plen)) {
+		if (c.key.len && !ctrCrypt(_aes, c.key, h.from, h.id, buf, plen)) {
 			continue;
 		}
 		if (decodeData(buf, plen, d)) {
@@ -600,7 +598,7 @@ void Bridge::traceRelay(const Header &h, const Data &d, const Channel &c, int8_t
 	out.payload_len = encodeRouteDiscovery(r, route, sizeof(route));
 	const size_t n = out.payload_len ? encodeData(out, data, kMaxFrame - kHeaderLen) : 0;
 
-	if (n == 0 || (c.encrypted && !ctrCrypt(_aes, c.key, h.from, h.id, data, n))) {
+	if (n == 0 || (c.key.len && !ctrCrypt(_aes, c.key, h.from, h.id, data, n))) {
 		return;
 	}
 	memcpy(relay_out + kHeaderLen, data, n);
@@ -693,7 +691,7 @@ size_t Bridge::buildFrame(const TxSpec &t, uint8_t *out, size_t cap)
 
 		return sealed ? kHeaderLen + sealed : 0;
 	}
-	if (ch->encrypted && !ctrCrypt(_aes, ch->key, _self, h.id, out + kHeaderLen, n)) {
+	if (ch->key.len && !ctrCrypt(_aes, ch->key, _self, h.id, out + kHeaderLen, n)) {
 		return 0;
 	}
 	return kHeaderLen + n;

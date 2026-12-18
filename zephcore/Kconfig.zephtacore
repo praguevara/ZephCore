@@ -70,6 +70,112 @@ config ZEPHCORE_REPEATER_ROOM
 	  while retaining full repeater discovery, neighbors and routing.
 	  Controlled at runtime via "mc.room.enable on|off".
 
+config ZEPHCORE_BBS_QSPI
+	def_bool y
+	depends on ZEPHCORE_ROLE_REPEATER && $(dt_nodelabel_enabled,qspi_lfs)
+	depends on !$(dt_nodelabel_enabled,bbs)
+	help
+	  Reuse /ext/bbs on a provisioned external volume. A dedicated BBS
+	  partition takes precedence. The service defaults to off.
+
+config ZEPHCORE_REPEATER_BBS
+	bool "Enable native BBS inside Repeater"
+	depends on ZEPHCORE_ROLE_REPEATER
+	depends on $(dt_nodelabel_enabled,bbs) || ZEPHCORE_BBS_QSPI
+	default y
+	help
+	  Adds a secondary virtual chat identity (ADV_TYPE_CHAT) inside the
+	  Repeater role hosting a persistent bilingual BBS (boards, private
+	  mail, user directory, node status, bulletins, wall, polls) on the
+	  experimental /bbs LittleFS volume (devicetree node "bbs"); a board
+	  without one requires the external LittleFS volume. Off at runtime until "mc.bbs.enable on".
+
+if ZEPHCORE_REPEATER_BBS
+
+config ZEPHCORE_BBS_LITE
+	bool "Boards and private mail only"
+	depends on !ZEPHCORE_BBS_QSPI
+
+config ZEPHCORE_BBS_MAX_USERS
+	int "BBS: max persisted user records"
+	default 8 if ZEPHCORE_BBS_LITE
+	default 128 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+	default 64
+	range 8 128
+
+config ZEPHCORE_BBS_MAX_BOARDS
+	int "BBS: max forum boards"
+	default 8
+	range 2 12
+
+config ZEPHCORE_BBS_MAX_POSTS_PER_BOARD
+	int "BBS: maximum local post index entries per board"
+	default 160 if ZEPHCORE_BBS_LITE
+	default 4096 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+	default 2048
+	range 8 4096
+
+config ZEPHCORE_BBS_MAX_MAIL
+	int "BBS: max private mail records"
+	default 32 if ZEPHCORE_BBS_LITE
+	default 256 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+	default 128
+	range 8 256
+
+config ZEPHCORE_BBS_MAX_WALL
+	int "BBS: max wall shoutbox entries"
+	default 8 if ZEPHCORE_BBS_LITE
+	default 64 if SOC_FAMILY_ESPRESSIF_SPIRAM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+	default 32
+	range 8 64
+
+config ZEPHCORE_BBS_MAX_POLLS
+	int "BBS: max community polls"
+	default 2 if ZEPHCORE_BBS_LITE
+	default 8
+	range 2 16
+
+config ZEPHCORE_BBS_MAX_BULLETINS
+	int "BBS: max static bulletins"
+	default 2 if ZEPHCORE_BBS_LITE
+	default 8
+	range 2 16
+
+config ZEPHCORE_BBS_MAX_SESSIONS
+	int "BBS: max concurrent LRU sessions"
+	default 4 if ZEPHCORE_BBS_LITE
+	default 16
+	range 4 32
+
+config ZEPHCORE_REPEATER_BBS_MEDIA
+	bool "BBS: media storage and chunked transfers"
+	depends on !ZEPHCORE_BBS_LITE
+	help
+	  Adds the media index, upload slots and transfer commands. Disabling
+	  this leaves existing media on the BBS volume untouched.
+
+config ZEPHCORE_REPEATER_BBS_FEEDS
+	bool "BBS: autonomous WiFi HTTP/HTTPS feeds worker"
+	depends on !ZEPHCORE_BBS_LITE
+	depends on WIFI && NET_SOCKETS && DNS_RESOLVER
+	help
+	  Polls Open-Meteo weather, HamQSL solar propagation, and an optional
+	  RSS/Atom feed on a low-priority background thread whenever WiFi STA
+	  is up, caching snapshots atomically to /bbs/feeds/cache.dat.
+	  Opt-in: build with boards/common/bbs_feeds.conf. With the uplink in
+	  the same build, the uplink runs the WiFi station and the feeds use it.
+
+endif # ZEPHCORE_REPEATER_BBS
+
+config ZEPHCORE_COMPANION_BBS_BLE
+	bool "Companion secondary BLE GATT service for BBS modem (@B1:)"
+	depends on ZEPHCORE_ROLE_COMPANION && BT && BT_MAX_CONN >= 2
+	help
+	  Registers a secondary authenticated BLE GATT service for the retro BBS
+	  modem protocol, so a BBS client can connect beside the official
+	  MeshCore app on NUS. Opt-in: build with
+	  boards/common/bbs_modem.conf, which also sets BT_MAX_CONN=2.
+
 config ZEPHTACORE_RESCUE_COPY
 	def_bool y
 	depends on SETTINGS_NVS && (ZEPHCORE_ROLE_REPEATER || ZEPHCORE_ROLE_ROOM_SERVER)

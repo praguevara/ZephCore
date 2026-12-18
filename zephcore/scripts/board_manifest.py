@@ -18,6 +18,8 @@ native-Linux preset boards/linux_native/<preset>.conf carries a sibling
       ble_ota: false                 # opt-out: the companion has no DRAM for
                                      # BLE OTA (on by default for every
                                      # companion built with --sysbuild)
+      bbs_internal_16: true          # validated 16 MiB internal BBS reservation
+                                     # inside slot0 (repeater-only)
     release:                         # absent = not published (bring-up)
       roles: [companion, repeater]   # REQUIRED in release
       variants:                      # extra builds; only `zephtacore` is published (ZTC)
@@ -58,7 +60,7 @@ PLATFORM_DIRS = {"nrf52840": "nrf52", "nrf54l": "nrf54l", "esp32": "esp32",
                  "mg24": "mg24", "stm32wl": "stm32wl"}
 ROLES = ("companion", "repeater", "room_server", "observer")
 KEYS = {"target", "capabilities", "release", "catalog", "linux"}
-CAPS = {"ble_ota", "light_sleep", "light_sleep_companion", "wifi"}
+CAPS = {"bbs_internal_16", "ble_ota", "light_sleep", "light_sleep_companion", "wifi"}
 CATALOG_KEYS = {"device", "maker", "new", "img", "own_img", "subtitle"}
 CAP_LINE = re.compile(r"^  (\w+): (true|false)\s*$", re.M)
 

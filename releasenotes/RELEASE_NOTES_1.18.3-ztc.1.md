@@ -28,6 +28,39 @@ Built on **ZephCore `1.18.3-zephcore`** (`c6e4958c`) and Zephyr `add26c03`.
 - **510 contacts:** going back to a firmware with fewer contacts keeps only the first ones it loads; the rest are lost at
   its next save.
 
+## New: BBS on the repeater (ztc ADR 0033)
+
+- A repeater on a board with a `/bbs` flash volume (today the Heltec WiFi LoRa 32 V4.3) can host a BBS: a second chat
+  contact, "<name> BBS", with boards, private mail, user list, node status, bulletins, wall and polls, in Spanish or
+  English. Any MeshCore app talks to it in plain text; clients can use the `@B1:` protocol. It is off until
+  `mc.bbs.enable on`; see `mc.bbs.*` in the CLI reference.
+- **Heltec V4.3: one flash over USB is needed.** The partition table changes (two 5.75 MB app slots, a 4.05 MB
+  `/bbs` volume at `0xB90000`); an OTA update cannot change it. `storage` and `/lfs` keep their place, so settings
+  and keys stay unless the chip is erased. This applies to every V4.3 build (companion and room server too), which
+  also mounts `/bbs` and erases it on a factory reset.
+- The BBS answers only users whose advert it has heard since it started: after a repeater reboot, a user may need to
+  send an advert before the BBS replies. A busy BBS leaves some messages unanswered (16, then one every 4 s).
+- A factory reset also erases `/bbs`.
+- **Games:** chess and checkers against another user or the BBS bot (either colour), and text doors (Wordle, Hangman,
+  Blackjack, Trivia) with a Hall of Fame. A user may have 4 active matches per game; door points are capped at 100
+  a day. A read-only or private BBS lets only users with write access play doors. Not yet tested on hardware.
+- **Phase 1 BBS data is kept:** `/bbs/users.dat` from an earlier ztc build is converted on the first start.
+- **Media:** the BBS keeps up to 16 small items (ANSI art, images, audio, at most 4 KB each): `/media` lists them,
+  `/art <id>` shows ANSI art in chat, and the BBS client lists, shows, uploads and deletes them over `@B1:MEDIA_*`.
+  Uploading needs write access; a user keeps at most 2 items (a new one replaces their oldest) and an upload never
+  removes someone else's item, so a full store answers `FULL`. The SysOp deletes with `mc.bbs.media.del <id>`. Not
+  yet tested on hardware.
+- **Companion BBS modem (opt-in build):** a companion built with `boards/common/bbs_modem.conf` accepts a second
+  BLE connection for a BBS client (`zephcore/tools/retro_bbs_web/`) next to the MeshCore app. Release binaries do not
+  include it. Not yet tested on hardware.
+- **WiFi feeds (opt-in build):** a Heltec V4.3 repeater built with `boards/common/bbs_feeds.conf` fetches weather
+  (Open-Meteo, at the node's position), solar and band conditions (HamQSL) and an RSS/Atom feed over WiFi, and serves
+  them from `/feeds`, `/weather`, `/solar` and `/news`, marked old after 6 hours. Turn on with
+  `mc.bbs.feeds on`; see `mc.bbs.feed.*`. The MQTT uplink and the feeds do not fit in one Heltec V4.3 build yet
+  (internal RAM); where both are built, the feeds use the uplink's WiFi and their own network settings are refused. HTTPS is encrypted but the server is not verified, so a hostile WiFi
+  network could serve false data. Responses longer than about 4 KB are cut (long RSS feeds show their first items).
+  Release binaries do not include it. Not yet tested on hardware.
+
 ## Sync Architecture (ADR 0031)
 
 - Rebuilt onto `1.18.3-zephcore` with a Thin-Seam & Sidecar layout (`zephcore/zephtacore.cmake`, `tests/CMakeLists.ztc.cmake`, `docs/adr/ztc/`, `docs/zephtacore/UPSTREAM_SYNC.md`) leaving upstream MeshCore-ported files and upstream unit test suites free of fork feature bloat.

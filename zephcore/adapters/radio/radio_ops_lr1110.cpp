@@ -26,7 +26,7 @@ static void lr11xx_set_sync_word_kinds(const struct device *dev, SyncKind rx, Sy
  * remedy anyway cost packets (LLD 03 §13). Drift recalibration is specified
  * (UM: image cal after > 10 C), with the temperature from the board. */
 const LoRaRadioOps kLoRaRadioOps = {
-	.loramac_node = false,
+	.sx127x = false,
 	.rssi_inst = lr11xx_get_rssi_inst,
 	.rssi_burst = lr11xx_get_rssi_burst,
 	.is_receiving = lr11xx_is_receiving,

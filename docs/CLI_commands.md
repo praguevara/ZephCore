@@ -7,6 +7,7 @@ The text CLI of every ZephCore role. Commands are sent over USB serial (CDC-ACM)
 | **Repeater** | Every section except Room Server, the two Companion sections and Observer |
 | **Forwarder** | The repeater's CLI, with per-radio suffixes and `fwd` — see [Forwarder](#forwarder-zephcore-only-config_zephcore_role_forwarder) |
 | **Room server** | Shares the repeater's CLI — the common commands (radio, region, password, advert, gps, etc.) plus `setperm` / `get acl` — and adds `room.post` |
+| **Sensor** | The common commands plus `setperm` / `get acl`, Radiacode, and the Sensor section (`alert`, `series`, `io`, `sensor.interval`); `set repeat on` is refused |
 | **Companion** | The common commands (`helpers/CommonCLI.cpp`) from USB or the app's CLI, plus Companion BLE, Companion WiFi and Companion Extras. The repeater's and room server's own commands (`setperm`, `get acl`, `discover.neighbors`, `uplink.*`, `room.post`) are not there. Over the mesh, a contact with remote CLI permission reaches only the commands upstream's companion has |
 | **Observer** | Its own small CLI, USB only — see [Observer](#observer-zephcore-only). No other section applies |
 
@@ -16,6 +17,7 @@ The text CLI of every ZephCore role. Commands are sent over USB serial (CDC-ACM)
 - `helpers/CommonCLI.cpp` `handleRegionCmd()` — the `region` sub-CLI (as upstream); the `region load` line reader stays in each role
 - `app/RepeaterUplink.cpp` — `get`/`set uplink.*` (ESP32 uplink builds only)
 - `app/RoomServerMesh.cpp` — room-server-specific commands (`room.post`)
+- `app/SensorMesh.cpp`, `helpers/sensors/SensorRules.cpp` — sensor-specific commands (`io`, `alert`, `series`, `sensor.interval`)
 - `app/ForwarderMesh.cpp`, `helpers/ForwarderPolicy.cpp`, `helpers/ForwarderRules.cpp` — the forwarder's side routing and `fwd`
 - `src/main_companion.cpp`, `app/PowerPolicy.cpp` with `helpers/AutoShutdownCli.h`, `app/CompanionWifi.cpp` — companion-only commands (`v.*`, `autoshutdown`, `help`, `wifi.*`)
 - `helpers/ZCommand.h`, `helpers/CommonCLI_ztc.cpp` — ZephtaCore extension commands (`mt.*`, `mc.*`, `zc.*`)
@@ -112,6 +114,36 @@ Every clock set (these commands, GPS, the app, mesh time sync, SNTP) is also wri
 
 ---
 
+## Sensor (`CONFIG_ZEPHCORE_ROLE_SENSOR`)
+
+Upstream's sensor role. Every `sensor.interval` seconds the node reads its telemetry (battery, MCU temperature, every
+sensor `sensor list` shows, the Radiacode), pushes it to subscribed clients whose minimum change it passed, records the
+series and checks the alerts. Alert, series and interval settings are saved in the `sensor` file next to the region map.
+
+| Command | Description |
+|---------|-------------|
+| `io` | Read the board's user I/O bits, hex: the outputs as last written, the inputs as they read now. The lines and their bits come from the board's `zephcore,user-io` devicetree node (`dts/bindings/gpio/zephcore,user-io.yaml`); `0` on a board without one, as upstream |
+| `io <hex>` / `io s <hex>` / `io r <hex>` / `io t <hex>` | Write the bits / set / reset / toggle the given bits; replies the new value. Input bits ignore writes. Outputs start inactive at boot and are not saved. `Err - bad params` |
+| `set repeat on` | Replies `ERR - repeat now deprecated`, as the room server: a sensor never forwards other nodes' packets *(ZephCore: upstream's sensor can be switched to repeat)* |
+| `alert` / `alert list` | *(ZephCore only)* The alert rules, one per line: `1 ch1 volt<3.4 clr3.5 hi Battery is critical!`, ` *` after an active one. `> no alerts` |
+| `alert add <ch> <type> <below\|above> <threshold> <clear> <hi\|lo> <text>` | *(ZephCore only)* An alert on telemetry channel `ch` (1 = the node itself; `get` the telemetry to see the others), value `type`: `volt`, `temp`, `hum`, `press`, `curr`, `power`, `lux`, `alt`, `analog`, `generic`, `pct`, `dist`, or the LPP number. It goes active when the value passes the threshold and inactive only once it is back past `clear` (at or above the threshold for `below`, at or below for `above`). `hi`: sent to each admin with the high-priority alert permission, up to 4 tries each until ACKed; `lo`: one try to each with the low-priority one. Sent direct when the admin's path is known, else flooded in the default scope, as upstream. Text up to 40 characters. Up to 4 rules (`CONFIG_ZEPHCORE_SENSOR_MAX_RULES`). Default: upstream's `1 volt below 3.4 3.5 hi Battery is critical!` and `1 volt below 3.6 3.7 lo Battery is low` |
+| `alert del <n>` | *(ZephCore only)* Remove rule n (as `alert` numbers them). Any change of the rules clears the active states |
+| `series` / `series list` | *(ZephCore only)* The recorded series: `1 ch1 volt 300s x288` (channel, type, interval, slots) |
+| `series add <ch> <type> <interval> <slots>` | *(ZephCore only)* Record a value every `interval` seconds (10 s to 1 day), `slots` deep, for the min/max/avg request. All series share `CONFIG_ZEPHCORE_SENSOR_SERIES_SLOTS` (576) slots; up to 4 series. Default: upstream's battery, `1 volt 300 288` (a day). Any change of the series starts every series over |
+| `series del <n>` | *(ZephCore only)* Remove series n |
+| `get sensor.interval` / `set sensor.interval <s>` | *(ZephCore only)* Seconds between reads, 10 s to 1 day; default 60, upstream's fixed value. Each read also starts a fresh Radiacode read when `rad` is on |
+
+Clients: telemetry (any login; guests get the base values, shared-password logins no position), min/max/avg over a
+window and subscribe/unsubscribe (read-only and above; a subscribe needs a region: the request's scope or `region
+default`), the access list (admin).
+
+Floods, as upstream's sensor: an alert or a subscription push goes direct when the client's path is known and is
+flooded (in the default scope or the subscription's) when it is not; the periodic flood advert is off by default
+(`flood.advert.interval` 0, upstream's sensor value, where other roles default to 47 h). Admins get both alert permissions when first saved; `setperm` sets them (bit 6 =
+low-priority alerts, bit 7 = high-priority).
+
+---
+
 ## Region Filtering
 
 Regions control which flood packets the repeater forwards. The region tree is hierarchical; the wildcard `*` region is the root.
@@ -138,6 +170,34 @@ Regions control which flood packets the repeater forwards. The region tree is hi
 **Region load format:** one region per line, indented with spaces to indicate depth. Append `F` after the name to mark flood-allowed (otherwise flood is denied by default).
 
 **`region def` format:** space-separated tokens; a cursor starts at `*`. Each token is `name` (create child of cursor, advance cursor to it) or `name|jump` / `name,jump` (create child of cursor, then move cursor to the existing region `jump`). Does **not** auto-save — follow with `region save`. Reply is the updated region tree. Example — branched tree: `region def west pnw or pdx|pnw wa sw-wa`. Example — flat list: `region def west|* pnw|* or|* pdx|*`.
+
+---
+
+## Request Filter (ZephCore only; repeater and forwarder)
+
+Automated tools that poll or log in to a node that never answers (it is gone, or drops the requests) keep
+flooding the whole mesh with requests. The repeater tracks flood requests (REQ) and logins (ANON_REQ) per pair of
+requester and target. When a pair has had **8 requests with no reply over at least 2 hours**, it is *dead*: the
+repeater forwards **one of its requests per hour** and refuses the rest. Any reply from the target to the requester
+(a response, a path return or a message, flooded or direct) makes the pair live again at once. A refused request
+waits at most an hour for the next forwarded one, so a target that comes back is found.
+
+Direct messages, channel messages, ACKs, path returns, adverts, direct-routed packets and requests addressed to
+this repeater are never refused. Requests are matched on what the packet shows: a request's 1-byte source and
+destination hashes, a login's first 4 bytes of the sender key and the destination hash.
+
+| Command | Description |
+|---------|-------------|
+| `filter` / `filter status` | `> on, pairs 43/128, dead 7, refused req:1000 anon:234, probes 56, timed out 3`: the switch, pairs tracked, dead pairs, requests and logins refused, requests of dead pairs forwarded (probes), pairs forgotten after 7 days unheard. Counters since boot, `clear stats` or `filter clear` |
+| `filter on` / `filter off` | Default **on**. Off only stops the refusals: the pairs are still tracked, and switched on again the filter acts on what it has learned. Saved in `prefs.json` |
+| `filter dead` | Dead pairs, most refused first: `> b1>80 r47 5m 3e2fc4ff>af r812 2h`: the pair (requester `>` target; a login shows 4 bytes of the sender key), its refused requests and the time since it was last heard |
+| `filter top` | Pairs by request rate, answered ones included: `> 22>67 40/h dead ec>bc 12/h 5f>80 2/h u5`. `dead`, or `u<n>`: n requests without a reply so far. The rate is an estimate that decays by half every hour; `128+/h` means at least that |
+| `filter clear` | Forgets every pair and zeroes the counters; the switch stays as it is |
+
+A list that does not fit a remote reply ends in `+`. 128 pairs are tracked; when the table is full, a one-off pair
+makes room before a busy or dead one. A pair not heard for 7 days is forgotten. The table is kept in
+`/lfs/repeater/filter`, so a repeater that restarts (a solar node in winter) keeps what it learned; time switched
+off does not count. Packet-logging builds print a `DEAD` line for each refused request and `FLT` lines for every tracked request, every change of a pair and, hourly, the whole table.
 
 ---
 
@@ -194,7 +254,7 @@ Regions control which flood packets the repeater forwards. The region tree is hi
 | `gps advert share` | Include live GPS location in advertisements |
 | `gps advert prefs` | Include stored lat/lon from prefs in advertisements. `get advert.loc` / `set advert.loc` are the same setting under upstream's newer name |
 | `set gps duty <sec>` | *(ZephCore only)* The setting upstream calls `gps period` (seconds only, does not turn the GPS on). GPS duty interval (standby seconds between fixes). `0` = always-on (continuous; streams fresh fixes, can download a full almanac). Floor 10s, cap 604800 (1 week). Persists to flash, applied live. |
-| `set gps duty default` | *(ZephCore only)* Reset GPS duty to the role default (repeater/room 48h, companion 300s) |
+| `set gps duty default` | *(ZephCore only)* Reset GPS duty to the role default (repeater/room/sensor 48h, companion 300s) |
 | `set gps standby <sec>` | *(ZephCore only)* Every board. Duty intervals up to `<sec>` keep the GPS module's state between fixes (a fix in seconds on wake); longer intervals power it off fully (cold start, minutes, but no draw in between) and give each wake the long acquire window (`gps firstfix`, 300 s by default, on a companion instead of 120 s; servers always use 300 s after their first window). `0` = always power off fully. Default 3600. Cap 604800. Persists to flash; applies at the next standby. What "keeps its state" means depends on the board: backup sleep with the RTC supply kept (T1000-E, MeshTracker X1), the module's standby pin with the supply kept (SenseCAP Solar). A board with a single way to switch its GPS off (a bare supply switch, a bare standby pin such as the Wio Tracker L1, or the UART sleep command) does the same on both sides of the limit. |
 | `set gps standby default` | *(ZephCore only)* Reset the standby threshold to 3600 s |
 | `set gps diag <0\|1\|on\|off>` | *(ZephCore only)* Arm GPS module-configuration diagnostics (see below). Not persisted — clears on reboot |
@@ -260,8 +320,8 @@ The repeater and the companion repeat Meshtastic floods on the radio they share 
 | `mt.role` / `mt.role <role>` | Role announced in our NodeInfo and its timing. Repeater: `client\|client_base\|router\|router_late\|repeater`, default `client_base`. Companion: `client_mute\|client`, default `client_mute`. `router` repeats in the first slots, before any client; `router_late` waits like a client and, when it hears another node send the same frame, goes after the whole client window. No role cancels a repeat when it hears another node send the same frame: after every frame heard, our copy draws its wait again in the window of its role. `client_base` tells other nodes this one is fixed, so they may keep hops for what it repeats (`mt.zerohop`). `client_mute` repeats nothing, whatever `mt.relay` says: a companion that should repeat is set to `client`. A node that was set up before this release keeps the role it stored. |
 | `mt.relay` / `mt.relay off\|essential\|all` | What is repeated (default `essential` on the repeater, `off` on the companion). `essential`: text, direct messages, their ACKs, NodeInfo and traceroute, which are always sent even if another node repeated them first, plus position, which is dropped if another node repeats it while ours waits. `all`: those, plus telemetry and the other ports, dropped the same way. |
 | `mt.relay.opaque` / `mt.relay.opaque on\|off\|1\|0` | Also repeat frames of channels this node holds no key for (default on), in `essential` and in `all`. What they carry is unknown (the port is inside the encrypted payload), so in `essential` they are repeated whatever they carry, telemetry and the other ports included, which `essential` does not repeat on a channel this node holds; they are dropped if another node repeats them while ours waits; direct messages between nodes count as essential and are always sent. |
-| `mt.channel` / `mt.channel <name> [default\|<base64 key>]` | *(repeater)* The primary channel the NodeInfo goes out on (default `SFNarrow`, default key). Name up to 11 characters; the key is 1 or 16 bytes in base64; the name alone keeps the key. The key is never printed. |
-| `mt.channel.add <name> [default\|<base64 key>]` | *(companion)* Adds a Meshtastic channel. The key is written as Meshtastic shows it: 1 byte (`AQ==` the default key, `Ag==` its variant 2) or 16 bytes in base64; without it, the default key. The app lists the channel as `#mt-<name>` in lower case, with its own secret. At most 8 channels; a name whose `#mt-` form is already in use is refused, and so is one the app has no free slot for. |
+| `mt.channel` / `mt.channel <name> [default\|<base64 key>]` | *(repeater)* The primary channel the NodeInfo goes out on (default `SFNarrow`, default key). Name up to 11 characters; the key is 1, 16 (AES-128) or 32 (AES-256) bytes in base64; the name alone keeps the key. The key is never printed. |
+| `mt.channel.add <name> [default\|<base64 key>]` | *(companion)* Adds a Meshtastic channel. The key is written as Meshtastic shows it: 1 byte (`AQ==` the default key, `Ag==` its variant 2), or 16 (AES-128) or 32 (AES-256) bytes in base64; without it, the default key. The app lists the channel as `#mt-<name>` in lower case, with its own secret. At most 8 channels; a name whose `#mt-` form is already in use is refused, and so is one the app has no free slot for. |
 | `mt.channel.remove <name>` | *(companion)* Removes the channel and its slot in the app. Deleting the channel in the app does the same, and renaming it to another `#mt-<name>` renames it here (lower case, same key). The app cannot create a `#mt-` channel: it gets an error, and the channel is added with `mt.channel.add`. |
 | `mt.channel` | *(companion)* The channels and their keys: `> SFNarrow=1 Test=2 Mine=key` (a number is a default key variant, `key` a key of your own; the key is never printed). |
 | `mt.hops` / `mt.hops <0-7>` | `hop_limit` of the frames this node originates (default `CONFIG_ZEPHTACORE_MT_HOP_LIMIT`). |
@@ -341,6 +401,25 @@ MeshCore flood packets carry the hash of every repeater they crossed, first repe
 | `zc.ping.ignore.remote` / `zc.ping.ignore.remote on\|off\|1\|0` | Do not answer a ping heard with 1 or more hops (default off). Shared. |
 
 Anyone on the channel can trigger an answer, so each protocol gives at most 6 answers a minute; a ping past that is not answered and counts as `ignored`. On the companion the answer is also shown to the app as a message from this node. On the repeater, while the Meshtastic bot is on, frames on `Bots` follow the normal repeat policy instead of `mt.relay.opaque`. `mt.ping.*` does not exist in builds without Meshtastic. The Meshtastic bot answers only while `mt.enable` is on.
+
+## Radiacode (ZephCore only; repeater and room server with `boards/common/radiacode.conf`, every sensor with Bluetooth)
+
+A Radiacode dose-rate meter read over Bluetooth: the node scans for the first Radiacode it hears (by its service
+UUID), connects, reads, and disconnects; the address is kept until a connect fails. A read takes 2-5 s. Builds
+without the fragment answer `unknown config`.
+
+| Command | Description |
+|---------|-------------|
+| `get rad` | Starts a fresh read, as a telemetry request does (none if one started in the last 30 s), and shows the last one: `> 0.08 µSv/h, 806 cpm, 24.2C, bat 96%, 226.5 µSv, rssi -62, 3m ago` (dose rate, count rate in counts per minute, the meter's temperature, its battery and its accumulated dose, the Bluetooth link's RSSI in dBm during that read, then the age of the read). `µ` is U+00B5 in UTF-8: a terminal set to another code page shows `Âµ`. Battery and accumulated dose appear once a read has caught the meter's live record of them, which it sends only every few minutes; until then they are left out, and after that the last one is kept. `, reading` while a read is under way (so right after a `get rad` that started one; ask again a few seconds later for the new value), `, err: <why>` after a failed one (`no radiacode found`, `connect failed`, `timeout`, `disconnected 0x08 at req 2`: the Bluetooth HCI reason and the step, ...). `> off`; `> on, no reading yet` |
+| `get rad duty` | `> N` (seconds) or `> 0 (on request)` |
+| `set rad <on\|off\|default>` | Default **off**. Reads on or off; on reads at once. Off: no scanning or connecting at all. Saved (`prefs.json` `zc.rad`) |
+| `set rad duty <period\|default>` | Default **3600**. Seconds between reads, `gps period`'s syntax (`30m`, `1h`); `0` = only when telemetry is requested. Clamped to 30 s - 1 week (`set rad duty 10` stores 30). Saved (`zc.rad_int`). `OK - rad duty=N s`, `Error, invalid rad duty` |
+
+Telemetry (any login but guest, as every environment sensor; guests get base telemetry only) carries the last read on the
+next free channel after the environment sensors, in this order: dose rate in uSv/h (analog input, 0.01 steps),
+count rate in counts per minute (generic sensor), the meter's temperature, its battery (percentage) and its
+accumulated dose in whole uSv (generic sensor). Each such request, and `get rad`, also starts a fresh read, unless one started
+in the last 30 s, so asking again a few seconds later returns a fresh value.
 
 ---
 
@@ -574,6 +653,7 @@ The observer role (ESP32, `boards/common/observer.conf`) has its own CLI and, ap
 | `get path.hash.mode` | Path hashing algorithm: `0`, `1`, or `2` |
 | `get loop.detect` | Loop detection level: `off`, `minimal`, `moderate`, or `strict` |
 | `get twin.guard` | *(ZephCore only, repeater and forwarder)* Twin guard state and the damaged flood copies it has not forwarded since boot or `clear stats`: `> on, 123 refused`. Room servers and companions answer `unknown config` |
+| `get rad` / `get rad duty` | *(ZephCore only, `radiacode.conf` builds)* The last Radiacode read / the read period: see [Radiacode](#radiacode-zephcore-only-repeater-and-room-server-with-boardscommonradiacodeconf) |
 | `get radio.rxgain` | RX gain boost: `on` or `off` |
 | `get radio.fem.rxgain` | External FEM's LNA in the RX path: `on` (through the LNA) or `off` (bypassed). Default `on` |
 | `get rxduty` | *(ZephCore only)* RX duty cycle mode: `0` or `1` |
@@ -598,6 +678,37 @@ The observer role (ESP32, `boards/common/observer.conf`) has its own CLI and, ap
 | `mc.room.post <text>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_ROOM=y`)* Posts a system message to the virtual room while enabled. |
 | `mc.room.advert` / `mc.room.advert.zerohop` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_ROOM=y`)* Sends a flood or direct advert for the virtual room. |
 | `mc.room.acl` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_ROOM=y`)* Lists the virtual room ACL entries. |
+| `mc.bbs.status` | Configured and operational state, backend, last error, usage while online and offline repair result. Zero totals while offline mean unavailable. |
+| `mc.bbs.repair` | With the BBS offline, verify packed posts and mail, rebuild counts and recover complete pending files. Read progress with `mc.bbs.status`. Enable explicitly after success. |
+| `mc.bbs.reset` / `mc.bbs.reset confirm` | The first form displays help. Confirmation erases BBS accounts, content, shared board records and links. Retains the node and BBS identities, access preferences and repeater ACL. Leaves BBS and sync off. Repeat after interruption. Create fresh shared boards here and have peers join them. On shared flash only /ext/bbs is removed. An unmountable /ext needs separate maintenance. |
+| `mc.bbs.enable` / `mc.bbs.enable on\|off\|1\|0` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Enables or disables the native repeater BBS (`ADV_TYPE_CHAT`, identity in `/lfs/repeater/bbs.id`, data in `/bbs` or `/ext/bbs`). Turning it `on` sends an initial flood advert; periodic adverts stagger behind repeater/room adverts. Check `mc.bbs.status` when the BBS volume cannot be mounted or a store file cannot be read back (the BBS stays off and the file is left as it is). |
+| `mc.bbs.access` / `mc.bbs.access open\|readonly\|private` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sets the BBS access policy (`open`, `readonly`, or `private`) and re-advertises the derived name (`"<name> BBS"`, `"<name> BBS [RO]"`, or `"<name> BBS [Priv]"`). |
+| `mc.bbs.password` / `mc.bbs.password <pass>\|clear` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sets or clears the BBS access password (1–15 chars) for `readonly` write unlock or `private` login (`/pass`). Changing or clearing the password revokes previous BBS logins. |
+| `mc.bbs.motd` / `mc.bbs.motd <text>\|clear` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sets or clears the welcome banner shown on BBS entry. |
+| `mc.bbs.lang` / `mc.bbs.lang es\|en` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sets the default BBS language (`es` or `en`; users override per account with `/lang`). |
+| `mc.bbs.boards` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Lists configured forum boards and post counts. |
+| `mc.bbs.board.add <name>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Creates a new forum board. |
+| `mc.bbs.post <board_id> <text>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Posts a SysOp announcement to `<board_id>`. |
+| `mc.bbs.ban <@nick\|hex>` / `mc.bbs.unban <@nick\|hex>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Bans or unbans a BBS user by handle or public key hex prefix. |
+| `mc.bbs.del <board_id> <seq>` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Deletes post `#seq` from `<board_id>`. On a shared board it hides the post on this BBS while the post is retained. |
+| `mc.bbs.advert` / `mc.bbs.advert.zerohop` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Sends a flood or zero-hop advert for the BBS identity. |
+| `mc.bbs.stats` | *(ZephCore only, repeater with `CONFIG_ZEPHCORE_REPEATER_BBS=y`)* Reports BBS user/board/post/mail/wall/session counts, the number of maximum-length posts that fit the local file budget (`full`, zero when unavailable), the index capacity (`idx`) and filesystem usage. |
+| `mc.bbs.sync.enable [on\|off]` | Shows or changes shared-board exchange. Defaults to off. Pausing keeps the boards readable and writable. |
+| `mc.bbs.sync.key` | Shows the virtual BBS public key to give to another SysOp. |
+| `mc.bbs.sync.board.add <name>` | Creates a shared board and prints its local number and 32-hex-digit shared ID. |
+| `mc.bbs.sync.board.join <shared-id> <name>` | Creates an empty local board using the shared ID from another site. The display name is local. |
+| `mc.bbs.sync.board <board>` | Shows a local board's shared ID. Shared boards are marked with `*` in board lists. |
+| `mc.bbs.sync.peer.add <board> <64-hex-key>` | Authorizes a peer for this board. Configure the reverse direction on the remote BBS. Each repeater has four peer-board slots. |
+| `mc.bbs.sync.peer.remove <board> <64-hex-key>` | Stops future exchanges with this peer for the board. Previously delivered copies remain. |
+| `mc.bbs.sync.peer <slot>` | Shows the peer key and shared board ID in slot 1–4. |
+| `mc.bbs.sync.status` | Shows the configured peer count, age of the last successful exchange, last error, sent frames, estimated TX airtime, and unreadable shared files as a bitmask. |
+| `mc.bbs.feeds` / `mc.bbs.feeds on\|off\|1\|0` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Enables or disables periodic WiFi HTTP/HTTPS feed polling (Open-Meteo weather, HamQSL solar, RSS/Atom). HTTPS is encrypted but the server certificate is not verified (the node has no CA store; the feeds are public data), so a hostile network can feed false data; `@B1:FEEDS` reports `verified=0` and `mc.bbs.feed.status` `tls=unverified`. |
+| `mc.bbs.feed.interval <10-1440>` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Sets the WiFi feed poll interval in minutes (default `60`); digits only. |
+| `mc.bbs.feed.ssid <ssid>\|clear` / `mc.bbs.feed.psk <psk>\|clear` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Sets or clears the WiFi network the feeds use when they run the station themselves (`psk` reads back as `(set)`/`(none)`). Refused with `Error: WiFi is run by the uplink, set uplink.wifi.*` when the uplink runs the station; the feeds then use the uplink's network. |
+| `mc.bbs.feed.rss <url>\|clear` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Configures an `http://` or `https://` RSS 2.0 / Atom URL for `/news`. |
+| `mc.bbs.feed.sync` / `mc.bbs.feed.status` | *(ZephCore only, repeater built with `boards/common/bbs_feeds.conf`)* Triggers an immediate feed poll or reports `feeds=on|off wifi=up|down[(uplink)] wx= sol= rss= last=<unix time of the last stored poll> err=<failed fetches in the last poll> tls=unverified`. |
+| `mc.bbs.announce [off\|daily\|news]` | MeshCore Public summaries. Default off. Daily counts local posts over 24 hours, news over five minutes, starting at the first new post. Private BBSes never announce. |
+| `mc.bbs.media` / `mc.bbs.media.del <id>` | *(only with `CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA=y`, disabled in releases)* Lists the newest `/bbs/media/` items or deletes media item `<id>`. |
 | `get dc.restarts` | *(ZephCore only)* Duty-cycle re-arm counter — RxTimeout re-arms **plus** parked-RX watchdog recoveries, sharing one total. **Read it as a rate: divide by uptime.** A bare count is not interpretable, and the two sources it merges cost very differently. An RxTimeout re-arm is ~7 ms of deaf time (the `Calibrate(ALL)` gap in the driver's `restart_rx`) after which the chip returns to duty cycle immediately — packets, not power. A watchdog recovery means the chip sat parked in *full RX* for one to two watchdog periods (`2·(preamble+8)` symbols, floored at 250 ms) — power, not packets, since parked RX still receives. The counter cannot tell you which, so read the worst case. **Measured normal: ~250/hr on a high site at SF8/BW 62.5** (one every ~14 s), where the worst case — every event a park — costs about 3.5% of the duty cycle's savings. Nothing to act on below roughly **2000/hr**; above that the parked-RX share starts eating a meaningful fraction of the saving and it becomes worth splitting the counter to find out. A high rate means the preamble detector is tripping without a decodable packet following, which on an elevated site is usually distant marginal traffic rather than interference — cross-check `get cad.stats`, whose adaptive detPeak offset rises independently in a genuinely busy RF environment. Reset by `clear stats`. |
 | `get lbt.cadsym` / `set lbt.cadsym <4\|8\|16>` | *(ZephCore only, LBT-logging builds: `lbt_logging.conf`)* LBT CAD length in symbols, for trials. RAM only; a reboot returns to 4. The node caps it so 8 preamble symbols remain (4 only at SF9 and above), the backoff slot follows it, and setting it resets the `get cad.stats` probe statistics. |
 | `get cad` | Always `on` — ZephCore performs CAD/LBT unconditionally and has no enable knob. Kept as a boolean reply for Arduino MeshCore app compatibility; the real status lives in `get cad.stats`. |
@@ -679,6 +790,7 @@ four radio parameters together, since they are one interop-critical set.
 | `set path.hash.mode <mode>` | 0, 1, or 2 | Path hashing algorithm |
 | `set loop.detect <mode>` | `off`, `minimal`, `moderate`, `strict` | Loop detection sensitivity |
 | `set twin.guard <on\|off\|default>` | default **on** | *(ZephCore only, repeater and forwarder)* Do not forward a damaged copy of a flood this repeater already forwarded: same type and length as a payload forwarded in the last 60 s, 1-24 bits different, and that payload heard at least twice from other repeaters. The LoRa CRC lets some errors in a packet's last two bytes through, and each such copy would otherwise flood the whole mesh as a new packet. Encrypted packet types only (messages, channel messages, requests, responses, logins, path returns). Applies at once; saved in `prefs.json` |
+| `set rad <on\|off\|default>` / `set rad duty <period>` | default **off** / **3600** | *(ZephCore only, `radiacode.conf` builds)* Radiacode reads and their period: see [Radiacode](#radiacode-zephcore-only-repeater-and-room-server-with-boardscommonradiacodeconf) |
 | `set radio.rxgain <0\|1\|on\|off>` | | RX gain boost, applied live. Replies `Error: unsupported` on radios without RX boost (SX127x); the pref is still saved. |
 | `set radio.fem.rxgain <0\|1\|on\|off>` | default **1** | Routes receive through the external FEM's LNA (`1`) or around it via the FEM's bypass path (`0`), applied live. Sensitivity for battery life — `0` costs roughly 17 dB and saves the LNA's supply current. Transmit, and the driver's idle/sleep gating of the FEM, are unaffected either way. Supported only where the FEM's receive path is software-selectable and that select line is wired to the radio node as `lna-bypass-gpios` — today the KCT8103L boards, `heltec_t096`, `heltec_wireless_tracker_v2`, `heltec_wifi_lora32_v43` and `heltec_wifi_lora32_v4_r8`. Every other board reports `Error: unsupported`: `heltec_wifi_lora32_v4`'s GC1109 has no receive-path select (its CPS is don't-care in RX, same as MeshCore); `station_g2`, `gat562_30s`, `ikoka_nano_30dbm` and `promicro_sx1262` have only the DIO2/TXEN/RXEN transmit-receive switch; `rak3401_1watt`'s SKY66122 is enabled by a standalone always-on regulator outside the radio node; and non-SX126x radios (LR1110, LR2021, SX127x) never implement it. The pref is still saved when unsupported. **Do not expect the FEM's chip-enable to be the knob** — deasserting `antenna-enable-gpios` in RX shuts the part down and takes the through path with it (~69 dB measured on a V4.3), which is what 1.17.2 did before this moved to `lna-bypass-gpios`. |
 | `set rxduty <0\|1\|on\|off>` | | *(ZephCore only)* RX duty cycle mode *(reboot required)*. Window timing auto-sized per SF/BW/preamble from the SX126x datasheet constraints (boot log line `rxduty:` shows the result). Zero-loss guarantee assumes senders on preamble-32 firmware (current MeshCore at SF≤8); legacy preamble-16 senders are only caught ~50% worst-phase — keep off until the local mesh has converted. Presets with 16-symbol preambles (SF≥9) fall back to continuous RX automatically. |

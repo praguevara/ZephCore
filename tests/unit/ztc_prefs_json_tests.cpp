@@ -110,6 +110,35 @@ TEST(pjson_mt_channels, "ZTC-PJSON-003", "A companion's Meshtastic channels surv
     CHECK(d.mt.channels[0].name[0] == '\0');
 }
 
+TEST(pjson_mt_aes256, "ZTC-PJSON-010", "AES-256 keys survive prefs.json and 16 byte keys keep the form older firmware wrote") {
+    uint8_t key[32];
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(0x40 + i);
+    NodePrefs p = defaults();
+    CHECK(mt::addChannel(p.mt, "Half", key, 16) == mt::ADD_OK);
+    MemStream narrow;
+    CHECK(companionPrefsToJson(p, narrow));
+    CHECK(narrow.data.find("psk2:") == std::string::npos && narrow.data.find("k2:") == std::string::npos);
+    CHECK(narrow.data.find("k:\"404142434445464748494A4B4C4D4E4F\"") != std::string::npos);
+
+    CHECK(mt::addChannel(p.mt, "Full", key, 32) == mt::ADD_OK);
+    p.mt.psk_len = 32;
+    std::memcpy(p.mt.psk, key, 32);
+    MemStream server, companion;
+    CHECK(serverPrefsToJson(p, server) && companionPrefsToJson(p, companion));
+    NodePrefs s = defaults(), c = defaults();
+    CHECK(serverPrefsFromJson(s, server) && companionPrefsFromJson(c, companion));
+    CHECK(s.mt.psk_len == 32 && std::memcmp(s.mt.psk, key, 32) == 0);
+    CHECK(c.mt.channels[0].psk_len == 16 && std::memcmp(c.mt.channels[0].psk, key, 16) == 0);
+    CHECK(c.mt.channels[1].psk_len == 32 && std::memcmp(c.mt.channels[1].psk, key, 32) == 0);
+
+    MemStream old("{mt:{psk_len:16,psk:\"303132333435363738393A3B3C3D3E3F\","
+                  "chs:{c0:{n:\"Mine\",l:16,k:\"404142434445464748494A4B4C4D4E4F\"}}}}");
+    NodePrefs d = defaults();
+    CHECK(companionPrefsFromJson(d, old));
+    CHECK(d.mt.psk_len == 16 && d.mt.psk[0] == 0x30 && d.mt.psk[15] == 0x3F);
+    CHECK(d.mt.channels[0].psk_len == 16 && d.mt.channels[0].psk[15] == 0x4F);
+}
+
 TEST(pjson_fw, "ZTC-PJSON-004", "The MeshCore receive limits survive prefs.json; a file without them leaves no limit") {
     NodePrefs p = defaults();
     CHECK(p.fw.advert_gap_min == 0 && p.fw.hop_rate == 0);

@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.20.0)
 # Zephyr Patch Auto-Apply
 # ============================================================================
 # patches/zephyr/*.patch    — unified diffs applied via `git apply` at configure time
-# patches/modules/*/*.patch — the same, for west modules (loramac-node, hal_espressif)
+# patches/modules/*/*.patch — the same, for west modules (hal_espressif)
 # patches/zephyr-new/       — new files copied into the Zephyr tree (no upstream)
 #
 # Implemented in cmake/zephyr_patches.cmake and cmake/zephyr_new_files.cmake,
@@ -33,7 +33,7 @@ list(APPEND BOARD_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
 # Service advertises (CONFIG_BT_DIS_FW_REV_STR, generated from it below), what the
 # GitHub release is tagged/named, and what the Mesh America catalog uses as its
 # version key. The release workflow reads this line directly — keep its form (ZTC: ADR 0020).
-set(ZEPHCORE_FIRMWARE_VERSION "1.19.0-ztc.1")
+set(ZEPHCORE_FIRMWARE_VERSION "1.19.1-ztc.1")
 
 # ========== Helpers ==========
 # Append FILE to the overlay list once, keeping its FIRST position. Position is
@@ -109,6 +109,8 @@ elseif("kiss_modem" IN_LIST _user_conf_names OR CONFIG_ZEPHCORE_ROLE_KISS_MODEM)
     set(ZEPHCORE_BUILD_ROLE kiss_modem)
 elseif("room_server" IN_LIST _user_conf_names OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER)
     set(ZEPHCORE_BUILD_ROLE room_server)
+elseif("sensor" IN_LIST _user_conf_names OR CONFIG_ZEPHCORE_ROLE_SENSOR)
+    set(ZEPHCORE_BUILD_ROLE sensor)
 elseif("forwarder" IN_LIST _user_conf_names OR CONFIG_ZEPHCORE_ROLE_FORWARDER)
     set(ZEPHCORE_BUILD_ROLE forwarder)
 elseif("repeater" IN_LIST _user_conf_names OR CONFIG_ZEPHCORE_ROLE_REPEATER)
@@ -217,6 +219,12 @@ if(ZEPHCORE_PLATFORM STREQUAL "esp32")
     if(ZEPHCORE_BUILD_ROLE STREQUAL "repeater" AND NOT BOARD MATCHES "/esp32/")
         zephcore_add_conf(${_zc}/wifi_ota.conf)
         message(STATUS "  WiFi OTA: auto-enabled (ESP32 repeater)")
+    endif()
+
+    if(ZEPHCORE_BUILD_ROLE STREQUAL "repeater" AND ZEPHCORE_BOARD_BBS_INTERNAL_16
+       AND NOT "bbs_internal_16" IN_LIST _user_conf_names)
+        zephcore_add_conf(${_zc}/bbs_internal_16.conf)
+        message(STATUS "  Internal BBS (16 MiB): auto-enabled (repeater, board declares it)")
     endif()
 
     # BLE OTA (MCUmgr SMP) for companions on MCUboot images: S3/C-series built
@@ -336,7 +344,7 @@ project(zephcore)
 # wrong role (e.g. the ESP32 USB companion transport in a server build, which
 # strands the serial CLI). Pass the role via boards/common/<role>.conf.
 set(_kconfig_role companion)
-foreach(_r repeater room_server forwarder observer kiss_modem)
+foreach(_r repeater room_server sensor forwarder observer kiss_modem)
     string(TOUPPER "${_r}" _R)
     if(CONFIG_ZEPHCORE_ROLE_${_R})
         set(_kconfig_role ${_r})
@@ -369,6 +377,10 @@ if(CONFIG_ZEPHCORE_LBT_LOGGING)
     string(APPEND _zc_fw_version "+lbtlog")   # diagnostic build, visible in `ver`
 endif()
 add_definitions(-DFIRMWARE_VERSION="${_zc_fw_version}")
+# Advert tag (CONFIG_ZEPHCORE_ADVERT_TAG) carries minor/patch of a 1.x version.
+if(ZEPHCORE_FIRMWARE_VERSION MATCHES "^1\\.([0-9]+)\\.([0-9]+)")
+    add_definitions(-DZC_ADVERT_TAG_MINOR=${CMAKE_MATCH_1} -DZC_ADVERT_TAG_PATCH=${CMAKE_MATCH_2})
+endif()
 
 add_subdirectory(lib/monocypher)
 target_link_libraries(app PRIVATE monocypher)
@@ -446,6 +458,10 @@ target_sources(app PRIVATE
 # when CONFIG_ZEPHCORE_RTC_AUTODISCOVER is off or no zephcore,rtc-i2c node is
 # present in DT.
 target_sources(app PRIVATE adapters/clock/ZephyrRTCDiscover.c)
+
+# Radiacode over BLE (boards/common/radiacode.conf).
+target_sources_ifdef(CONFIG_ZEPHCORE_RADIACODE app PRIVATE
+  adapters/sensors/ZephyrRadiacode.c adapters/sensors/radiacode_proto.c)
 
 # SPA06-003 barometer. No upstream Zephyr driver; compiles to nothing when no
 # goertek,spa06 node is present.
@@ -554,7 +570,7 @@ elseif(CONFIG_ZEPHCORE_RADIO_LR2021)
     adapters/radio/radio_ops_lr2021.cpp
   )
 elseif(CONFIG_ZEPHCORE_RADIO_SX127X)
-  message(STATUS "ZephCore Radio: SX127x (Zephyr loramac-node driver)")
+  message(STATUS "ZephCore Radio: SX127x (Zephyr LoRa Basics Modem driver)")
   target_sources(app PRIVATE
     adapters/radio/radio_ops_sx127x.cpp
   )
@@ -568,12 +584,14 @@ endif()
 
 # ========== Role-Specific Sources ==========
 # Source order is link order and so affects the image; keep it stable.
-if(CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER OR CONFIG_ZEPHCORE_ROLE_FORWARDER)
+if(CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER OR CONFIG_ZEPHCORE_ROLE_FORWARDER
+   OR CONFIG_ZEPHCORE_ROLE_SENSOR)
   if(CONFIG_ZEPHCORE_ROLE_REPEATER)
     message(STATUS "ZephCore Role: REPEATER")
     target_sources(app PRIVATE
       src/main_repeater.cpp
       app/RepeaterMesh.cpp
+      helpers/TwinGuard.cpp
     )
   elseif(CONFIG_ZEPHCORE_ROLE_FORWARDER)
     # Two RepeaterMesh sides on lora0/lora1 (app/ForwarderMesh.h).
@@ -582,8 +600,17 @@ if(CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER OR CONFIG_Z
       src/main_forwarder.cpp
       app/RepeaterMesh.cpp
       app/ForwarderMesh.cpp
+      helpers/TwinGuard.cpp
       helpers/ForwarderPolicy.cpp
       helpers/ForwarderRules.cpp
+    )
+  elseif(CONFIG_ZEPHCORE_ROLE_SENSOR)
+    message(STATUS "ZephCore Role: SENSOR")
+    target_sources(app PRIVATE
+      src/main_sensor.cpp
+      app/SensorMesh.cpp
+      helpers/sensors/TimeSeriesData.cpp
+      helpers/sensors/SensorRules.cpp
     )
   else()
     message(STATUS "ZephCore Role: ROOM SERVER")
@@ -601,7 +628,6 @@ if(CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER OR CONFIG_Z
     helpers/ClientACL.cpp
     helpers/RegionMap.cpp
     helpers/FwdFilter.cpp
-    helpers/TwinGuard.cpp
     helpers/TransportKeyStore.cpp
     helpers/compat/SHA256.cpp
     helpers/compat/ZephyrFS.cpp
@@ -648,6 +674,9 @@ if(CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER OR CONFIG_Z
   elseif(CONFIG_ZEPHCORE_ROLE_FORWARDER)
     # Repeater-shaped everywhere outside the role's own files (CLI, UI, USB).
     target_compile_definitions(app PRIVATE ZEPHCORE_REPEATER=1)
+  elseif(CONFIG_ZEPHCORE_ROLE_SENSOR)
+    # Repeater-shaped outside the role's own files (CLI, UI, USB), as the forwarder.
+    target_compile_definitions(app PRIVATE ZEPHCORE_REPEATER=1 ZEPHCORE_SENSOR=1)
   else()
     target_compile_definitions(app PRIVATE ZEPHCORE_ROOM_SERVER=1)
   endif()
@@ -688,6 +717,7 @@ else()
   target_sources(app PRIVATE
     src/main_companion.cpp
     adapters/datastore/ZephyrDataStore.cpp
+    adapters/datastore/ZephyrFsChunks.c
     helpers/BaseChatMesh.cpp
     helpers/TransportKeyStore.cpp
     helpers/compat/SHA256.cpp

@@ -122,8 +122,17 @@ bool RepeaterMesh::roomEnsureIdentity()
 		_room_id_loaded = true;
 		return true;
 	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+	mesh::LocalIdentity bbs_id;
+	const bool have_bbs = _store && _store->loadBbsIdentity(bbs_id);
+#endif
 	for (int attempt = 0; attempt < 64; attempt++) {
 		mesh::LocalIdentity candidate(getRNG());
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+		if (have_bbs && candidate.pub_key[0] == bbs_id.pub_key[0]) {
+			continue;
+		}
+#endif
 		if (vroom::isValidSecondaryHash(self_id.pub_key, candidate.pub_key)) {
 			_room_id = candidate;
 			_room_id_loaded = true;
@@ -164,12 +173,15 @@ mesh::Packet *RepeaterMesh::roomCreateSelfAdvert()
 	uint8_t app_data_len;
 	if (_prefs.advert_loc_policy == ADVERT_LOC_NONE) {
 		AdvertDataBuilder builder(ADV_TYPE_ROOM, room_name);
+		ZC_TAG_ADVERT(builder);
 		app_data_len = builder.encodeTo(app_data);
 	} else if (_prefs.advert_loc_policy == ADVERT_LOC_SHARE) {
 		AdvertDataBuilder builder(ADV_TYPE_ROOM, room_name, sensors.node_lat, sensors.node_lon);
+		ZC_TAG_ADVERT(builder);
 		app_data_len = builder.encodeTo(app_data);
 	} else {
 		AdvertDataBuilder builder(ADV_TYPE_ROOM, room_name, _prefs.node_lat, _prefs.node_lon);
+		ZC_TAG_ADVERT(builder);
 		app_data_len = builder.encodeTo(app_data);
 	}
 	return createAdvert(_room_id, app_data, app_data_len);

@@ -86,3 +86,6 @@
 
 /* LittleFS /lfs automount */
 #include "filesystem.dtsi"
+
+/* ZTC: keep the SoftDevice boundary for the optional BBS Lite overlay. */
+#define ZTC_BBS_APP_START 0x26000

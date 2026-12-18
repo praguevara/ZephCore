@@ -207,6 +207,26 @@ protected:
   virtual void onSecondaryAnonDataRecv(Packet* packet, const uint8_t* secret, const Identity& sender, uint8_t* data, size_t len) {
     (void)packet; (void)secret; (void)sender; (void)data; (void)len;
   }
+  // ZTC: secondary identities by slot (virtual room, BBS); slot 0 defaults to the single-identity hooks.
+  virtual int getSecondaryIdentityCount() const { return getSecondaryIdentity() ? 1 : 0; }
+  virtual const LocalIdentity* getSecondaryIdentity(int slot) const {
+    return slot == 0 ? getSecondaryIdentity() : nullptr;
+  }
+  virtual int searchSecondaryPeersByHash(int slot, const uint8_t* hash) {
+    return slot == 0 ? searchSecondaryPeersByHash(hash) : 0;
+  }
+  virtual void getSecondaryPeerSharedSecret(int slot, uint8_t* dest_secret, int peer_idx) {
+    if (slot == 0) getSecondaryPeerSharedSecret(dest_secret, peer_idx);
+  }
+  virtual void onSecondaryPeerDataRecv(int slot, Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len) {
+    if (slot == 0) onSecondaryPeerDataRecv(packet, type, sender_idx, secret, data, len);
+  }
+  virtual bool onSecondaryPeerPathRecv(int slot, Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) {
+    return slot == 0 ? onSecondaryPeerPathRecv(packet, sender_idx, secret, path, path_len, extra_type, extra, extra_len) : false;
+  }
+  virtual void onSecondaryAnonDataRecv(int slot, Packet* packet, const uint8_t* secret, const Identity& sender, uint8_t* data, size_t len) {
+    if (slot == 0) onSecondaryAnonDataRecv(packet, secret, sender, data, len);
+  }
 
   Mesh(Radio& radio, MillisecondClock& ms, RNG& rng, RTCClock& rtc, PacketManager& mgr, MeshTables& tables)
     : Dispatcher(radio, ms, mgr), _rng(&rng), _rtc(&rtc), _tables(&tables)

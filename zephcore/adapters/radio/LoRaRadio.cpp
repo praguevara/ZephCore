@@ -562,9 +562,8 @@ void LoRaRadio::configure(bool tx)
 	}
 
 	/* Fast path: only the TX/RX direction changed, so skip lora_config(); the
-	 * driver keeps a valid config for each direction. Not for loramac-node,
-	 * whose TX and RX configs are disjoint state. */
-	if (!_ops.loramac_node && _config_cached && onlyDirectionDiffers(cfg, _last_cfg)) {
+	 * driver keeps a valid config for each direction. */
+	if (_config_cached && onlyDirectionDiffers(cfg, _last_cfg)) {
 		LOG_DBG("%s: direction-only change, skip hwConfigure", who);
 		_last_cfg = cfg;
 		return;
@@ -841,10 +840,10 @@ bool LoRaRadio::startSendRaw(const uint8_t *bytes, int len)
 }
 
 /* cad.ceiling (LLD 02 §27): the receive gates below still apply; only the
- * driver's LBT CAD is skipped. SX127x (loramac-node) has no driver LBT. */
+ * driver's LBT CAD is skipped. SX127x has no driver LBT. */
 bool LoRaRadio::startSendRawNoLbt(const uint8_t *bytes, int len)
 {
-	return sendRaw(bytes, len, _ops.loramac_node);
+	return sendRaw(bytes, len, _ops.sx127x);
 }
 
 bool LoRaRadio::sendRaw(const uint8_t *bytes, int len, bool lbt)
@@ -1044,7 +1043,7 @@ uint32_t LoRaRadio::estAirtime(int len_bytes, bool foreign)
 	float bw = _has_radio_override ? _override_bw : _prefs->bw;
 	uint8_t cr_val = getActiveCodingRate();
 
-	uint8_t min_sf = _ops.loramac_node ? 6 : 5;
+	uint8_t min_sf = _ops.sx127x ? 6 : 5;
 	if (sf < min_sf) sf = min_sf;
 	if (sf > 12) sf = 12;
 	if (bw < 7.0f) bw = 125.0f;
@@ -1058,7 +1057,7 @@ uint32_t LoRaRadio::estAirtime(int len_bytes, bool foreign)
 	 * format.  See Semtech's lr11xx_radio_get_lora_time_on_air_numerator.
 	 * Treating SF5 as SF6 charged 397 ms for a 126-byte SF5/BW62.5 CR4/8
 	 * packet whose Semtech airtime is 237 ms (confirmed by TX timing). */
-	float fine_sync = (!_ops.loramac_node && sf <= 6) ? 1.0f : 0.0f;
+	float fine_sync = (!_ops.sx127x && sf <= 6) ? 1.0f : 0.0f;
 	uint16_t pre = foreign ? kMeshtasticPreambleLen : preambleLengthForSF(sf);
 	float t_preamble = (pre + 4.25f + 2.0f * fine_sync) * t_sym;
 

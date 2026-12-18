@@ -23,4 +23,13 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0028](0028-meshtastic-origin-window-from-channel-utilisation.md) | Own Meshtastic frame contention window sized from Meshtastic channel utilisation alone |
 | [0030](0030-offline-queue-in-bytes.md) | Companion offline message queue sized in bytes (128 full frames default) |
 | [0031](0031-upstream-sync-and-fork-seams.md) | Upstream sync workflow, Thin-Seam & Sidecar architecture, and Upstream-First policy |
-| [0032](0032-contacts-in-chunk-files.md) | Companion contacts in one-block chunk files; a save rewrites only what changed |
+| [0032](0032-contacts-in-chunk-files.md) | Companion contacts in upstream's one-block chunk files, conversion of the 1.19.0 ones, no save over unread contacts |
+| [0033](0033-repeater-native-bbs.md) | Repeater-native BBS on a virtual chat identity with a dedicated `/bbs` partition |
+| [0034](0034-bbs-shared-boards.md) | Opt-in, multi-writer BBS boards over MeshCore LoRa |
+| [0035](0035-bbs-release-policy.md) | Local post retention, media and Public announcements |
+| [0036](0036-bbs-lite.md) | Optional repeater BBS Lite partition and release constraints |
+| [0037](0037-bbs-volume-limit.md) | Size local board files for atomic replacement and reuse a single index |
+| [0038](0038-bbs-packed-messages.md) | Store local posts, shared posts and private mail by byte length |
+| [0039](0039-meshtastic-aes256-channel-keys.md) | Meshtastic channels with 32 byte keys (AES-256) |
+| [0040](0040-bbs-external-storage.md) | Reuse external LittleFS for the full repeater BBS |
+| [0041](0041-bbs-shared-withdrawal.md) | Propagate shared post withdrawals from their origin |

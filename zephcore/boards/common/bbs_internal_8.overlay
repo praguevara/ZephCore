@@ -1,0 +1,11 @@
+/* ZTC: app-only view. Bootloader slots keep the published offsets. */
+&flash0 {
+	partitions {
+		bbs_data: partition@210000 {
+			compatible = "zephyr,mapped-partition";
+			label = "bbs";
+			reg = <0x210000 0x1b0000>;
+		};
+	};
+};
+#include "bbs_filesystem.dtsi"

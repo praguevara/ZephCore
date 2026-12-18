@@ -42,7 +42,8 @@ On LR1110 and LR2021 the sync word is the 8-bit LoRa word: MeshCore `0x12`, Mesh
 (Meshtastic's high nibble, MeshCore's low one). On a T1000-E (LR1110) a strong frame whose low nibble differs from
 the receive word ends in a header error, while weak ones pass: with meshtacore's `0x1B` every nearby MeshCore node was
 lost (0 of 24 adverts at -29 dBm) and only farther ones, repeated, were heard. `0x22` keeps MeshCore at every level and
-hears only weak Meshtastic. Measured on the LR1110 only; the LR2021 takes the same word unmeasured. The driver applies it at the next RX or TX start.
+hears only weak Meshtastic. Measured again on 1.19.0-ztc.1 (2026-12-17, ThinkNode M1 next to the T1000-E, MeshCore at
+-33 dBm): 6 of 6 MeshCore adverts and 0 of 6 Meshtastic texts received. Measured on the LR1110 only; the LR2021 takes the same word unmeasured. The driver applies it at the next RX or TX start.
 The LR2021 side detectors (other SFs) use the same word as the main detector.
 
 ## Defaults
@@ -74,16 +75,16 @@ only when a firmware raises the revision. Existing channels and radio settings a
    sized for 16 (at SF 8 and below that leaves no sleep budget, so the radio listens continuously).
 2. Add the Meshtastic channel from the node's USB text console (or any front end of the companion CLI), not from
    the app: `mt.channel.add SFNarrow` (default key), `mt.channel.add Test Ag==` (the key as Meshtastic
-   shows it: `AQ==` is the default key, `Ag==` its variant 2, 16 bytes in base64 a key of your own). The app then
+   shows it: `AQ==` is the default key, `Ag==` its variant 2, 16 or 32 bytes in base64 a key of your own). The app then
    lists a channel `#mt-sfnarrow`. `mt.channel` lists them and `mt.channel.remove <name>` deletes one.
-   Channels that share a key no longer merge in the app, because each slot has its own secret. 32 byte (AES-256)
-   keys are not supported.
+   Channels that share a key no longer merge in the app, because each slot has its own secret. A new channel in
+   the official Meshtastic app gets a 32 byte (AES-256) key: paste it as the app shows it.
 3. Send and receive on that channel. A Meshtastic node appears as a contact when its NodeInfo carries a name
    and a public key, or when it sends us a direct text; a Position heard before that does not take a contact slot.
 
 ## Limits
 
-- Channels use the AES-128 channel cipher only: no AEAD channels, no AES-256 channel keys. Direct messages use PKI.
+- Channels use the AES-CTR channel cipher (AES-128 or AES-256) only: no AEAD channels. Direct messages use PKI.
 - A PKI message from a node whose key we do not hold is not opened (it is lost; our `PKI_UNKNOWN_PUBKEY` NAK gets the key for the next one). No ACK proof, no admin messages. An ACK is trusted by packet id and sender, without Meshtastic's ACK proof.
 - A frame heard again is told from a new one by a table of the last 64 `(sender, packet id)` pairs, as Meshtastic does with its recent packets. A frame captured and replayed after 64 other frames have passed is delivered again; a direct message is acknowledged again.
 - PKI is used for text only (not NodeInfo, Position or routing, as in Meshtastic), except our ACKs, which are PKI too.

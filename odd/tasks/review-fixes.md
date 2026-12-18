@@ -71,10 +71,12 @@ Ruta: `inline` = padre; `writer` = subagente con superficies disjuntas. Commit e
 | T20 | CONN-1 PIN BLE fijo `123456` · CONN-3 emparejamiento Just Works · CONN-4 AP OTA abierta sin plazo · CONN-5 TCP companion sin autenticar · CONN-6 MQTT TLS sin verificar certificado · CONN-7 plaza TCP vitalicia · CONN-8 USB sin contrapresión · CONN-9 mutex de socket en el hilo principal | política de seguridad/compatibilidad BLE, USB, TCP y MQTT |
 | T21 | MESH-5 `z.mc.fw.gap` silencia adverts nuevos · MESH-6 semilla de identidad desde el ID público si falla `sys_csrand_get` · MESH-10 exención admin del duty cycle | política de malla (¿fail-closed?) y de la feature del fork |
 | T22 | MT-1 NodeInfo forjado renombra contactos · MT-3 alta de contactos sin límite de saltos · MT-4 frames opacos sin autenticar bloquean el real · MT-5 `#mt-*` con secreto derivable del nombre · MT-10 re-contención adelanta frames Meshtastic | política de la capa Meshtastic (compatibilidad con nodos Meshtastic) |
-| T23 | PERS-5 RTC de hardware atrasa el reloj · PERS-6 SNTP mueve el reloj en ambos sentidos · PERS-7 `meshtimesync` a futuro arbitrario · PERS-22 consenso de malla retrocede el reloj | semántica del invariante «el reloj solo avanza» |
+| T23 | PERS-5 RTC de hardware atrasa el reloj · PERS-6 SNTP mueve el reloj en ambos sentidos · PERS-7 `meshtimesync` a futuro arbitrario | semántica del invariante «el reloj solo avanza» |
 | T24 | PERS-8 un fallo de montaje/`fs_stat` formatea particiones sanas · PERS-23 cada advert reescribe un registro de `adv_blobs` | política de datos ante fallo de montaje; coste de la mejora |
 | T25 | RADIO-2 CAD_LBT deja la trama en la FIFO de TX · RADIO-3 RX_DONE rearma RX sin lock · RADIO-11 ningún driver identifica el chip antes de escribir | requiere datasheet/prueba en hardware o un rediseño del driver |
-| T26 | BOARD-1/QA-4 la matriz de CI no compila seis placas ni ningún build sin Zephtacore · CONN-10 observer y uplink sin compilar · QA-3 la batería de host no llega a `app/` · QA-2 la release sale con notas de upstream · QA-6 Pages despliega firmware viejo | coste y alcance de CI, release y arnés de tests |
+| T26 | BOARD-1/QA-4 la matriz de CI no compila seis placas ni ningún build sin Zephtacore · QA-3 la batería de host no llega a `app/` | coste y alcance de CI y arnés de tests |
+| T32 | PERS-22 consenso de malla retrocede el reloj | resuelta por ADR 0013 y la corrección gradual de upstream |
+| T31 | CONN-10 observer y uplink sin compilar · QA-2 la release sale con notas de upstream · QA-6 Pages despliega firmware viejo | resuelta: ADR 0020 y cambios en `build.yml` y `pages.yml` |
 
 ## Log
 
@@ -228,3 +230,12 @@ Ruta: `inline` = padre; `writer` = subagente con superficies disjuntas. Commit e
   `handleCommand`; y `zephcore/app/*` + `CommonCLI.cpp` siguen sin compilarse en el arnés, así que T8, T9, PERS-13/20
   se verifican por lectura. Nada de eso se arregla sin decisión tuya sobre el alcance, así que no lo toqué.
 
+
+- **L31. Revisión para la BBS.** El registro de T31 recoge el trabajo ya integrado de observer, uplink, notas y Pages.
+  T32 cierra PERS-22. En `MeshTimeSync.cpp` el consenso llama a `setCurrentTime`, que aplica ADR 0013
+  mediante `ClockSlew`. Quedan separados los adelantos, la fuente SNTP y la semilla RTC de arranque.
+- **L32. Rectificación de L30.** En `MtBridge.cpp`, `openPki` ya no llama a `onUnknownKey` ni a
+  `onPkiFailed`. En `CompanionMesh.cpp`, `handleCmdRunCliCommand` reserva el byte de tipo,
+  `COMPANION_CLI_PREFIX_ROOM` y `COMPANION_CLI_REPLY_SIZE` y limita la respuesta a una trama.
+  La entrada es una orden local del transporte conectado. Revisar la confianza en el transporte en T20.
+  El arnés incluye `app/KissModem.cpp`, pero no `CompanionMesh.cpp` ni `CommonCLI.cpp`. QA-3 sigue abierto.

@@ -25,8 +25,13 @@ LOG_MODULE_DECLARE(zephcore_ble, CONFIG_ZEPHCORE_BLE_LOG_LEVEL);
 
 /* Bump when static BT_GATT_SERVICE_DEFINE layout or registration order changes.
  * 1 = pre-2cf4b97 (dfu_svc before secure_nus_svc)
- * 2 = secure_nus_svc_dfu after secure_nus_svc (+ packet/revision chars) */
+ * 2 = secure_nus_svc_dfu after secure_nus_svc (+ packet/revision chars)
+ * 3 = secure_nus_svc_zbbs after both (ZTC: BBS modem) */
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+#define ZEPHCORE_GATT_LAYOUT_VERSION 3
+#else
 #define ZEPHCORE_GATT_LAYOUT_VERSION 2
+#endif
 
 /* Delay before sending Service Changed after L2 security is established.
  * On a fresh pairing, pairing_complete() fires within this window and marks the
@@ -285,6 +290,15 @@ void ble_gatt_layout_disconnected(void)
 	gatt_sc_ind_in_flight = false;
 	sc_conn = NULL;
 }
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem */
+void ble_gatt_layout_link_disconnected(struct bt_conn *conn)
+{
+	if (conn == sc_conn) {
+		ble_gatt_layout_disconnected();
+	}
+}
+#endif
 
 void ble_gatt_layout_paired(const bt_addr_le_t *addr)
 {

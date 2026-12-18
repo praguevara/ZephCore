@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZephCore Retro BBS Terminal</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body class="scanlines">
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-title">ZEPHCORE // RETRO LORA BBS v2</div>
+        <div class="brand-sub" id="lbl-subtitle">Dual-BLE Modem &amp; MeshCore @B1: CRT Client</div>
+      </div>
+      <div class="controls-row">
+        <select id="sel-target" title="BBS Contact"></select>
+        <button id="btn-ble" type="button">BLE Modem</button>
+        <button id="btn-serial" type="button">USB Serial</button>
+        <button id="btn-demo" type="button">Offline Demo</button>
+        <button id="btn-hello" type="button" disabled>@B1:HELLO</button>
+        <select id="sel-theme" title="CRT Phosphor">
+          <option value="green">P31 Green</option>
+          <option value="amber">P3 Amber</option>
+          <option value="cga">CGA Cyan</option>
+        </select>
+        <button id="btn-scanlines" type="button">CRT: ON</button>
+        <button id="btn-sound" type="button">SFX: ON</button>
+        <button id="btn-lang" type="button">ES / EN</button>
+      </div>
+    </header>
+
+    <section class="status-bar">
+      <span class="pill" id="st-transport">LINK: DISCONNECTED</span>
+      <span class="pill" id="st-bbs">BBS: -</span>
+      <span class="pill" id="st-mail">MAIL: 0</span>
+      <span class="pill" id="st-turns">TURNS: 0</span>
+      <span class="pill" id="st-motd">MOTD: -</span>
+    </section>
+
+    <nav class="nav-tabs" id="nav-tabs">
+      <button class="active-tab" data-tab="terminal" type="button">1. Terminal CRT</button>
+      <button data-tab="boards" type="button">2. Boards</button>
+      <button data-tab="mail" type="button">3. Mail</button>
+      <button data-tab="games" type="button">4. Chess &amp; Checkers</button>
+      <button data-tab="doors" type="button">5. Door Games</button>
+      <button data-tab="hof" type="button">6. Hall of Fame</button>
+      <button data-tab="community" type="button">7. Bulletins / Wall / Polls</button>
+      <button data-tab="node" type="button">8. Node &amp; SNR</button>
+      <button data-tab="feeds" type="button">9. Feeds (Wx/Solar/RSS)</button>
+      <button data-tab="media" type="button">10. Media (ANSI/Img/Audio)</button>
+    </nav>
+
+    <main class="main-grid">
+      <!-- Terminal Tab -->
+      <section class="panel tab-view" id="tab-terminal">
+        <h2>CRT Packet Terminal</h2>
+        <div class="terminal-log" id="terminal-log"></div>
+        <div class="flex-row" style="margin-top:8px;">
+          <input id="txt-cmd" class="grow" type="text" placeholder="@B1:HELLO:1  or  /menu  or  /wordle CRANE">
+          <button id="btn-send-cmd" type="button">SEND</button>
+          <button id="btn-auth" type="button">PASS</button>
+          <button id="btn-clear-log" type="button">CLR</button>
+        </div>
+      </section>
+
+      <!-- Boards Tab -->
+      <section class="panel tab-view hidden" id="tab-boards">
+        <h2>Forum Boards</h2>
+        <div class="split-2">
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <button id="btn-load-boards" type="button">Refresh Boards</button>
+            </div>
+            <div id="boards-list" class="list-box"></div>
+          </div>
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <strong id="lbl-active-board">Board #-</strong>
+              <button id="btn-board-prev" type="button">&lt; Prev</button>
+              <button id="btn-board-next" type="button">Next &gt;</button>
+            </div>
+            <div id="posts-list" class="list-box"></div>
+            <div class="flex-row" style="margin-top:8px;">
+              <input id="txt-post" class="grow" type="text" maxlength="120" placeholder="Write message (max 120 chars)...">
+              <button id="btn-post-submit" type="button">POST</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mail Tab -->
+      <section class="panel tab-view hidden" id="tab-mail">
+        <h2>Private BBS Mail</h2>
+        <div class="split-2">
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <button id="btn-load-mail" type="button">Refresh Inbox</button>
+              <button id="btn-mail-prev" type="button">&lt; Prev</button>
+              <button id="btn-mail-next" type="button">Next &gt;</button>
+            </div>
+            <div id="mail-list" class="list-box"></div>
+            <div id="mail-reader" class="door-output" style="margin-top:8px;">Select a message to read.</div>
+          </div>
+          <div>
+            <h3>Compose Mail</h3>
+            <div class="flex-row" style="margin-bottom:6px;">
+              <input id="txt-mail-to" class="grow" type="text" placeholder="Handle or hex prefix">
+            </div>
+            <textarea id="txt-mail-body" rows="4" maxlength="110" style="width:100%;" placeholder="Message text..."></textarea>
+            <div class="flex-row" style="margin-top:6px;">
+              <button id="btn-mail-send" type="button">Send Mail</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Games Tab -->
+      <section class="panel tab-view hidden" id="tab-games">
+        <h2>Correspondence Chess &amp; Checkers</h2>
+        <div class="split-2">
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <button id="btn-load-games" type="button">Refresh Matches</button>
+              <select id="sel-new-kind">
+                <option value="chess">Chess</option>
+                <option value="ck">Checkers</option>
+              </select>
+              <input id="txt-new-opp" type="text" value="bot" style="width:90px;" placeholder="bot or @user">
+              <select id="sel-new-side">
+                <option value="w">White</option>
+                <option value="b">Black</option>
+              </select>
+              <button id="btn-new-game" type="button">New Match</button>
+            </div>
+            <div id="games-list" class="list-box"></div>
+          </div>
+          <div class="board-wrap">
+            <div class="flex-row">
+              <strong id="lbl-game-title">No match selected</strong>
+              <button id="btn-game-refresh" type="button">Sync</button>
+              <button id="btn-game-resign" type="button">Resign</button>
+            </div>
+            <div class="muted" id="lbl-game-meta">-</div>
+            <div id="board-grid" class="chess-grid"></div>
+            <div class="flex-row">
+              <input id="txt-manual-move" type="text" placeholder="e2e4 or c3d4 / multi-jump" style="width:190px;">
+              <button id="btn-send-move" type="button">Play Move</button>
+              <button id="btn-clear-sel" type="button">Clear Clicks</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Door Games Tab -->
+      <section class="panel tab-view hidden" id="tab-doors">
+        <h2>Text Door Games</h2>
+        <div class="split-2">
+          <div class="card-item">
+            <h3>Wordle (ES/EN)</h3>
+            <div class="flex-row">
+              <button class="door-btn" data-door="wordle" data-arg="" type="button">New / Status</button>
+              <input id="txt-wordle" type="text" maxlength="5" placeholder="5-letter guess" style="width:130px;">
+              <button id="btn-wordle" type="button">Guess</button>
+            </div>
+          </div>
+          <div class="card-item">
+            <h3>Hangman (ES/EN)</h3>
+            <div class="flex-row">
+              <button class="door-btn" data-door="hangman" data-arg="" type="button">New / Status</button>
+              <input id="txt-hangman" type="text" maxlength="12" placeholder="Letter or word" style="width:130px;">
+              <button id="btn-hangman" type="button">Guess</button>
+            </div>
+          </div>
+          <div class="card-item">
+            <h3>Blackjack</h3>
+            <div class="flex-row">
+              <button class="door-btn" data-door="bj" data-arg="new" type="button">Deal Hand</button>
+              <button class="door-btn" data-door="bj" data-arg="hit" type="button">Hit</button>
+              <button class="door-btn" data-door="bj" data-arg="stand" type="button">Stand</button>
+            </div>
+          </div>
+          <div class="card-item">
+            <h3>LoRa / BBS Trivia</h3>
+            <div class="flex-row">
+              <button class="door-btn" data-door="trivia" data-arg="new" type="button">Question</button>
+              <button class="door-btn" data-door="trivia" data-arg="1" type="button">1</button>
+              <button class="door-btn" data-door="trivia" data-arg="2" type="button">2</button>
+              <button class="door-btn" data-door="trivia" data-arg="3" type="button">3</button>
+              <button class="door-btn" data-door="trivia" data-arg="4" type="button">4</button>
+            </div>
+          </div>
+        </div>
+        <div id="door-output" class="door-output" style="margin-top:10px;">Select any Door game above.</div>
+      </section>
+
+      <!-- Hall of Fame Tab -->
+      <section class="panel tab-view hidden" id="tab-hof">
+        <h2>Hall of Fame &amp; Directory</h2>
+        <div class="flex-row" style="margin-bottom:8px;">
+          <button id="btn-hof-doors" type="button">Door Points</button>
+          <button id="btn-hof-chess" type="button">Chess ELO</button>
+          <button id="btn-hof-ck" type="button">Checkers ELO</button>
+          <button id="btn-load-users" type="button">User Directory</button>
+        </div>
+        <div class="split-2">
+          <div>
+            <h3>Rankings</h3>
+            <div id="hof-list" class="list-box"></div>
+          </div>
+          <div>
+            <h3>Users</h3>
+            <div id="users-list" class="list-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Community Tab -->
+      <section class="panel tab-view hidden" id="tab-community">
+        <h2>Bulletins, Wall &amp; Polls</h2>
+        <div class="split-2">
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <button id="btn-load-buls" type="button">Refresh Bulletins</button>
+            </div>
+            <div id="buls-list" class="list-box"></div>
+            <div id="bul-reader" class="door-output" style="margin-top:8px;">Select a bulletin.</div>
+          </div>
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <button id="btn-load-wall" type="button">Refresh Wall</button>
+              <button id="btn-load-polls" type="button">Refresh Poll</button>
+            </div>
+            <div id="wall-list" class="list-box"></div>
+            <div class="flex-row" style="margin-top:8px;">
+              <input id="txt-wall" class="grow" type="text" maxlength="100" placeholder="Sign the wall...">
+              <button id="btn-wall-post" type="button">Sign</button>
+            </div>
+            <div id="poll-box" class="card-item" style="margin-top:8px;">No poll loaded.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Node Tab -->
+      <section class="panel tab-view hidden" id="tab-node">
+        <h2>Repeater Telemetry &amp; Link Diagnostics</h2>
+        <div class="flex-row" style="margin-bottom:8px;">
+          <button id="btn-load-node" type="button">Query @B1:NODE</button>
+        </div>
+        <div id="node-stats" class="door-output">Press Query @B1:NODE after connecting.</div>
+      </section>
+
+      <!-- Feeds Tab -->
+      <section class="panel tab-view hidden" id="tab-feeds">
+        <h2>Cached WiFi Feeds (Weather, Solar &amp; RSS)</h2>
+        <div class="flex-row" style="margin-bottom:8px;">
+          <button id="btn-load-feeds" type="button">Refresh All Feeds</button>
+          <button id="btn-news-prev" type="button">News &lt;</button>
+          <button id="btn-news-next" type="button">News &gt;</button>
+        </div>
+        <div class="split-2">
+          <div class="card-item">
+            <h3>Open-Meteo Weather</h3>
+            <div id="feeds-weather" class="door-output">No weather fetched.</div>
+          </div>
+          <div class="card-item">
+            <h3>HamQSL Solar &amp; HF Bands</h3>
+            <div id="feeds-solar" class="door-output">No solar data fetched.</div>
+          </div>
+        </div>
+        <div class="card-item" style="margin-top:10px;">
+          <h3>RSS / Atom News</h3>
+          <div id="feeds-news" class="door-output">No RSS items fetched.</div>
+        </div>
+      </section>
+
+      <!-- Media Tab -->
+      <section class="panel tab-view hidden" id="tab-media">
+        <h2>Rich Media Store (/bbs/media/ &amp; Chunked @B1:MEDIA_*)</h2>
+        <div class="split-2">
+          <div>
+            <div class="flex-row" style="margin-bottom:8px;">
+              <button id="btn-load-media" type="button">Refresh Media</button>
+              <span class="muted" id="lbl-media-status">Ready.</span>
+            </div>
+            <div id="media-list" class="list-box"></div>
+            <div class="card-item" style="margin-top:8px;">
+              <h3>Upload Media (&lt;= 4096 B)</h3>
+              <div class="flex-row" style="margin-bottom:6px;">
+                <select id="sel-media-kind">
+                  <option value="ansi">ansi</option>
+                  <option value="img">img</option>
+                  <option value="aud">aud</option>
+                </select>
+                <input id="txt-media-title" type="text" maxlength="23" placeholder="Title" style="width:140px;">
+                <input id="file-media" type="file">
+              </div>
+              <textarea id="txt-media-ansi" rows="4" style="width:100%;" placeholder="Or paste ANSI/ASCII art here (max 4096 B)..."></textarea>
+              <div class="flex-row" style="margin-top:6px;">
+                <button id="btn-media-upload" type="button">Upload Chunked</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <h3>Media Viewer</h3>
+            <div id="media-viewer" class="door-output">Select a media item to download and verify CRC-16.</div>
+            <img id="media-img" class="hidden" style="max-width:100%;margin-top:8px;border:1px solid var(--border);" alt="BBS media">
+            <audio id="media-aud" class="hidden" controls style="width:100%;margin-top:8px;"></audio>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>

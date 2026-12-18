@@ -19,7 +19,11 @@
 #include <NodePrefs.h>
 #include <helpers/OffgridPolicy.h>
 #include <helpers/RouteHold.h>
+#include <helpers/bbs/BbsRoute.h>  /* ZTC */
 #include <zephyr/kernel.h>
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC */
+#include <helpers/bbs/BbsModemFraming.h>
+#endif
 
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 #include <helpers/meshtastic/MtBridge.h>
@@ -129,6 +133,17 @@ public:
 
 	/* One companion-protocol frame from the app; true if handled. */
 	bool handleCmdFrame(const uint8_t *data, size_t len);
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: CompanionBbsModem.cpp */
+	/* One frame from the BBS modem GATT service. */
+	void handleBbsModemFrame(uint32_t session, const uint8_t *data, size_t len);
+	/* True when an @B1: DM was handed to a subscribed BBS modem client. */
+	bool bbsModemTakeMessage(const ContactInfo &contact, mesh::Packet *pkt,
+				 uint32_t sender_timestamp, const char *text);
+	/* Continues a contact listing; run on every BBS modem event. */
+	void bbsModemPump();
+	int contactIndexOf(const ContactInfo &contact);
+#endif
 
 	/* As upstream: every frame to and from the app goes through `serial` */
 	void startInterface(BaseSerialInterface &serial);
@@ -498,6 +513,42 @@ private:
 	 * a cold-booted clock becomes valid. */
 	bool _contact_iter_active;
 	int _contact_iter_idx;
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)  /* ZTC: BBS modem contact listing */
+	uint32_t _bbs_contacts_session = 0;
+	struct BbsRequest {
+		uint32_t session;
+		uint32_t wire_seq;
+		uint8_t peer[PUB_KEY_SIZE];
+		char client_seq[12];
+	};
+	BbsRequest _bbs_requests[16]{};
+	uint32_t _bbs_wire_seq = 0;
+	unsigned _bbs_request_next = 0;
+	int _bbs_contacts_next = 0;
+	bool _bbs_contacts_full = false;
+	/* Companion commands from the modem (CompanionBbsModem.cpp) */
+	bbs::ModemPending _bbs_pending{};
+	uint32_t _bbs_owner = 0;  /* the session that awaits responses */
+	uint32_t _bbs_reply = 0;  /* non-zero: writeFrame() answers this session */
+	int64_t _bbs_answer_by = 0;
+	uint32_t _bbs_trace_tag = 0;
+	uint8_t _bbs_cli_peer[6]{};
+	bool _bbs_cli_waiting = false;
+	bool bbsReplying() const { return _bbs_reply != 0; }
+	bool bbsModemSend(uint32_t session, const uint8_t *data, size_t len);
+	void bbsModemCommand(uint32_t session, const uint8_t *data, size_t len);
+	void bbsModemEnter(uint32_t session);
+	void bbsModemLeave();
+	void bbsModemSwapPending();
+	bool bbsModemAwaiting() const;
+	bool bbsModemTakeResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len);
+	bool bbsModemTakeTrace(uint32_t tag, const uint8_t *frame, size_t len);
+	bool bbsModemTakeCliReply(const ContactInfo &contact, uint32_t sender_timestamp,
+				  const char *text);
+	size_t bbsModemContactRecord(uint8_t *out, size_t cap, int &next);
+#else
+	static constexpr bool bbsReplying() { return false; }  /* ZTC */
+#endif
 	int _contact_iter_num;
 	bool _contact_iter_vc;
 	uint32_t _contact_iter_lastmod;
@@ -518,6 +569,10 @@ private:
 		uint32_t wait_ms;   /* the est_timeout given to the app */
 	};
 	AckEntry _ack_table[ACK_TABLE_SIZE];
+	/* ZTC: shared by the NUS and BBS modem services. */
+	bbs::DirectRequest _bbs_direct;
+	int sendCompanionText(ContactInfo &contact, uint32_t timestamp, uint8_t attempt, const char *text,
+			      uint32_t &ack, uint32_t &timeout);
 	RouteHold _route_hold;      /* routes that delivered (LLD 06) */
 	TextRepeats _text_repeats;  /* received texts, for a lost ACK (LLD 06) */
 

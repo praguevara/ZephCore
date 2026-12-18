@@ -43,6 +43,8 @@ void ZephyrUartStream::isr(const struct device *dev, void *user_data)
 				/* read() re-enables RX once it has made room. */
 				atomic_set(&self->_rx_paused, 1);
 				uart_irq_rx_disable(dev);
+				/* ZTC: rx_ready can stay set with RX off (ESP32 USB Serial/JTAG). */
+				break;
 			} else {
 				int n = uart_fifo_read(dev, buf, room);
 

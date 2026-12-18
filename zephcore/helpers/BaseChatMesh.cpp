@@ -1,4 +1,5 @@
 #include "BaseChatMesh.h"
+#include "bbs/BbsContact.h"  // ZEPHCORE: ZTC: service contact retention
 #include <mesh/Utils.h>
 
 // ZEPHCORE: libc headers that Arduino.h pulls in upstream, and the log module
@@ -31,6 +32,7 @@ mesh::Packet* BaseChatMesh::createSelfAdvert(const char* name) {
   uint8_t app_data_len;
   {
     AdvertDataBuilder builder(ADV_TYPE_CHAT, name);
+    ZC_TAG_ADVERT(builder);  // ZEPHCORE: FEAT2 ZephCore tag (CONFIG_ZEPHCORE_ADVERT_TAG)
     app_data_len = builder.encodeTo(app_data);
   }
 
@@ -42,6 +44,7 @@ mesh::Packet* BaseChatMesh::createSelfAdvert(const char* name, double lat, doubl
   uint8_t app_data_len;
   {
     AdvertDataBuilder builder(ADV_TYPE_CHAT, name, lat, lon);
+    ZC_TAG_ADVERT(builder);  // ZEPHCORE: FEAT2 ZephCore tag (CONFIG_ZEPHCORE_ADVERT_TAG)
     app_data_len = builder.encodeTo(app_data);
   }
 
@@ -86,6 +89,7 @@ ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
   if (num_contacts < max_slots) {
     return &contacts[num_contacts++];
   } else if (transient_only || shouldOverwriteWhenFull()) {
+    const uint32_t now = getRTCClock()->getCurrentTime();  // ZEPHCORE: ZTC
     int oldest_idx = -1;
     uint32_t oldest_lastmod = 0xFFFFFFFF;
     for (int i = 0; i < num_contacts; i++) {
@@ -96,6 +100,7 @@ ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
           oldest_idx = i;
         }
       } else {
+        if (bbs::recentlyHeard(contacts[i], now)) continue;  // ZEPHCORE: ZTC
         bool is_favourite = (contacts[i].flags & 0x01) != 0;
         if (!is_favourite && contacts[i].lastmod < oldest_lastmod && contacts[i].type != ADV_TYPE_NONE) {
           oldest_lastmod = contacts[i].lastmod;
@@ -139,6 +144,11 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   AdvertDataParser parser(app_data, app_data_len);
   if (!(parser.isValid() && parser.hasName())) {
     MESH_DEBUG_PRINTLN("onAdvertRecv: invalid app_data, or name is missing: len=%d", app_data_len);
+    return;
+  }
+  if (parser.getType() == ADV_TYPE_NONE) {
+    // ADV_TYPE_NONE marks our own temporary (anon request) slots; a contact must never be stored with it
+    MESH_DEBUG_PRINTLN("onAdvertRecv: ignoring advert with type NONE");
     return;
   }
 

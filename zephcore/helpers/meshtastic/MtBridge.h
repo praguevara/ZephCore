@@ -211,7 +211,7 @@ public:
 	void setRole(uint8_t role) { _user.role = role; }
 
 	/* channel_id is the caller's own handle (the companion channel index).
-	 * False when the table is full or the PSK length is not 1 or 16. */
+	 * False when the table is full or the PSK length is not 1, 16 or 32. */
 	bool setChannel(uint8_t channel_id, const char *name, const uint8_t *psk, size_t psk_len);
 	void clearChannels();
 	int channelCount() const;
@@ -272,10 +272,9 @@ public:
 private:
 	struct Channel {
 		bool used;
-		bool encrypted;
 		uint8_t id;
 		uint8_t hash;
-		uint8_t key[16];
+		ChannelKey key;
 	};
 	/* Packed: 9 bytes, not 12, for each of the kDedupSize frames. */
 	struct __attribute__((packed)) Seen {

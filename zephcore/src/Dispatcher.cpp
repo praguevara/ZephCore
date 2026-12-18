@@ -140,7 +140,7 @@ uint32_t Dispatcher::getRxStuckDuration() const {
   return three_max > 10000 ? three_max : 10000;
 }
 
-bool Dispatcher::isAdminPacket(const Packet* pkt) {
+bool Dispatcher::isAdminPacket(const Packet* pkt) const {  // ZTC
   uint8_t t = pkt->getPayloadType();
   return t == PAYLOAD_TYPE_REQ || t == PAYLOAD_TYPE_RESPONSE ||
          t == PAYLOAD_TYPE_ANON_REQ || t == PAYLOAD_TYPE_CONTROL;

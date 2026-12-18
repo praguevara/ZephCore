@@ -24,6 +24,9 @@ extern "C" void power_diag_line(int n, char *out, size_t cap);  /* TEMPORARY: he
 #include <adapters/board/ZephyrBoard.h>
 #include <adapters/gps/ZephyrGPSManager.h>
 #include <helpers/gps_cli_text.h>
+#ifdef CONFIG_ZEPHCORE_RADIACODE
+#include <adapters/sensors/ZephyrRadiacode.h>
+#endif
 #ifdef ZEPHCORE_COMPANION
 #include <adapters/ble/ZephyrBLE.h>  /* ZEPHCORE_BLE_NAME_PREFIX */
 #endif
@@ -34,6 +37,7 @@ extern "C" void power_diag_line(int n, char *out, size_t cap);  /* TEMPORARY: he
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <time.h>
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
@@ -185,6 +189,46 @@ static int cliOnOff(const char* arg, int def_val) {
 	return -1;
 }
 
+#ifdef CONFIG_ZEPHCORE_RADIACODE
+/* `get rad`: the last read, then whether one is under way and the last
+ * failure. It also starts a fresh read, as a telemetry request does.
+ * LLD 10 (Radiacode). */
+static void radAppend(char* reply, size_t* n, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+static void radAppend(char* reply, size_t* n, const char* fmt, ...) {
+	if (*n >= CLI_REPLY_SIZE) return;
+	va_list ap;
+	va_start(ap, fmt);
+	int w = vsnprintf(reply + *n, CLI_REPLY_SIZE - *n, fmt, ap);
+	va_end(ap);
+	if (w > 0) *n += (size_t)w;
+}
+
+static void radCliStatus(char* reply) {
+	size_t n = 0;
+	struct radiacode_reading rd;
+	bool queued = radiacode_request_read();
+	if (!radiacode_is_enabled()) {
+		radAppend(reply, &n, "> off");
+	} else if (!radiacode_get(&rd)) {
+		radAppend(reply, &n, "> on, no reading yet");
+	} else {
+		char dose[20], age[12];
+		rc_format_dose_rate(dose, sizeof(dose), rd.rt.dose_usvh);
+		gps_cli_duration(age, sizeof(age), (uint32_t)((k_uptime_get() - rd.at_ms) / 1000));
+		radAppend(reply, &n, "> %s, %.0f cpm", dose, (double)(rd.rt.cps * 60.0f));
+		if (rd.has_temp) radAppend(reply, &n, ", %.1fC", (double)rd.temp_c);
+		if (rd.has_rare) {
+			radAppend(reply, &n, ", bat %u%%, %.1f \xC2\xB5Sv", (unsigned)(rd.rare.charge_pct + 0.5f),
+				  (double)rd.rare.dose_usv);
+		}
+		if (rd.rssi != RADIACODE_RSSI_NONE) radAppend(reply, &n, ", rssi %d", rd.rssi);
+		radAppend(reply, &n, ", %s ago", age);
+	}
+	if (queued || radiacode_busy()) radAppend(reply, &n, ", reading");
+	if (radiacode_last_error()[0]) radAppend(reply, &n, ", err: %s", radiacode_last_error());
+}
+#endif
+
 #if IS_ENABLED(CONFIG_ZEPHCORE_MEM_STATS)
 #include <zephyr/sys/iterable_sections.h>
 
@@ -292,18 +336,25 @@ void CommonCLI::resetCadState(bool preset_pending) {
 	savePrefs();
 }
 
+/* Own adverts carry the ZephCore FEAT2 tag (CONFIG_ZEPHCORE_ADVERT_TAG). */
+static uint8_t encodeAdvert(AdvertDataBuilder &builder, uint8_t *app_data)
+{
+	ZC_TAG_ADVERT(builder);
+	return builder.encodeTo(app_data);
+}
+
 uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
 	if (_prefs->advert_loc_policy == ADVERT_LOC_NONE) {
 		AdvertDataBuilder builder(node_type, _prefs->node_name);
-		return builder.encodeTo(app_data);
+		return encodeAdvert(builder, app_data);
 	} else if (_prefs->advert_loc_policy == ADVERT_LOC_SHARE) {
 		AdvertDataBuilder builder(node_type, _prefs->node_name,
 					 _sensors->node_lat, _sensors->node_lon);
-		return builder.encodeTo(app_data);
+		return encodeAdvert(builder, app_data);
 	} else {
 		AdvertDataBuilder builder(node_type, _prefs->node_name,
 					 _prefs->node_lat, _prefs->node_lon);
-		return builder.encodeTo(app_data);
+		return encodeAdvert(builder, app_data);
 	}
 }
 
@@ -394,9 +445,19 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 		 * nRF52, the ROM download mode on ESP32-S3. Other platforms have no
 		 * bootloader this command can reach, so they must not reboot. */
 #if defined(CONFIG_SOC_SERIES_ESP32S3)
+		// ZTC: finish storage maintenance before entering bootloader mode.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		strcpy(reply, "OK - rebooting to ESP32 download mode");
 		scheduleReboot(REBOOT_DFU);
 #elif defined(CONFIG_SOC_SERIES_NRF52)
+		// ZTC: finish storage maintenance before entering bootloader mode.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		strcpy(reply, "OK - rebooting to UF2 DFU");
 		scheduleReboot(REBOOT_DFU);
 #elif defined(CONFIG_SOC_FAMILY_ESPRESSIF_ESP32)
@@ -406,6 +467,15 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 #endif
 	} else if (memcmp(command, "start ota", 9) == 0) {
 #if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
+		if (wifi_ota_is_active()) {
+			strcpy(reply, "OTA already active");
+			return;
+		}
+		// ZTC: finish storage maintenance before transferring control to the updater.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		/* ESP32: Start WiFi AP + HTTP OTA server (no reboot) */
 		int ota_ret = wifi_ota_start(_prefs->node_name, _board->getManufacturerName());
 		if (ota_ret == 0) {
@@ -414,6 +484,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 		} else if (ota_ret == -EALREADY) {
 			strcpy(reply, "OTA already active");
 		} else {
+			_callbacks->resumeBbsAfterOta();  // ZTC
 			snprintf(reply, CLI_REPLY_SIZE, "Error starting OTA: %d", ota_ret);
 		}
 #elif IS_ENABLED(CONFIG_ZEPHCORE_BLE_OTA)
@@ -429,6 +500,11 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 			snprintf(reply, CLI_REPLY_SIZE, "Error starting BLE OTA: %d", ota_ret);
 		}
 #elif defined(CONFIG_SOC_SERIES_NRF52)
+		// ZTC: finish storage maintenance before transferring control to the updater.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		/* nRF52: GPREGRET 0xA8 enters the Adafruit bootloader's BLE OTA DFU, or the
 		 * GFSK radio DFU of the GDFU bootloader (https://github.com/jbrazio/gdfu-bootloader).
 		 * GDFU gets the target ID it beacons, FICR DEVICEADDR[0], as the reply. */
@@ -449,6 +525,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 #if IS_ENABLED(CONFIG_ZEPHCORE_WIFI_OTA)
 		if (wifi_ota_is_active()) {
 			wifi_ota_stop();
+			_callbacks->resumeBbsAfterOta();  // ZTC
 			strcpy(reply, "OTA stopped");
 		} else {
 			strcpy(reply, "OTA not active");
@@ -600,6 +677,11 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 	} else if (memcmp(command, "set ", 4) == 0) {
 		handleSetCmd(sender_timestamp, command, reply);
 	} else if (sender_timestamp == 0 && strcmp(command, "erase") == 0) {
+		// ZTC: the offline repair worker may own the external filesystem.
+		if (!_callbacks->pauseBbsForFlash()) {
+			strcpy(reply, "Error: BBS maintenance busy");
+			return;
+		}
 		bool s = _callbacks->formatFileSystem();
 		if (s) {
 			/* formatFileSystem() flattens the mounted NVS bonds partition,
@@ -608,6 +690,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 			snprintf(reply, CLI_REPLY_SIZE, "File system erase: OK - rebooting");
 			scheduleReboot(REBOOT_NORMAL);
 		} else {
+			_callbacks->resumeBbsAfterOta();  // ZTC
 			snprintf(reply, CLI_REPLY_SIZE, "File system erase: Err");
 		}
 	} else if (memcmp(command, "ver", 3) == 0) {
@@ -1272,6 +1355,13 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, const char* command, cha
 		snprintf(reply, CLI_REPLY_SIZE, "> %s, %u refused", _prefs->twin_guard ? "on" : "off",
 			 (unsigned)_callbacks->getTwinsRefused());
 #endif
+#ifdef CONFIG_ZEPHCORE_RADIACODE
+	} else if (strcmp(config, "rad duty") == 0) {
+		if (_prefs->rad_duty == 0) strcpy(reply, "> 0 (on request)");
+		else snprintf(reply, CLI_REPLY_SIZE, "> %lu", (unsigned long)_prefs->rad_duty);
+	} else if (strcmp(config, "rad") == 0) {
+		radCliStatus(reply);
+#endif
 	} else if (memcmp(config, "flood.advert.interval", 21) == 0) {
 		snprintf(reply, CLI_REPLY_SIZE, "> %u", (uint32_t)_prefs->flood_advert_interval);
 	} else if (memcmp(config, "advert.interval", 15) == 0) {
@@ -1748,6 +1838,30 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 			strcpy(reply, "OK");
 		} else {
 			strcpy(reply, "Error: must be on, off or default");
+		}
+#endif
+#ifdef CONFIG_ZEPHCORE_RADIACODE
+	} else if (memcmp(config, "rad duty ", 9) == 0) {
+		uint32_t s = RC_DUTY_DEFAULT_S;
+		const char* arg = cliSkipSpace(&config[9]);
+		if (!cliIsDefault(arg) && !gps_cli_parse_period(arg, &s)) {
+			strcpy(reply, "Error, invalid rad duty");
+		} else {
+			_prefs->rad_duty = rc_clamp_duty(s);
+			radiacode_set_duty(_prefs->rad_duty);
+			savePrefs();
+			if (_prefs->rad_duty == 0) strcpy(reply, "OK - rad duty=0 (on request)");
+			else snprintf(reply, CLI_REPLY_SIZE, "OK - rad duty=%lu s", (unsigned long)_prefs->rad_duty);
+		}
+	} else if (memcmp(config, "rad ", 4) == 0) {
+		int on = cliOnOff(&config[4], 0);
+		if (on < 0) {
+			strcpy(reply, "Error: must be on, off or default");
+		} else {
+			_prefs->rad_on = (uint8_t)on;
+			radiacode_set_enabled(on != 0);
+			savePrefs();
+			strcpy(reply, "OK");
 		}
 #endif
 	} else if (memcmp(config, "flood.advert.interval ", 22) == 0) {
