@@ -64,7 +64,8 @@ Alice's origin TX, the uptime reference taken before the advert, and for each re
 a `stats-core` sample (`uptime_secs`, `queue_len`, engine time at send and reply) taken right after
 its RX of the message, its TX and its TxDone (TX start plus the airtime in the event). The firmware does
 not log the enqueue: a `queue_len` above its idle value in the RX sample shows the forward was already
-queued. `clock_checks` lists the clock node's samples that closed the window. `diagnosis.json` gives,
+queued. `clock_checks` lists the clock node's samples that closed the window; `origin_reference` and
+`origin_checks` are Alice's samples while her TX was awaited. `diagnosis.json` gives,
 per node and round, `stats-packets` before and after with the delta, every event the node heard or sent,
 and the packet IDs that carried Alice's message. USB cases write `messages.json`: the engine time of each
 step (startup broadcast, advert, contact, message sent, received, ACK) and, per text, the matching lines at
@@ -90,7 +91,9 @@ the sender and the receiver.
 
 The tests verify every UF2 payload against the emulator flash dump. Automatic provisioning is disabled.
 One loaded run of the spike client showed a peer boot banner without its provisioning commands. The suite
-waits for each banner and checks the replies to explicit name and clock commands on official nodes. It observes 35 seconds of engine time after Alice accepts the advert command.
+waits for each banner and checks the replies to explicit name and clock commands on official nodes. It observes 35 seconds of engine time after Alice's origin TX. Official Alice lags the engine like an
+official relay, so her TX is awaited until her `uptime_secs` is 6 s past a sample taken when she accepts
+the advert command.
 A new packet ID must carry the same message ID from Relay to Bob. The suite also checks firmware
 flood counters. A later retransmission by Bob can return to Relay. The count of deliveries to Bob
 is checked separately. Compare message IDs within one case only.

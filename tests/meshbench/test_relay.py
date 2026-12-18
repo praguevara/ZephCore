@@ -343,8 +343,11 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 			"clock_node": clock_node, "reference_before_advert": reference, "clock_checks": [],
 			"relays": {name: {} for name in peers if name.startswith("Relay")}}
 		record.setdefault("timing", []).append(timing)
-		# Include late duplicates in each observation window.
-		check_ms = timing["advert_ms"] + 35000
+		# Official Alice lags the engine like an official relay: wait for her TX by her own clock.
+		timing["origin_reference"] = sample("Alice", "stats-core", '"uptime_secs"')
+		timing["origin_checks"] = []
+		origin_check_ms = timing["advert_ms"] + 10000
+		check_ms = None
 		deadline = time.monotonic() + 480
 		while True:
 			now = wb.sim.state().now_ms
@@ -354,6 +357,14 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 			if origin:
 				timing["origin"] = asdict(origin)
 				group = [e for e in events if e.message_id == origin.message_id]
+				# Include late duplicates in each observation window.
+				check_ms = check_ms or origin.at_ms + 35000
+			elif now >= origin_check_ms:
+				check = sample("Alice", "stats-core", '"uptime_secs"')
+				timing["origin_checks"].append(check)
+				if check["uptime_secs"] - timing["origin_reference"]["uptime_secs"] >= 6:
+					break
+				origin_check_ms = wb.sim.state().now_ms + 10000
 			for name, marks in timing["relays"].items() if origin else ():
 				heard = next((e for e in group if e.kind == "rx" and e.to == name), None)
 				sent = next((e for e in group if e.kind == "tx" and e.from_ == name), None)
@@ -365,7 +376,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 					done_ms = sent.at_ms + int(sent.detail.split(", ")[1].split()[0])
 					if now >= done_ms:
 						marks["tx_done"] = {"engine_ms": done_ms, **sample(name, "stats-core", '"uptime_secs"')}
-			if now >= check_ms:
+			if check_ms and now >= check_ms:
 				# Free-running Renode stretches Arduino firmware timers behind engine time.
 				# Hold the window until the clock node's own clock has run 6 s past its RX.
 				received = timing["relays"].get(clock_node, {}).get("rx")
