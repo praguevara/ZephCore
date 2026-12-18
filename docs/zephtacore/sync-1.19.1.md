@@ -91,6 +91,6 @@ A review of `fork/dev...` this branch and the ESP32 console fix (PR #60) found, 
 After the fixes: host tests 677/677, `sync_audit.py` clean but for the allowed lines, and T1000-E companion, ThinkNode
 M1 repeater and Heltec V4.3 repeater (sysbuild) built.
 
-Left for the console fix branch: the KISS modem's UART callback (`ZephyrUartStream.cpp`) does not leave its loop when
-its ring is full; on the ESP32 USB console, whose `irq_rx_ready()` reports waiting data with RX disabled, that loop
-does not end.
+On the console fix branch: the KISS modem's UART callback (`ZephyrUartStream.cpp`) did not leave its loop when its
+ring was full; on the ESP32 USB console, whose `irq_rx_ready()` reports waiting data with RX disabled, that loop did not
+end, and patch 0023 adds a call of it from `read()`. It now leaves the loop, as `cli_uart_isr()` does.
