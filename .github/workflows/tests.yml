@@ -35,6 +35,8 @@ jobs:
           git -C modules/fs/littlefs checkout -q FETCH_HEAD
       # The runner image ships Python 3.12, CMake, Ninja and GCC.
       - run: python3 tests/run.py run --sanitize
+      - run: python3 -m pip install intelhex==2.3.0  # ZTC
+      - run: python3 tests/unit/test_bbs_layout.py  # ZTC
       - run: test -x build-tests/sanitize/zephcore_fs_unit
       - run: python3 -m unittest discover -s tests/harness_tests -v
       - run: node --test tests/web/*.test.*

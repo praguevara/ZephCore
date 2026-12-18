@@ -12,6 +12,53 @@ sys.path.insert(0, str(zephyr / "scripts/dts/python-devicetree/src"))
 from devicetree import dtlib
 
 
+# Published application base (nRF) or OTA slot size (ESP), from 3ab96427.
+HISTORICAL = {
+    "gat562_30s": 0x26000,
+    "heltec_t096": 0x26000,
+    "heltec_t1": 0x26000,
+    "heltec_t114": 0x26000,
+    "ikoka_nano_30dbm": 0x27000,
+    "lilygo_techo": 0x26000,
+    "lilygo_timpulse_plus": 0x26000,
+    "meshtracker_x1": 0x27000,
+    "muziworks_r1neo": 0x26000,
+    "promicro_lr2021": 0x26000,
+    "promicro_sx1262": 0x26000,
+    "rak3401_1watt": 0x26000,
+    "rak4631": 0x26000,
+    "rak_wismesh_tag": 0x26000,
+    "sensecap_solar": 0x27000,
+    "t1000_e": 0x27000,
+    "thinknode_m1": 0x26000,
+    "thinknode_m3": 0x26000,
+    "thinknode_m6": 0x26000,
+    "wio_tracker_l1": 0x27000,
+    "wio_tracker_l1_1w": 0x27000,
+    "xiao_nrf52840": 0x27000,
+    "heltec_wifi_lora32_v3": 0x3c6000,
+    "heltec_wifi_lora32_v4": 0x7c6000,
+    "heltec_wifi_lora32_v43": 0x7c6000,
+    "heltec_wifi_lora32_v4_r8": 0x7c6000,
+    "heltec_wireless_tracker": 0x3c6000,
+    "heltec_wireless_tracker_v2": 0x3c6000,
+    "lilygo_t3s3": 0x1c6000,
+    "lilygo_tlora_c6": 0x1c8000,
+    "meshnology_w12": 0x7c6000,
+    "station_g2": 0x7c6000,
+    "thinknode_m9": 0x7c6000,
+    "xiao_esp32c3": 0x1c8000,
+    "xiao_esp32c6": 0x1c8000,
+    "xiao_esp32s3": 0x1c6000,
+}
+
+
+def check_target(board, platform, layout):
+    require(board in HISTORICAL, f"unreviewed target {board}")
+    actual = layout["code_partition"][0] if platform == "nrf" else layout["slot0_partition"][1]
+    require(actual == HISTORICAL[board], f"unexpected map for {board}")
+
+
 def require(condition, reason):
     if not condition:
         raise SystemExit(f"Unsafe flash layout: {reason}")
@@ -106,11 +153,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     folder = args.build / "zephyr" if args.platform == "nrf" else args.build / "zephcore/zephyr"
     layout = partitions(folder)
+    config = (folder / ".config").read_text().splitlines()
+    board = next((line.split("=", 1)[1].strip('"') for line in config
+                  if line.startswith("CONFIG_BOARD=")), "")
+    check_target(board, args.platform, layout)
     if args.experimental:
         require("bbs_data" in layout, "unexpected internal BBS profile")
     elif "bbs_data" in layout:
         # Only validated 16 MiB internal BBS (0x7C6000 slots) may ship in release builds.
-        require(args.platform == "esp32" and layout["slot0_partition"][1] == 0x7C6000,
+        require(args.platform == "esp32" and board == "heltec_wifi_lora32_v43",
                 "unexpected internal BBS profile")
     if args.platform == "nrf":
         check_nrf(folder, layout)

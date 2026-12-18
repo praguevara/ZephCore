@@ -50,3 +50,16 @@ Ensure role switching preserves all existing volumes (only explicit `erase` form
 
 This supersedes internal layout and persistence assumptions of ztc ADRs 0033 and 0036.
 Keep the packed formats and external provisioning of ADRs 0038, 0040 and 0041.
+
+## Beta amendment — local capacity and promotion
+
+The RAM window supersedes the index ceiling in ztc ADRs 0037 and 0038.
+The packed board is the source of truth. A bounded heap keeps the next window
+ordered by pin, descending sequence and physical offset. Deep reads exchange
+additional sequential scans for bounded RAM and no extra flash writes.
+The atomic byte budget and 16-bit record count remain binding. The independent
+32-entry shared replication window is unchanged. Read errors abort recovery.
+
+Use the published target geometry of 3ab96427 for the packaging check. Keep
+experimental ProMicro builds in a separate CI artifact. Community hardware
+reports are required before promotion, including recovery with the actual loader.

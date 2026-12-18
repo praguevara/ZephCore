@@ -38,6 +38,7 @@ public:
 	std::string unwritable;
 	std::string interrupted_record;
 	std::string probe_error_path;
+	uint32_t bad_post_offset = UINT32_MAX;
 	int probe_error = -5;
 
 	bool ensureDir(const char *) override { return mounted; }
@@ -56,6 +57,7 @@ public:
 		      size_t *actual_read) override
 	{
 		if (actual_read) *actual_read = 0;
+		if (offset == bad_post_offset && !strcmp(rel_path, "boards/b1.dat")) return false;
 		auto it = files.find(rel_path);
 		if (it == files.end() || offset >= it->second.size()) return false;
 		size_t avail = it->second.size() - offset;
@@ -4321,4 +4323,56 @@ TEST(bbs_modem_room_tunnel, "ZTC-BBS-MODEM-ROOM-001",
 	CHECK(bbs::getLe32(msg + 9) == 1700000123u);
 	CHECK(memcmp(msg + 13, sender4, 4) == 0);
 	CHECK(memcmp(msg + 17, "hi room", 7) == 0);
+}
+
+TEST(bbs_paged_board, "ZTC-BBS-PAGE-001", "Packed posts beyond RAM survive paging, rotation, deletion, reboot and repair")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	const uint8_t alice[32] = {23};
+	const unsigned n = 2 * bbs::MAX_POSTS_PER_BOARD + 3;
+	for (unsigned i = 1; i <= n; ++i)
+		CHECK(store.addPost(1, alice, "a", "x", i) == i);
+	bool pinned = false;
+	CHECK(store.togglePin(1, 1, pinned) && pinned);
+	bbs::BoardPost page[2];
+	int total = 0, pages = 0;
+	CHECK(store.listPostsPage(1, 1, 2, page, total, pages) == 2);
+	CHECK(total == (int)n && page[0].seq == 1 && page[1].seq == n);
+	CHECK(store.listPostsPage(1, pages, 2, page, total, pages) == 1 && page[0].seq == 2);
+	const auto scans = b.index_reads;
+	CHECK(store.listPostsPage(1, pages - 1, 2, page, total, pages) == 2);
+	CHECK(page[0].seq == 4 && page[1].seq == 3 && scans == b.index_reads);
+	CHECK(store.listPostsPage(1, 1, 2, page, total, pages) == 2 && page[0].seq == 1);
+	b.usage_percent = 90;
+	CHECK(store.addPost(1, alice, "a", "y", n + 1) == n + 1);
+	CHECK(!store.getPost(1, 2, page[0]));
+	CHECK(store.deletePost(1, 3, alice));
+	CHECK(store.addPost(1, alice, "a", "z", n + 2) == n + 2);
+	bbs::BbsStore restored;
+	unsigned verified, repaired;
+	CHECK(restored.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(restored.getBoard(0)->post_count == n);
+	CHECK(restored.getPost(1, 1, page[0]) && page[0].pinned);
+	CHECK(restored.getPost(1, 4, page[0]));
+	CHECK(restored.getPost(1, n + 2, page[0]));
+}
+
+TEST(bbs_repair_io_fault, "ZTC-BBS-PAGE-002", "A read error in a committed board must never truncate its tail")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	const uint8_t author[32] = {23};
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	CHECK(store.addPost(1, author, "a", "first", 1) == 1);
+	b.bad_post_offset = b.fileSize("boards/b1.dat");
+	CHECK(store.addPost(1, author, "a", "second", 2) == 2);
+	const auto original = b.files.at("boards/b1.dat");
+	unsigned verified, repaired;
+	CHECK(!store.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(b.files.at("boards/b1.dat") == original);
+	b.bad_post_offset = UINT32_MAX;
+	CHECK(store.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(verified == 2 && repaired == 0);
 }

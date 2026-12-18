@@ -21,11 +21,14 @@ constexpr uint16_t PACKED_WALL = 0xb003;
 enum class PackedKind : uint8_t { Board, Mail, Wall };
 
 template<class T>
-size_t readMessage(Backend* backend, const char* path, uint32_t offset, T& out, char* name)
+size_t readMessage(Backend* backend, const char* path, uint32_t offset, T& out, char* name, bool* io_error = nullptr)
 {
 	PackedMessage<T> packed;
 	size_t got = 0;
-	if (!backend->readFile(path, offset, &packed, sizeof(packed), &got)) return 0;
+	if (!backend->readFile(path, offset, &packed, sizeof(packed), &got)) {
+		if (io_error) *io_error = true;
+		return 0;
+	}
 	return packed.decode(got, out, name) ? packed.size() : 0;
 }
 
@@ -401,29 +404,28 @@ static bool recoverPacked(Backend* backend, const char* path, PackedKind kind,
 	bool truncated = false;
 	uint32_t batch_start = offset;
 	while (offset < end) {
-		if (count >= limit) {
-			truncated = true;
-			break;
-		}
+		if (count >= limit) return false;
 		size_t bytes = 0;
 		uint32_t id = 0;
 		bool flags_ok = false;
+		bool io_error = false;
 		if (kind == PackedKind::Mail) {
 			MailRecord item{};
-			bytes = readMessage(backend, source, offset, item, item.from_name);
+			bytes = readMessage(backend, source, offset, item, item.from_name, &io_error);
 			flags_ok = item.unread <= 1 && item.valid <= 1;
 			id = item.id;
 		} else if (kind == PackedKind::Wall) {
 			WallEntry entry{};
-			bytes = readMessage(backend, source, offset, entry, entry.author_name);
+			bytes = readMessage(backend, source, offset, entry, entry.author_name, &io_error);
 			flags_ok = entry.valid <= 1;
 			id = entry.id;
 		} else {
 			BoardPost post{};
-			bytes = readMessage(backend, source, offset, post, post.author_name);
+			bytes = readMessage(backend, source, offset, post, post.author_name, &io_error);
 			flags_ok = post.pinned <= 1 && post.valid <= 1;
 			id = post.seq;
 		}
+		if (io_error) return false;
 		bool dup = false;
 		if (bytes && flags_ok && bytes <= end - offset && id != UINT32_MAX) {
 			for (unsigned i = 0; i < count % MAX_POSTS_PER_BOARD; ++i) {
@@ -631,7 +633,6 @@ bool BbsStore::begin(Backend* backend, uint8_t default_lang)
 		board.post_count = _indexed_count;
 		if (_highest_seq >= board.next_seq && _highest_seq < UINT32_MAX)
 			board.next_seq = _highest_seq + 1;
-
 	}
 	if (!ensureMailHeader(hdr)) {
 		_failed_file = "mail.dat";
@@ -1174,7 +1175,7 @@ uint8_t BbsStore::findSharedBoard(const uint8_t* id) const
 bool BbsStore::unpackShared(size_t bytes)
 {
 	const auto* data = reinterpret_cast<const uint8_t*>(_shared_entries);
-	uint16_t offsets[SHARED_POSTS];
+	uint16_t offsets[SHARED_POSTS]{};
 	size_t pos = 0;
 	for (unsigned i = 0; i < _shared_head.count; ++i) {
 		if (bytes - pos < 2) return false;
@@ -1423,7 +1424,7 @@ int BbsStore::listShared(uint8_t board, int page, int per_page, BoardPost* posts
 	total = 0;
 	pages = 1;
 	if (!readShared(board) || per_page <= 0) return 0;
-	unsigned order[SHARED_POSTS];
+	unsigned order[SHARED_POSTS]{};
 	for (int pin = 1; pin >= 0; --pin) {
 		for (unsigned i = 0; i < _shared_head.count; ++i) {
 			if (!_shared_entries[i].hidden && _shared_entries[i].pinned == pin) order[total++] = i;
@@ -1638,7 +1639,7 @@ int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost*
 	char path[32];
 	boardPath(board_id, path, sizeof(path));
 
-	if (!indexBoard(board_id, path, hdr)) return 0;
+	if (_indexed_board != board_id && !indexBoard(board_id, path, hdr)) return 0;
 	const int count = _indexed_count;
 	total_posts = count;
 	total_pages = (count == 0) ? 1 : ((count + per_page - 1) / per_page);
@@ -1649,9 +1650,9 @@ int BbsStore::listPostsPage(uint8_t board_id, int page, int per_page, BoardPost*
 	int out_n = 0;
 	for (int i = start; i < count && out_n < per_page; i++) {
 		if (!indexBoard(board_id, path, hdr, i)) return 0;
-		if (readMessage(_backend, path, _post_keys[i - _window_start].offset, out_posts[out_n], out_posts[out_n].author_name)) {
-			out_n++;
-		}
+		if (!readMessage(_backend, path, _post_keys[i - _window_start].offset,
+				 out_posts[out_n], out_posts[out_n].author_name)) return 0;
+		out_n++;
 	}
 	return out_n;
 }

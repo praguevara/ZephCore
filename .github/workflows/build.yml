@@ -101,15 +101,16 @@ jobs:
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/forwarder.conf;boards/nrf52840/rak4631/rak13300.conf"
         west build -b seeed_lr2021_evk_lm20a/nrf54lm20a/cpuapp zephcore --pristine -- \
           -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/zephtacore.conf"
-        # ZTC: experimental BBS Lite layouts; package only promicro_sx1262 as a separate test artifact.
+        # ZTC: Keep lab images outside firmware-part-* and the normal installer.
         COMMIT_HASH=$(git rev-parse --short HEAD)
+        mkdir -p bbs-lab
         for board in rak4631 t1000_e promicro_sx1262 promicro_lr2021; do
           west build -b "$board" zephcore --pristine -- \
             -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/zephtacore.conf;boards/common/bbs_lite.conf"
           python3 zephcore/scripts/bbs_layout.py nrf --experimental
-          if [[ "$board" == "promicro_sx1262" ]]; then
-            cp build/zephyr/zephyr.uf2 "firmware/promicro_sx1262-repeater-zephtacore-bbs-lite-experimental-${COMMIT_HASH}.uf2"
-            cp build/zephyr/zephyr.zip "firmware/promicro_sx1262-repeater-zephtacore-bbs-lite-experimental-${COMMIT_HASH}.zip"
+          if [[ "$board" == promicro_* ]]; then
+            cp build/zephyr/zephyr.uf2 "bbs-lab/$board-repeater-bbs-lite-experimental-$COMMIT_HASH.uf2"
+            cp build/zephyr/zephyr.zip "bbs-lab/$board-repeater-bbs-lite-experimental-$COMMIT_HASH.zip"
           fi
         done
         for conf in \
@@ -125,6 +126,17 @@ jobs:
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/bbs_modem.conf"
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/radiacode.conf"
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/sensor.conf"
+
+    # ZTC: explicit opt-in download for recoverable bench units.
+    - run: |
+        cp docs/zephtacore/BBS_COMMUNITY_BETA.md bbs-lab/
+        (cd bbs-lab && sha256sum *.uf2 *.zip > SHA256SUMS)
+    - uses: actions/upload-artifact@v7
+      with:
+        name: bbs-lab-nrf-${{ github.sha }}
+        path: bbs-lab
+        if-no-files-found: error
+        retention-days: 14
 
     - name: ccache stats
       if: always()
@@ -336,6 +348,10 @@ jobs:
         echo "Collected $count firmware files"
         if [ "$count" -eq 0 ]; then
           echo "::error::No firmware files downloaded — the build artifacts did not arrive"
+          exit 1
+        fi
+        if find firmware -iname '*experimental*' -print | grep -q .; then
+          echo "::error::Experimental BBS image in the standard package"
           exit 1
         fi
         ls -la firmware
