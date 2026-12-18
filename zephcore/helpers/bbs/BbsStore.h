@@ -96,11 +96,25 @@ union BoardScratch {
 	}
 };
 
+// One sorted page in RAM. The packed file remains the only persistent index.
+struct PostWindow {
+	PostKey* keys;
+	PostKey after{};
+	PostKey victim{};
+	uint32_t highest = 0;
+	uint16_t live = 0;
+	uint16_t size = 0;
+
+	explicit PostWindow(PostKey* buffer) : keys(buffer) {}
+	void accept(PostKey key);
+	void sort();
+};
+
 class Backend {
 public:
 	virtual ~Backend() = default;
 	virtual BoardScratch& scratch() = 0;
-	virtual PostKey* readPostKeys(const char* path, uint16_t count) = 0;
+	virtual bool readPostKeys(const char* path, uint16_t count, PostWindow& window) = 0;
 	virtual bool ensureDir(const char* rel_dir) = 0;
 	/* Returns 1 if present, 0 if confirmed absent, or < 0 on I/O error. */
 	virtual int probe(const char* rel_path) = 0;
@@ -342,7 +356,11 @@ private:
 	BoardMeta _boards[MAX_BOARDS];
 	uint8_t _indexed_board = 0;
 	uint16_t _indexed_count = 0;
-	bool indexBoard(uint8_t board, const char* path, const FileHeader& hdr);
+	uint16_t _window_start = 0;
+	uint16_t _window_size = 0;
+	uint32_t _highest_seq = 0;
+	PostKey _victim{};
+	bool indexBoard(uint8_t board, const char* path, const FileHeader& hdr, unsigned rank = 0);
 	bool findPost(uint8_t board, uint32_t seq, BoardPost& post, char (&path)[32], uint32_t& offset);
 	PostKey* _post_keys = nullptr;
 #ifndef CONFIG_ZEPHCORE_BBS_LITE

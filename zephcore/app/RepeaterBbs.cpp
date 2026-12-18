@@ -131,14 +131,13 @@ public:
 		return workspace;
 	}
 
-	bbs::PostKey *readPostKeys(const char *rel_path, uint16_t count) override
+	bool readPostKeys(const char *rel_path, uint16_t count, bbs::PostWindow& window) override
 	{
-		auto *keys = scratch().local();
 		char full[96];
 		snprintf(full, sizeof(full), "%s/%s", BBS_ROOT, rel_path);
 		struct fs_file_t file;
 		fs_file_t_init(&file);
-		if (fs_open(&file, full, FS_O_READ) < 0) return nullptr;
+		if (fs_open(&file, full, FS_O_READ) < 0) return false;
 		bool ok = fs_seek(&file, sizeof(bbs::FileHeader), FS_SEEK_SET) == 0;
 		uint32_t offset = sizeof(bbs::FileHeader);
 		auto read = [&](void* data, size_t len) {
@@ -154,10 +153,10 @@ public:
 			bbs::BoardPost post;
 			bbs::PackedMessage<bbs::BoardPost> packed;
 			ok = packed.read(read, post, post.author_name) && post.pinned <= 1;
-			if (ok) keys[i] = {offset, post.pinned, post.valid, post.seq};
+			if (ok) window.accept({offset, post.pinned, post.valid, post.seq});
 			offset += ok ? packed.size() : 0;
 		}
-		return fs_close(&file) == 0 && ok && offset == fileSize(rel_path) ? keys : nullptr;
+		return fs_close(&file) == 0 && ok && offset == fileSize(rel_path);
 	}
 
 	bool replaceFile(const char *rel_path, const void *head, size_t head_len,

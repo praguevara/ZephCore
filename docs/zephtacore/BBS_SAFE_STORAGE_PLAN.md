@@ -1,5 +1,35 @@
 # Plan de almacenamiento unificado, actualización segura y recuperación de ZephtaCore BBS
 
+## Objetivo de la beta comunitaria
+
+Completar el software BBS, incluida la optimización de capacidad, y todas las comprobaciones automatizables. La comunidad hará las pruebas físicas pendientes durante la beta. No se exige disponer de todas las placas antes de abrirla. El §8 distingue los requisitos de beta de los de promoción estable y prevalece sobre el calendario inicial.
+
+## Estado tras la integración de 1.19.1-ztc.1
+
+La prioridad sigue siendo que el repetidor conserve el servicio y pueda volver a actualizarse aunque pierda la BBS. Esta sección y el §8 actualizan la propuesta original de los §§1–7. Las referencias a `master` en 3ab96427 identifican la base histórica de compatibilidad.
+
+**Alcance de la revisión.** En el remoto `fork`, `dev` apunta a 6e69dea9 y `master` a 607fec3b, etiquetado `1.19.1-ztc.1`. La diferencia entre ambos afecta solo a cuatro documentos del estudio de OTA por radio. La corrección 77bc4614 y los cambios posteriores de BBS están integrados. En zephbbs-app, `origin/dev` y la rama local `codex/bbs-review` coinciden en 129d9a9. Las propuestas locales sin seguimiento quedan fuera de esa comparación.
+
+La revisión es estática. Los resultados de pruebas proceden del [registro de validación](BBS_STORAGE_VALIDATION.md), que incluye ejecuciones anteriores al sync 1.19.1. No acreditan por sí solos el binario final. El [seguimiento general](FOLLOW_UP_BACKLOG.md) y la [matriz de clientes](BBS_RELEASE_CHECK.md) aportan el detalle de laboratorio.
+
+### Qué se puede dar por integrado
+
+| Área | Evidencia y límites |
+|---|---|
+| R01. Reservas internas | V4.3 tiene `bbs_internal_16` en su manifiesto, con 4.800 KiB y activación manual en repetidor. BbsVolume.cpp comprueba imagen y límites. No identifica el bootloader instalado. Mantener el repetidor estándar en montaña. |
+| R02 y R11. OTA y empaquetado | wifi_ota.c contrasta `ZTCOTA1:`, placa y tamaño del slot. Hay rechazo físico de una imagen V3 en V4.3. La marca no autentica al autor ni acredita todo el mapa. bbs_layout.py comprueba geometrías y formatos. Falta fijar la combinación histórica por placa. |
+| R03–R05. Persistencia | Se retiró el borrado por cambio de rol. BbsStore distingue ausencia de error de E/S con probe. RepeaterBbs comprueba el volumen externo antes de persistir el reset. El montaje general de T24 requiere revisión independiente. |
+| R06. Sincronización | La nueva identidad de publicación permite reincorporarse tras reset. V4.3 y M1 intercambiaron mensajes por LoRa y recuperaron dos publicaciones en 278 s. La vuelta de una tercera tardó 213 s. |
+| R07–R09. Recuperación | Reparación conservadora de registros, control de duplicados, exclusión de mantenimiento y reserva en QSPI. Falta evidencia de cortes físicos y preservación de archivos ajenos en M1. |
+| R10. Capacidad | Registros compactos, rotación por ocupación y pines. La RAM y el presupuesto de reescritura limitan la capacidad. V4.3 registra 4.096 entradas locales por tablón. La ventana compartida de 32 es independiente. |
+| R12. Pruebas | El registro recoge 630 casos host, dos suites de mapas, 47 manifiestos, CI, QEMU, Renode y pruebas físicas. Asociar resultados al commit y perfil antes de extrapolarlos. |
+
+### Funciones y clientes
+
+- El firmware incluye tablones, correo, borrado de autor y avisos en Public con modos alternativos `off`, `daily` y `news`. Multimedia sigue fuera de distribución. Mantener la BBS desactivada por defecto y limitada a repetidores.
+- En la app, c90791c, 26efad4 y 129d9a9 cubren descubrimiento, selección de BBS, salas y vecinos por protocolo. fe364c9 añade un reintento de lectura en la sesión. La paridad completa y la recuperación de rutas requieren comprobación por interfaz.
+- Usar T1000-E como Companion en el banco. La M1 tiene evidencia de BBS completa en QSPI provisionada. Verificar cada placa con flash externa compatible antes de extender ese resultado.
+
 ## 1. Objetivo y prioridades
 
 Rediseñar el almacenamiento de la BBS para aprovechar al máximo la capacidad de cada placa, manteniendo la compatibilidad con los dispositivos desplegados y simplificando la distribución de firmware.
@@ -555,25 +585,37 @@ Se agruparán las pruebas físicas para reducir flasheos innecesarios. Las trans
 
 Los cambios experimentales pendientes de validación permanecerán protegidos por configuración y excluidos de las releases oficiales.
 
-## 8. Criterios de aceptación para publicar
+## 8. Trabajo restante por orden de riesgo
 
-La release podrá publicarse cuando se cumplan todos los requisitos aplicables:
+### Antes de abrir la beta
 
-- [ ] Los mapas de los dispositivos existentes mantienen sus regiones esenciales.
-- [ ] La Heltec V4.3 puede actualizarse desde `1.19.0-ztc.1` por OTA.
-- [ ] Las ProMicro conservan sus rutas de actualización verificadas.
-- [ ] Una BBS corrupta permite arrancar y administrar el repetidor.
-- [ ] La BBS puede restablecerse remotamente cuando su almacenamiento es recuperable.
-- [ ] Ninguna operación BBS puede borrar firmware, bootloader o almacenamiento esencial.
-- [ ] Los límites de flash se comprueban automáticamente.
-- [ ] Las placas con QSPI aprovechan el almacenamiento externo compatible.
-- [ ] La capacidad de mensajes se adapta al espacio disponible dentro de los límites de recursos.
-- [ ] Los mensajes fijados sobreviven a la rotación ordinaria.
-- [ ] Los perfiles publicados han superado sus pruebas de hardware.
-- [ ] Se han documentado capacidades, limitaciones, recuperación y compatibilidad.
-- [ ] Los artefactos de distribución se generan desde los manifiestos oficiales.
-- [ ] Se ha completado una segunda actualización OTA consecutiva en cada plataforma crítica.
+- [ ] Cerrar los cambios de software de P0–P2 relativos a BBS. Completar la optimización de índices donde la RAM limite la capacidad. Verificar paginación, orden de pines, borrado, rotación y reconstrucción del índice tras reiniciar. Conservar la ventana de sync de 32 mientras se verifica por separado.
+- [ ] Ejecutar sobre el commit candidato las pruebas host, mapas negativos por placa, builds de cada perfil ofrecido y simulaciones disponibles. Archivar SHA, resultados y límites. Antes de distribuir, resolver cualquier fallo reproducible de arranque, aislamiento, identidad o actualización. Excluir el perfil afectado si queda sin resolver.
+- [ ] Separar descargas experimentales de las estándar, sin selección automática de Lite. Publicar por placa el rol, tamaño de flash, bootloader conocido, hash del artefacto, límites de la prueba, copia de seguridad y procedimiento de recuperación local. No ofrecer perfiles sin vía de recuperación documentada.
 
-**Decisión de publicación:** una placa cuya BBS interna no haya demostrado el aislamiento necesario seguirá recibiendo el firmware convencional compatible. Esto permitirá liberar las mejoras del resto de plataformas sin comprometer los nodos instalados.
+**Qué se emuló.** Renode ejecutó Lite sobre RAK4631 con 160 KiB y cubrió volumen virgen, reset, arranque, exclusión de sync y rotación de 140 a 134 posts. ProMicro SX1262 tiene evidencia de compilación y empaquetado. Sigue sin acreditarse el comportamiento de los bootloaders reales de ProMicro SX1262 y LR2021. QEMU cubrió MCUboot de V4.3 con flash de 16 MiB, con limitaciones de consola, PSRAM y Wi-Fi. Las evidencias físicas V4.3 y M1 siguen siendo útiles.
 
-Los trabajos de actualización de ZephCore, cambios en el core de radio Meshtastic y auditorías pendientes T20–T26 se abordarán separadamente después de estabilizar esta release, evitando mezclar sus posibles regresiones con las del almacenamiento BBS.
+### Durante la beta y antes de promocionar cada perfil
+
+La comunidad cubre los pasos físicos de P0–P2 en placas accesibles y recuperables por cable. Excluir repetidores de montaña y nodos de los que dependa la red. Reservar cortes de alimentación para equipos de laboratorio prescindibles. Registrar placa, revisión, bootloader, firmware de partida y destino, transporte, hashes, resultado y logs sin claves. Ante pérdida de identidad, arranque o acceso administrativo, detener la distribución del perfil afectado, reproducir y corregir antes de promocionarlo. La ausencia de informes no acredita compatibilidad.
+
+### P0. Proteger los repetidores desplegados
+
+1. **ProMicro SX1262 y LR2021.** Inventariar Adafruit DFU single-bank, dual-bank y GDFU en unidades de banco equivalentes. Documentar áreas temporales, SoftDevice y retorno a una imagen que supere 0xa8000. Hacer dos OTA consecutivas y comprobar identidad, ACL, radio y administración tras cada arranque. El CI genera UF2 y ZIP experimentales separados para SX1262. Mantenerlos fuera del canal normal y comprobar que el instalador nunca los seleccione automáticamente.
+2. **Mapa por placa.** Comparar DTS final y artefactos con 3ab96427 para cada destino. Añadir casos negativos de intercambio entre geometrías válidas de distintas placas, con FWID coherente pero equivocado en nRF. Exigir rechazo aunque aplicación y MCUboot coincidan entre sí. Revisar por separado BLE, DFU y cargadores antiguos que no ejecutan el filtro HTTP.
+3. **V4.3.** Identificar qué transiciones se hicieron por USB, MCUboot simulado y HTTP real. Completar solo los huecos de la secuencia estable histórica → candidata → segunda OTA compatible sin cable. Registrar hashes y versiones, verificar que una BBS dañada deja operativo el repetidor y que un administrador puede recuperarla. Mantener ESP32 de 4 y 8 MiB en perfil convencional hasta validar cada reserva.
+
+### P1. Cerrar la evidencia de uso real
+
+- [ ] Relacionar CI y artefactos finales con el SHA candidato y comparar con 607fec3b. Confirmar tamaños, manifiestos, límites, compatibilidad del rol y distribución de cada perfil. Reutilizar resultados válidos para reducir flasheos.
+- [ ] M1 de laboratorio con archivo testigo fuera de /ext/bbs. Simular montaje fallido y cortar alimentación en reparación, reset y compactación. Verificar testigo, identidad, preferencias, reanudación segura y radio. Estas pruebas destructivas quedaron para después de la publicación.
+- [ ] Dos repetidores y T1000-E. Probar terminal, web, móvil y módem. Cubrir selección inicial de placa y BBS, cambio visible, descubrimiento, vecinos separados, sala, correo, permisos de borrado y avisos sin contenido privado. Comprobar retención de ZBBS y rooms antes y después de 72 h bajo presión de contactos.
+- [ ] Interrumpir una ruta y ofrecer otra mejor. Comparar consultas, publicaciones, borrado y correo con privados y salas. Perder la respuesta tras aceptar una escritura debe dejar un único resultado. Verificar remitente y aislamiento entre sesiones.
+- [ ] Verificar sync con 2–4 nodos, partición y reunión, revocación y ventana 31/32/33. Documentar cualquier límite de convergencia. Separar errores del simulador de fallos físicos.
+- [ ] Conservar la evidencia host de rotación y pines. Si se requiere cierre físico al 90 %, usar una unidad de banco y medir escrituras. Medir corriente real con BBS apagada y activa. Ya constan picos de pila y despertares en V4.3.
+
+### P2. Capacidad y trabajo independiente
+
+- Medir mensajes cortos y largos hasta el primer límite en Lite, QSPI y V4.3. Si se agota el índice antes que el espacio útil, paginarlo en flash y medir latencia y desgaste. Mantener separada la decisión sobre ampliar la ventana de sync.
+- El sync integrado corresponde a ZephCore 1.19.1. Tratar 1.19.3, radio Meshtastic, LR11xx/LR2021 y OTA por radio en trabajos separados. El estudio de radio de dev no constituye una implementación.
+- Reconciliar T20–T26 y L30 con el código posterior al sync. Revisar conectividad y TLS, entropía, NodeInfo, reloj, montaje general, drivers, CI y cobertura de CLI, incluido repeatAck y handleCmdRunCliCommand. No deducir su cierre del merge de BBS.

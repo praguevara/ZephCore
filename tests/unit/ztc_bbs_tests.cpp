@@ -68,10 +68,9 @@ public:
 	unsigned index_reads = 0;
 	bbs::BoardScratch workspace;
 	bbs::BoardScratch& scratch() override { return workspace; }
-	bbs::PostKey* readPostKeys(const char* path, uint16_t count) override
+	bool readPostKeys(const char* path, uint16_t count, bbs::PostWindow& window) override
 	{
 		++index_reads;
-		auto* keys = scratch().local();
 		uint32_t offset = sizeof(bbs::FileHeader);
 		bool ok = true;
 		size_t pos = sizeof(bbs::FileHeader);
@@ -85,10 +84,10 @@ public:
 			bbs::BoardPost post;
 			bbs::PackedMessage<bbs::BoardPost> packed;
 			ok = packed.read(read, post, post.author_name) && post.pinned <= 1;
-			if (ok) keys[i] = {offset, post.pinned, post.valid, post.seq};
+			if (ok) window.accept({offset, post.pinned, post.valid, post.seq});
 			offset += ok ? packed.size() : 0;
 		}
-		return ok && offset == fileSize(path) ? keys : nullptr;
+		return ok && offset == fileSize(path);
 	}
 
 	std::map<std::string, int> writes;
