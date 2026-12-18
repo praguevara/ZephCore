@@ -63,6 +63,7 @@ python tests/meshbench/report.py --check --expect-skip 'test_relay.py::test_rela
 ### nRF52840 Gotchas & Limits
 - **Persistence**: `NRF52840_NVMC.Keep()` only preserves `0xED000..0xF4000` across separate Renode launches, missing ZephtaCore `NVS` (`0xD0000`) and `LittleFS` (`0xD4000`). Use CLI `reboot` inside the same Renode instance (`persistence` case).
 - **No bootloader/OTA coverage**: Renode loads the `.uf2` directly at `0x26000`; it does **not** exercise Adafruit DFU (single/dual-bank), GDFU, or BLE OTA.
+- **Engine preset**: the engine times every frame (and the chip's TxDone) by the project preset, `EU/UK (Narrow)` by default, not by the modulation the firmware set. Call `wb.call("radio.preset", {"preset": ...})` after placing the nodes, with the preset that matches their radio, or a faster modulation outlasts the SX1262 TX timeout ([report](../../../docs/zephtacore/upstream-reports/meshbench-engine-airtime.md)).
 - **Timing**: Do not set `MESHBENCH_RENODE_LOCKSTEP=1` (14x slower, breaks official MeshCore `TxDone`).
 - **RTC overflow**: Renode's bundled `NRF52840_RTC` has no OVRFLW event, so Zephyr's uptime jumps and timers stop after 512 s. `tests/meshbench/renode` loads `tests/meshbench/ZtcNRF52840_RTC.cs` for ZephtaCore nodes; official nodes keep the bundled model. See `docs/zephtacore/upstream-reports/renode-nrf52840-rtc-overflow.md`.
 

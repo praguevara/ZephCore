@@ -50,11 +50,21 @@ design, not an emulator issue.
 
 ## What works
 
-[test_meshtastic_official.py](../../tests/meshbench/test_meshtastic_official.py) boots two official nodes 95 dB apart,
-sets key, 32-byte channel key and `EU_868` through the API (the region change reboots the node), then sends a broadcast
-text each way through the API and waits for the other node's API to deliver it with the sender's node number.
-MeshBench's radio events are saved in `$ZTC_LAB/results/mt_official/events.json` but not asserted: the answer and the
-peer's rebroadcast of the first text have the same size, so the trace alone cannot tell them apart.
+[test_meshtastic_official.py](../../tests/meshbench/test_meshtastic_official.py) has two cases. Both set the engine
+preset and every official node to the radio most users run and a ZephtaCore repeater uses out of the box (`Portugal 868`:
+869.618 MHz, 62.5 kHz, SF7, CR 4/6; on the node `use_preset` false, `bandwidth` 62, `spread_factor` 7, `coding_rate`
+6, `override_frequency` 869.618, region `EU_868`), a fixed key and a 32-byte channel key, through the API (the region
+change reboots the node). Each sends a broadcast text each way with `want_ack`, as the official apps do (the Android
+app's `DataPacket.wantAck` defaults to true), and waits for the other node's API to deliver it with the sender's node
+number.
+
+- `pair`: two official nodes 95 dB apart.
+- `relay` (needs `ZTC_UF2`): the candidate repeater between them, each official 95 dB from it and 200 dB from the
+  other. The engine trace must show a frame of the sender heard by the repeater, sent again by the repeater and heard
+  by the far node, and nothing heard directly; the repeater's `stats-packets` must count at least the two sends.
+
+`events.json`, `texts.json`, the consoles and, for `relay`, `relay-stats.json` land in
+`$ZTC_LAB/results/mt_official` and `mt_official_relay`; a run clears its own folder first.
 
 ```bash
 bash tests/meshbench/prepare_mt_official.sh "$ZTC_LAB"
@@ -63,12 +73,20 @@ export ZTC_MT_OFFICIAL_UF2="$ZTC_LAB/mt-official.uf2"
 python -m pytest -v tests/meshbench/test_meshtastic_official.py
 ```
 
-Three runs on macOS arm64 passed: `1 passed in 78.03s`, `1 passed in 78.67s` and, after the radio-trace assertion
-was dropped, `1 passed in 56.68s`. With the wrapper change, `test_relay.py -k candidate` on the `dev` build below also
-passed (`1 passed, 18 deselected in 98.62s`). In the first run, MeshBench recorded
-`tx MtA 33 bytes, 476 ms on air` at 54740 ms and `rx MtB` at 55216 ms, then two 33-byte frames from `MtB` (64990 and
-66200 ms), both received by `MtA`. The receiving clients reported `rxRssi -63`. Without `ZTC_LAB` and `ZTC_MT_OFFICIAL_UF2` the case skips.
-Linux was not run.
+Runs on macOS arm64 on 2026-12-18, the repeater built from `dev` 6e69dea9 (UF2 SHA-256 `465184df…609209`, see below),
+after the rebase onto `dev` 998ae4e0: `pair` passed three times (51.24 s, 68.16 s, 60.42 s) and `relay` three times
+(75.64 s, 70.37 s, 67.65 s), with the repeater reporting `sent` 5, 4 and 4. The 33-byte texts took 213 ms on air.
+Without `ZTC_LAB` and `ZTC_MT_OFFICIAL_UF2` both cases skip, `relay` also without `ZTC_UF2`. Linux was not run.
+
+Two earlier `relay` versions failed for reasons kept in the case:
+
+- Under the default engine preset the repeater's transmits overran their chip TX timeout (see the next section); the
+  answer failed in four runs out of four.
+- With the preset fixed but `want_ack` off (the Python client's default), one run in three lost the first text: MtB
+  rebroadcast the repeater's NodeInfo (packet 3, 67470 ms) while MtA sent its text (packet 4, 67520 ms). The two
+  officials cannot hear each other, so the repeater heard neither (`miss ... its demodulator was already locked to
+  MtB`). That is a hidden-node collision, not a fault of either firmware; with `want_ack` the sender repeats the text
+  until it hears it relayed, as on a real mesh.
 
 Direct messages were not part of the test: the firmware refuses a DM to a node whose public key it has not heard
 (`Unknown public key for destination node 0x14b3c7cb (portnum 1), refusing to send legacy DM`, NAK error 39), so a
@@ -99,22 +117,19 @@ That repeater reported `{"recv":3,"sent":0,...}`. This is not a counter that hid
   was given. The repeater ran SF7 CR 4/6, so a 104-byte frame lasted 1065 ms in the engine against 439 ms by the
   driver's own sum. The driver arms the SX1262 TX timeout at twice its airtime plus 100 ms (978 ms here), so the chip
   reported a timeout, the driver counted no send and the next frame started 990 ms after this one, still on the air in
-  the engine: in one run MtA missed the relayed answer that way.
+  the engine, so MtA missed the relayed answer.
 - With the preset set to the radio in use (`radio.preset` `Portugal 868`, 869.618 MHz, 62.5 kHz, SF7, CR 4/6) the
   same build, scenario and commands gave `{"recv":6,"sent":5,...}` with `lbt.stats` `clr:5` (every transmit that
   passed LBT completed) and `tx_air_secs` 1 instead of 0. The report for MeshBench is
   [meshbench-engine-airtime.md](upstream-reports/meshbench-engine-airtime.md).
-
 
 ## Path to a release check
 
 1. Keep the case opt-in. It depends on four harness changes and two pinned addresses that are valid for
    2.7.26.54e0d8d only; for another release, read `setup` and `useSoftDevice` from its debug ELF with
    `arm-none-eabi-nm -C` and update `UF2_SHA256` and `NO_SOFTDEVICE` with the pin in the helper.
-2. Add the mixed topology above as a second case on the candidate repeater (`ZTC_UF2`), with the official radio
-   set to the repeater's.
-3. Add DM and ACK cases after the NodeInfo exchange, decoded on both sides by the Python client.
-4. Default-channel (AES-128, `AQ==`) interoperability needs either a fixed CC310 model in MeshBench or the
+2. Add DM and ACK cases after the NodeInfo exchange, decoded on both sides by the Python client.
+3. Default-channel (AES-128, `AQ==`) interoperability needs either a fixed CC310 model in MeshBench or the
    physical bench: the default Meshtastic configuration is exactly the path the simulation cannot decrypt.
 
 ## Fallback: physical bench
