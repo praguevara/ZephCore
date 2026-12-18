@@ -160,6 +160,14 @@ class MeshbenchReportTests(unittest.TestCase):
 		self.assertIn("relay traffic", out)
 		self.assertNotIn("bbs_sync_pair |", out.split("relay traffic")[1])
 
+	def test_profile_without_relay_cases_has_no_relay_table(self):
+		collected = "tests/meshbench/test_esp32s3_mcuboot.py::test_mcuboot_overwrite_preserves_bbs_nvs_lfs\n\n1 test collected\n"
+		xml = junit(case("test_esp32s3_mcuboot", "test_mcuboot_overwrite_preserves_bbs_nvs_lfs"))
+		code, out = self.lab(xml, collected=collected, evidence=()).run("--check")
+		self.assertEqual(code, 0)
+		self.assertIn("MeshBench verdict: PASS", out)
+		self.assertNotIn("relay traffic", out)
+
 	def test_without_check_failures_still_exit_zero(self):
 		code, out = self.lab(self.full(("chain", FAIL_ASSERT))).run()
 		self.assertEqual(code, 0)
