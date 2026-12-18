@@ -3,12 +3,15 @@ import argparse
 from fnmatch import fnmatchcase
 import json
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
 # A failure raised by an assertion or pytest.fail() is a finding about the firmware; any other
 # exception, a setup/teardown error or missing evidence points at the harness or the runner.
-FUNCTIONAL_PREFIXES = ("AssertionError", "Failed:")
+FUNCTIONAL_TYPES = ("AssertionError", "Failed")
+# pytest ends a failure's traceback with "<file>:<line>: <exception type>".
+TRACEBACK_TYPE = re.compile(r":\d+: ([\w.]+)\s*$")
 EVIDENCE_CLASSES = ("test_relay", "test_bbs")
 
 PASSED = "passed"
@@ -62,9 +65,14 @@ def classify(test, lab, expect_skip):
 	if outcome.tag == "skipped":
 		state = EXPECTED_SKIP if any(matches(cid, p) for p in expect_skip) else UNEXPECTED_SKIP
 		return cid, state, message
-	if outcome.tag == "failure" and message.startswith(FUNCTIONAL_PREFIXES):
+	if outcome.tag == "failure" and exception_type(outcome) in FUNCTIONAL_TYPES:
 		return cid, FUNCTIONAL, message
 	return cid, INFRASTRUCTURE, message
+
+
+def exception_type(outcome):
+	match = TRACEBACK_TYPE.search((outcome.text or "").strip())
+	return match.group(1) if match else ""
 
 
 def verdict(lab, expect_skip):

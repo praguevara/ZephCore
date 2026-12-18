@@ -33,10 +33,16 @@ def junit(*cases):
 
 
 PASS_CANDIDATE = case("test_relay", "test_relay[candidate]")
-FAIL_ASSERT = case("test_relay", "test_relay[chain]", '<failure message="AssertionError: Bob got 0&#10;assert 0 == 1">tb</failure>')
-FAIL_PYTEST = case("test_relay", "test_relay[chain]", '<failure message="Failed: missing reply">tb</failure>')
-FAIL_EXCEPTION = case("test_relay", "test_relay[interop]", '<failure message="TimeoutError: engine timed out">tb</failure>')
-SETUP_ERROR = case("test_relay", "test_relay[interop]", '<error message="failed on setup with &quot;OSError: socket&quot;">tb</error>')
+FAIL_ASSERT = case("test_relay", "test_relay[chain]",
+	'<failure message="AssertionError: Bob got 0&#10;assert 0 == 1">E   AssertionError: Bob got 0\n\ntests/meshbench/test_relay.py:57: AssertionError</failure>')
+FAIL_BARE_ASSERT = case("test_relay", "test_relay[chain]",
+	'<failure message="assert 0 &gt;= 1&#10; +  where 0 = len([])">E     assert 0 &gt;= 1\n\ntests/meshbench/test_relay.py:57: AssertionError</failure>')
+FAIL_PYTEST = case("test_relay", "test_relay[chain]",
+	'<failure message="Failed: missing reply">E   Failed: missing reply\n\ntests/meshbench/test_bbs.py:38: Failed</failure>')
+FAIL_EXCEPTION = case("test_relay", "test_relay[interop]",
+	'<failure message="TimeoutError: engine timed out">E   TimeoutError: engine timed out\n\n/x/meshbench/client.py:9: TimeoutError</failure>')
+SETUP_ERROR = case("test_relay", "test_relay[interop]",
+	'<error message="failed on setup with &quot;OSError: socket&quot;">E   OSError: socket\n\ntests/meshbench/test_relay.py:4: OSError</error>')
 SKIP_SOAK = case("test_relay", "test_relay[soak]", '<skipped type="pytest.skip" message="extended run">x</skipped>')
 SKIP_INTEROP = case("test_relay", "test_relay[interop]", '<skipped type="pytest.skip" message="requires companion UF2">x</skipped>')
 SKIP_BBS = case("test_bbs", "test_bbs[bbs_sync_pair]", '<skipped type="pytest.skip" message="requires ZTC_BBS_UF2">x</skipped>')
@@ -93,7 +99,7 @@ class MeshbenchReportTests(unittest.TestCase):
 		self.assertIn("MeshBench verdict: PASS", out)
 
 	def test_assertion_and_pytest_fail_are_functional(self):
-		for body in (FAIL_ASSERT, FAIL_PYTEST):
+		for body in (FAIL_ASSERT, FAIL_BARE_ASSERT, FAIL_PYTEST):
 			states = self.lab(self.full(("chain", body))).states()
 			self.assertEqual(states["test_relay.py::test_relay[chain]"], report.FUNCTIONAL)
 
