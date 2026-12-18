@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+import radio_profile
+
 
 def verify_flash(node, image):
 	uf2 = image.read_bytes()
@@ -115,7 +117,7 @@ def test_relay(case, monkeypatch, tmp_path):
 		cache = home / "Library/Caches/meshbench"
 	out = lab / "results" / case
 	out.mkdir(parents=True, exist_ok=True)
-	for pattern in ("events*.json", "events-all.jsonl", "usb.json", "sizes.json", "run.json", "config.json", "commands.json",
+	for pattern in ("events*.json", "events-all.jsonl", "radio.json", "usb.json", "sizes.json", "run.json", "config.json", "commands.json",
 			"timing.json", "diagnosis.json", "messages.json", "*-console.log", "*-emulator.log"):
 		for old in out.glob(pattern):
 			old.unlink()
@@ -216,6 +218,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 		else:
 			lat = 56.19
 		peers[name] = wb.nodes.place(name, board=Board.RAK_4631, lat=lat, lon=lon)
+	radio_profile.apply_engine(wb, len(peers), out)
 	official = wb.firmware.import_(str(images["Alice"]), "repeater", board=Board.RAK_4631,
 		label="official", dialect="none")
 	def is_zephyr(name):
@@ -272,10 +275,20 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 			**json.loads(response[response.index("{"):].splitlines()[0])}
 
 	# Provision after each board has booted. The automatic script can precede USB readiness.
+	# Official images save the run's radio and reboot: after tempradio some stayed deaf until their next TX.
+	booting = {}
 	for name in peers:
 		if not is_zephyr(name):
-			command(name, f"set name {name}", "-> OK")
-			command(name, "time 1788220800", "OK - clock set")
+			command(name, f"set radio {radio_profile.params()}", "OK - reboot to apply")
+			log = nodes / name / "console.log"
+			booting[name] = len(log.read_text(errors="replace"))
+			peers[name].console.send("reboot")
+	for name, start in booting.items():
+		expect(nodes / name / "console.log", "Repeater ID:", start)
+		# Named after the reboot: the startup advert then keeps the default name and not the 116 bytes of the test's.
+		command(name, f"set name {name}", "-> OK")
+		command(name, "time 1788220800", "OK - clock set")
+		command(name, "get radio", radio_profile.params().split(",", 1)[1])
 	settle_target_ms = 52000
 	if case == "persistence":
 		command("Relay", "set name PersistNode", "-> OK")
@@ -299,7 +312,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 	if zephyr:
 		for name in peers:
 			if is_zephyr(name):
-				command(name, "tempradio 869.618,62.5,8,5,10", "OK - temp params")
+				command(name, radio_profile.tempradio(), "OK - temp params")
 		if case == "off":
 			command("Relay", "set repeat off", "repeat is now OFF")
 			command("Relay", "get repeat", "-> > off")
@@ -317,9 +330,6 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 	else:
 		for line in ("set repeat on", "region allowf *", "region save"):
 			command("Relay", line, "-> OK")
-	for name in ("Alice", "Alice2", "Bob", "Relay2"):
-		if name in peers and not is_zephyr(name):
-			command(name, "get radio", "62.5,8,5")
 	rounds = 10 if case == "soak" else 2 if case in ("route_recovery", "collision_recovery") else 1
 	clock_node = "Relay" if case == "official" else "Relay2" if case == "mixed_chain" else None
 	seen = set()
@@ -469,6 +479,8 @@ def run_companions(wb, nodes, images, out, record):
 		links = [("Alice", "Bob", 200), ("Alice", "Relay", 95), ("Bob", "Relay", 95)]
 	else:
 		links = [("Alice", "Bob", 95)]
+	# companion.connect sends each companion the engine's radio.
+	radio_profile.apply_engine(wb, len(images), out)
 	for a, b, loss in links:
 		wb.call("link.pin", {"a": a, "b": b, "loss_db": loss})
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
@@ -484,7 +496,7 @@ def run_companions(wb, nodes, images, out, record):
 	if has_relay:
 		relay_log = nodes / "Relay" / "console.log"
 		start_pos = len(relay_log.read_text(errors="replace"))
-		relay_peer.console.send("tempradio 869.618,62.5,8,5,10")
+		relay_peer.console.send(radio_profile.tempradio())
 		expect(relay_log, "OK - temp params", start_pos)
 	steps = record.setdefault("messages", [])
 
@@ -609,6 +621,7 @@ def run_remote_admin(wb, nodes, images, out):
 	rep_build = wb.firmware.import_(str(images["Relay"]), "repeater", board=Board.RAK_4631,
 		label="remote-admin-relay", dialect="none")
 	relay.set_firmware(rep_build, apply=False)
+	radio_profile.apply_engine(wb, 2, out)
 	wb.call("link.pin", {"a": "Alice", "b": "Relay", "loss_db": 95})
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	verify_flash(nodes / "Alice", images["Alice"])
@@ -626,7 +639,7 @@ def run_remote_admin(wb, nodes, images, out):
 		relay.console.send(line)
 		return expect(relay_log, reply, start)
 
-	relay_cmd("tempradio 869.618,62.5,8,5,10", "OK - temp params")
+	relay_cmd(radio_profile.tempradio(), "OK - temp params")
 	relay_cmd("password ztcadmin", "password now: ztcadmin")
 	relay_cmd("set name ZtcRelay", "-> OK")
 	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
