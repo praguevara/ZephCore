@@ -87,7 +87,24 @@ through the repeater's packet 12. The repeater reported `{"recv":6,"sent":6,"flo
 The same probe with a repeater built from `dev` 6e69dea9 (`rak4631|repeater|zephtacore` manifest row, UF2 SHA-256
 `465184df74def6dabd1369dd29c7ef7ec2ef2f14c5d1e8e6d6ad8a5b1c609209`, 348560 B flash, 107364 B RAM) also passed once:
 MtA's packet 2 was re-sent by the repeater as packet 4 and MtB's packet 6 as packet 7, each decoded by the far client.
-That repeater reported `{"recv":3,"sent":0,...}`, so its packet counters do not show these Meshtastic relays.
+That repeater reported `{"recv":3,"sent":0,...}`. This is not a counter that hides Meshtastic transmits:
+
+- `sent` in `stats-packets` is the radio driver's count of completed transmits, as upstream MeshCore defines it
+  (`RadioLibWrapper::isSendComplete()` increments `n_sent`, `src/helpers/radiolib/RadioLibWrappers.cpp` at
+  `repeater-v1.19.0`; printed by `StatsFormatHelper::formatPacketStats`). `LoRaRadio::isSendComplete()` counts the
+  same way and `Dispatcher::loop()` calls it for every outbound packet, Meshtastic frames included; only
+  `flood_tx` and `direct_tx` leave foreign frames out. Meshtastic repeats are also counted as `relayed` in `mt.stats`.
+- The zero came from MeshBench. The engine times every frame, and sends the chip its TxDone, from the project's
+  preset (default `EU/UK (Narrow)`: SF8, CR 4/8, 62.5 kHz, a 32-symbol preamble), not from the modulation the chip
+  was given. The repeater ran SF7 CR 4/6, so a 104-byte frame lasted 1065 ms in the engine against 439 ms by the
+  driver's own sum. The driver arms the SX1262 TX timeout at twice its airtime plus 100 ms (978 ms here), so the chip
+  reported a timeout, the driver counted no send and the next frame started 990 ms after this one, still on the air in
+  the engine: in one run MtA missed the relayed answer that way.
+- With the preset set to the radio in use (`radio.preset` `Portugal 868`, 869.618 MHz, 62.5 kHz, SF7, CR 4/6) the
+  same build, scenario and commands gave `{"recv":6,"sent":5,...}` with `lbt.stats` `clr:5` (every transmit that
+  passed LBT completed) and `tx_air_secs` 1 instead of 0. The report for MeshBench is
+  [meshbench-engine-airtime.md](upstream-reports/meshbench-engine-airtime.md).
+
 
 ## Path to a release check
 
