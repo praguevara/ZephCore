@@ -403,28 +403,44 @@ static bool recoverPacked(Backend* backend, const char* path, PackedKind kind,
 	auto* seen = backend->scratch().local();
 	bool truncated = false;
 	uint32_t batch_start = offset;
-	while (offset < end) {
-		if (count >= limit) return false;
+	auto readId = [&](uint32_t pos, uint32_t& id, bool& flags_ok, bool& io_error) {
 		size_t bytes = 0;
-		uint32_t id = 0;
-		bool flags_ok = false;
-		bool io_error = false;
 		if (kind == PackedKind::Mail) {
 			MailRecord item{};
-			bytes = readMessage(backend, source, offset, item, item.from_name, &io_error);
+			bytes = readMessage(backend, source, pos, item, item.from_name, &io_error);
 			flags_ok = item.unread <= 1 && item.valid <= 1;
 			id = item.id;
 		} else if (kind == PackedKind::Wall) {
 			WallEntry entry{};
-			bytes = readMessage(backend, source, offset, entry, entry.author_name, &io_error);
+			bytes = readMessage(backend, source, pos, entry, entry.author_name, &io_error);
 			flags_ok = entry.valid <= 1;
 			id = entry.id;
 		} else {
 			BoardPost post{};
-			bytes = readMessage(backend, source, offset, post, post.author_name, &io_error);
+			bytes = readMessage(backend, source, pos, post, post.author_name, &io_error);
 			flags_ok = post.pinned <= 1 && post.valid <= 1;
 			id = post.seq;
 		}
+		return bytes;
+	};
+	auto uniqueAcrossBatches = [&](unsigned entries) {
+		uint32_t pos = sizeof(header);
+		while (pos < batch_start) {
+			uint32_t id = 0;
+			bool valid = false, error = false;
+			size_t n = readId(pos, id, valid, error);
+			if (error || !valid || !n || n > batch_start - pos) return false;
+			for (unsigned j = 0; j < entries; ++j)
+				if (seen[j].seq == id) return false;
+			pos += n;
+		}
+		return true;
+	};
+	while (offset < end) {
+		if (count >= limit) return false;
+		uint32_t id = 0;
+		bool flags_ok = false, io_error = false;
+		size_t bytes = readId(offset, id, flags_ok, io_error);
 		if (io_error) return false;
 		bool dup = false;
 		if (bytes && flags_ok && bytes <= end - offset && id != UINT32_MAX) {
@@ -441,24 +457,17 @@ static bool recoverPacked(Backend* backend, const char* path, PackedKind kind,
 			break;
 		}
 		seen[count % MAX_POSTS_PER_BOARD].seq = id;
-		if (count >= MAX_POSTS_PER_BOARD &&
-		    ((count + 1) % MAX_POSTS_PER_BOARD == 0 || offset + bytes == end)) {
-			// Compare each complete or final batch with all older batches.
-			uint32_t pos = sizeof(header);
-			while (pos < batch_start) {
-				BoardPost old{};
-				size_t n = readMessage(backend, source, pos, old, old.author_name);
-				if (!n || n > batch_start - pos) return false;
-				for (unsigned j = 0; j <= count % MAX_POSTS_PER_BOARD; ++j)
-					if (seen[j].seq == old.seq) return false;
-				pos += n;
-			}
+		if ((count + 1) % MAX_POSTS_PER_BOARD == 0) {
+			if (!uniqueAcrossBatches(MAX_POSTS_PER_BOARD)) return false;
+			batch_start = offset + bytes;
 		}
-		if ((count + 1) % MAX_POSTS_PER_BOARD == 0) batch_start = offset + bytes;
 		offset += bytes;
 		if (id >= next) next = id + 1;
 		++count;
 	}
+	// Also check a partial window when the following record was truncated.
+	if (count % MAX_POSTS_PER_BOARD && !uniqueAcrossBatches(count % MAX_POSTS_PER_BOARD))
+		return false;
 	if (pending && offset != end) return false;
 	verified += count;
 	if (pending) {

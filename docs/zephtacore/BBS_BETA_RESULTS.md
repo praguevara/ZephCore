@@ -1,6 +1,6 @@
 # Beta BBS · informe de software
 
-La rama `codex/bbs-beta` parte de `dev` en 6e69dea9. El código evaluado corresponde a b4655b77, con Zephyr e642f1831c70a4596f5187e4c2b25f8e8e7cf5a4 y cliente zephbbs-app 129d9a9. Los commits siguientes de documentación y skills no cambian los binarios. La versión declarada sigue siendo 1.19.1-ztc.1. No se ha publicado una release ni utilizado hardware físico.
+La primera validación de `codex/bbs-beta` partió de `dev` en 6e69dea9. El código evaluado corresponde al commit local b4655b77 anterior al rebase, con Zephyr e642f1831c70a4596f5187e4c2b25f8e8e7cf5a4 y cliente zephbbs-app 129d9a9. La revisión posterior incorporó la PR #63 de salas sobre 3090dba0 y corrigió la comprobación de duplicados entre ventanas en repair. Los hashes, mediciones y simulaciones de este informe corresponden al ensayo previo. Para los binarios de integración se debe consultar la CI de la PR. La versión declarada sigue siendo 1.19.1-ztc.1. No se ha publicado una release ni utilizado hardware físico.
 
 ## Resultados locales
 

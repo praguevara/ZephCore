@@ -4357,6 +4357,25 @@ TEST(bbs_paged_board, "ZTC-BBS-PAGE-001", "Packed posts beyond RAM survive pagin
 	CHECK(restored.getPost(1, 1, page[0]) && page[0].pinned);
 	CHECK(restored.getPost(1, 4, page[0]));
 	CHECK(restored.getPost(1, n + 2, page[0]));
+
+	// The last window starts with a duplicate, followed by a truncated tail.
+	auto& raw = b.files.at("boards/b1.dat");
+	size_t pos = sizeof(bbs::FileHeader);
+	for (unsigned i = 0; i < 2 * bbs::MAX_POSTS_PER_BOARD; ++i) {
+		bbs::PackedMessage<bbs::BoardPost> packed{};
+		const size_t head = packed.prefix + 2;
+		CHECK(pos + head <= raw.size());
+		memcpy(&packed, raw.data() + pos, head);
+		CHECK(packed.lengthsValid());
+		pos += packed.size();
+	}
+	const uint32_t duplicate = 1;
+	CHECK(pos + offsetof(bbs::BoardPost, seq) + sizeof(duplicate) < raw.size());
+	memcpy(raw.data() + pos + offsetof(bbs::BoardPost, seq), &duplicate, sizeof(duplicate));
+	raw.pop_back();
+	const auto damaged = raw;
+	CHECK(!restored.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(raw == damaged);
 }
 
 TEST(bbs_repair_io_fault, "ZTC-BBS-PAGE-002", "A read error in a committed board must never truncate its tail")
