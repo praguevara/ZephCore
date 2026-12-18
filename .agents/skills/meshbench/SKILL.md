@@ -11,8 +11,8 @@ description: >-
 MeshBench (`v0.5.0`) is an RF-accurate MeshCore network simulator bundling **Renode** (for nRF52840) and **Espressif `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`)** (for ESP32/ESP32-S3) with a virtual SX1262 model and shared RF engine. No external MeshBench MCP server exists; invoke it via CLI/`pytest` or direct emulator binaries.
 
 Reference docs in this repo:
-- [docs/zephtacore/MESHBENCH.md](../../docs/zephtacore/MESHBENCH.md)
-- [docs/zephtacore/MESHBENCH_ROADMAP.md](../../docs/zephtacore/MESHBENCH_ROADMAP.md)
+- [docs/zephtacore/MESHBENCH.md](../../../docs/zephtacore/MESHBENCH.md)
+- [docs/zephtacore/MESHBENCH_ROADMAP.md](../../../docs/zephtacore/MESHBENCH_ROADMAP.md)
 
 ---
 
@@ -115,3 +115,31 @@ Always state clearly in reports that emulation does **not** cover:
 - Real WiFi HTTP OTA (`wifi_ota.c`), BLE OTA, or USB/UF2/DFU/GDFU bootloaders
 - Real QSPI NOR flash / power-loss during `mc.bbs.repair` or `mc.bbs.reset`
 - Real RF sensitivity, FEM/PA (`KCT8103L`), and deep-sleep current draw
+
+## 5. BBS firmware matrix
+
+For storage and host tests see [bbs-beta](../bbs-beta/SKILL.md). Use one immutable UF2 per run. A second build in the same folder can silently change the hash after import. Compare the SHA-256 from `results/<case>/images.json` with the exact firmware file. Preserve results before repeating a case. Use separate lab roots for concurrent runs. The tests clear old case output.
+
+Run from the prepared checkout with the Zephyr environment active. Keep the emulator venv separate from west. Use the existing ZTC_LAB from section 1. The full RAK4631 image below is for simulation only.
+
+```sh
+conf="boards/common/repeater.conf;boards/common/zephtacore.conf"
+west build --pristine -b rak4631 zephcore -d "$ZTC_LAB/lite" -- -DEXTRA_CONF_FILE="$conf;boards/common/bbs_lite.conf"
+west build --pristine -b rak4631 zephcore -d "$ZTC_LAB/full" -- -DEXTRA_CONF_FILE="$conf" -DCONFIG_ROM_END_OFFSET=0x28000 -DCONFIG_ZEPHCORE_REPEATER_BBS=y -DCONFIG_FILE_SYSTEM_MKFS=y -DEXTRA_DTC_OVERLAY_FILE=boards/common/bbs_lite.overlay
+west build --pristine -b rak4631 zephcore -d "$ZTC_LAB/comp" -- -DEXTRA_CONF_FILE=boards/common/zephtacore.conf
+export ZTC_BBS_LITE_UF2="$ZTC_LAB/lite/zephyr/zephyr.uf2"
+export ZTC_BBS_UF2="$ZTC_LAB/full/zephyr/zephyr.uf2"
+export ZTC_COMPANION="$ZTC_LAB/comp/zephyr/zephyr.uf2"
+"$ZTC_LAB/venv/bin/python" -m pytest -v tests/meshbench/test_bbs.py -k 'lite_rotation or lifecycle_isolation or sync_pair or private_no_public_leak or companion_dm' --junitxml="$ZTC_LAB/bbs.xml"
+```
+
+Inspect selected, skipped and failed cases independently. The six long multi-sweep cases are outside this smoke set because of the RTC1 limitation above. Recheck that limitation when upgrading Renode. The Lite test posts 140 messages to a 160 KiB volume and can take over ten minutes. An empty redirected pytest log alone gives no evidence of a hang. Check the per-case engine log, process lifetime and console traces before intervening.
+
+For the V4.3 sysbuild root containing both mcuboot and zephcore directories, use the repository test instead of manually editing a flash dump.
+
+```sh
+export ZTC_ESP32S3_BUILD="$ZTC_LAB/v43"
+"$ZTC_LAB/venv/bin/python" -m pytest -v tests/meshbench/test_esp32s3_mcuboot.py
+```
+
+Report the verified memory regions and the image hash. Keep the original loader, logs and signed image together. This check covers the emulated upgrade path only.

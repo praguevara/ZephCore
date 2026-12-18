@@ -1,0 +1,4 @@
+interface:
+  display_name: "Beta BBS de ZephtaCore"
+  short_description: "Valida firmware, almacenamiento y clientes BBS"
+  default_prompt: "Usa $bbs-beta para revisar el candidato actual y su evidencia de pruebas sin acceder a placas físicas."
