@@ -87,7 +87,7 @@ needs_usb = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requir
 
 
 @pytest.mark.skipif("ZTC_LAB" not in os.environ, reason="requires prepared MeshBench lab")
-@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "chain", "mixed_chain", "diamond", "route_recovery",
+@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "previous", "upstream_sync", "chain", "mixed_chain", "diamond", "route_recovery",
 	pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
 	pytest.param("relayed_interop", marks=needs_usb), pytest.param("remote_admin", marks=needs_usb),
 	pytest.param("soak", marks=pytest.mark.skipif(os.getenv("ZTC_SOAK") != "true", reason="extended run"))])
@@ -97,7 +97,7 @@ def test_relay(case, monkeypatch, tmp_path):
 	lab = Path(os.environ["ZTC_LAB"]).resolve()
 	usb = case in ("companion", "interop", "relayed_interop", "remote_admin")
 	candidate = Path(os.environ["ZTC_COMPANION" if usb else "ZTC_UF2"]).resolve()
-	if case in ("stable", "upstream"):
+	if case in ("stable", "upstream", "previous", "upstream_sync"):
 		candidate = lab / f"{case}.uf2"
 	official = lab / "official.uf2"
 	zephyr = case not in ("official", "isolated")
