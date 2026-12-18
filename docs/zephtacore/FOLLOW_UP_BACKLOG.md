@@ -1,6 +1,6 @@
 # Seguimiento de pendientes ZephtaCore
 
-Archivo vivo con todo lo que queda pendiente tras la integración del almacenamiento seguro BBS (`dev`, `1.19.0-ztc.1` en progreso hacia `1.19.0-ztc.2`), separado por prioridad y alcance.
+La base de la beta es 1.19.1-ztc.1. Consultar el [informe de la rama](BBS_BETA_RESULTS.md) y el [plan actualizado](BBS_SAFE_STORAGE_PLAN.md) antes de repetir los ensayos históricos de 1.19.0. Las pruebas físicas pendientes pasan a la comunidad en equipos recuperables.
 
 Referencias principales:
 - [BBS_STORAGE_VALIDATION.md](BBS_STORAGE_VALIDATION.md) — estado actual de pruebas, compilaciones y hardware.
@@ -47,7 +47,7 @@ Referencias principales:
 
 ## 2. Optimizaciones técnicas aparcadas (cuando hagan falta)
 
-- [ ] **R10 completo (índices paginados en Flash)**: hoy los topes en V4.3 con PSRAM son `4.096` posts/tablón (`localPostLimit` ~`2.465` largos de 128 chars), `128` usuarios, `256` correos (cuota de hasta 20 sin leer por remitente salvo SysOp) y `64` en el muro. Superar `4.096` exigirá paginar `PostKey` en disco.
+- [x] **R10. Índice local paginado**. El candidato conserva ventanas acotadas en RAM y permite leer más de una ventana desde flash. Quedan las mediciones de latencia y desgaste en equipos reales.
 - [ ] **Ahorro extra de SRAM en placas sin PSRAM**: ya se ahorraron `-5,1 KiB` compactando `wall.dat` en disco; si `Heltec V3` (93,57 % DRAM) necesitase más margen, quedarían `polls.dat`/`bulletins.dat` o `_bbs_peers`.
 - [ ] **Multimedia BBS (`CONFIG_ZEPHCORE_REPEATER_BBS_MEDIA`)**: código conservado y excluido de distribución intencionadamente.
 - [ ] **QEMU interactivo V4.3**: bloqueado por `usb_serial_jtag` + PSRAM + calibración PHY WiFi + SX1262 (útil solo para probar arranque/intercambio MCUboot).

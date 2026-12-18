@@ -4,7 +4,11 @@
 
 Completar el software BBS, incluida la optimización de capacidad, y todas las comprobaciones automatizables. La comunidad hará las pruebas físicas pendientes durante la beta. No se exige disponer de todas las placas antes de abrirla. El §8 distingue los requisitos de beta de los de promoción estable y prevalece sobre el calendario inicial.
 
-## Estado tras la integración de 1.19.1-ztc.1
+## Candidato de software en codex/bbs-beta
+
+El [informe de la beta](BBS_BETA_RESULTS.md) recoge la comprobación de la rama y los límites de la emulación. La [guía de pruebas físicas](BBS_COMMUNITY_BETA.md) acompaña al artefacto de laboratorio. No se ha promocionado ningún perfil nuevo ni cambiado la versión de distribución.
+
+## Estado de partida tras la integración de 1.19.1-ztc.1
 
 La prioridad sigue siendo que el repetidor conserve el servicio y pueda volver a actualizarse aunque pierda la BBS. Esta sección y el §8 actualizan la propuesta original de los §§1–7. Las referencias a `master` en 3ab96427 identifican la base histórica de compatibilidad.
 
@@ -587,9 +591,16 @@ Los cambios experimentales pendientes de validación permanecerán protegidos po
 
 ## 8. Trabajo restante por orden de riesgo
 
+### Avances en la rama
+
+- [x] Paginar las claves de los tablones mediante lecturas del archivo compacto. Los tamaños 160, 2.048 y 4.096 describen ventanas de RAM. Mantener el límite de bytes que permite una sustitución atómica y la ventana independiente de sync. Verificar navegación, borrado, pines, rotación y reparación con más de dos ventanas.
+- [x] Rechazar la geometría histórica de otra placa, incluidos intercambios que serían válidos según los límites globales. Impedir que un error de lectura durante repair recorte el archivo confirmado.
+- [x] Separar los artefactos ProMicro experimentales del instalador en el workflow. Adjuntar instrucciones y hashes. Verificar la ejecución real en CI antes de publicar.
+- [x] Documentar cómo repetir el trabajo en las skills de repositorio bbs-beta y meshbench.
+
 ### Antes de abrir la beta
 
-- [ ] Cerrar los cambios de software de P0–P2 relativos a BBS. Completar la optimización de índices donde la RAM limite la capacidad. Verificar paginación, orden de pines, borrado, rotación y reconstrucción del índice tras reiniciar. Conservar la ventana de sync de 32 mientras se verifica por separado.
+- [ ] Revisar el diff final con dev y resolver los hallazgos que afecten a integridad o disponibilidad. Confirmar la versión candidata antes de crear una prerelease.
 - [ ] Ejecutar sobre el commit candidato las pruebas host, mapas negativos por placa, builds de cada perfil ofrecido y simulaciones disponibles. Archivar SHA, resultados y límites. Antes de distribuir, resolver cualquier fallo reproducible de arranque, aislamiento, identidad o actualización. Excluir el perfil afectado si queda sin resolver.
 - [ ] Separar descargas experimentales de las estándar, sin selección automática de Lite. Publicar por placa el rol, tamaño de flash, bootloader conocido, hash del artefacto, límites de la prueba, copia de seguridad y procedimiento de recuperación local. No ofrecer perfiles sin vía de recuperación documentada.
 
@@ -616,6 +627,6 @@ La comunidad cubre los pasos físicos de P0–P2 en placas accesibles y recupera
 
 ### P2. Capacidad y trabajo independiente
 
-- Medir mensajes cortos y largos hasta el primer límite en Lite, QSPI y V4.3. Si se agota el índice antes que el espacio útil, paginarlo en flash y medir latencia y desgaste. Mantener separada la decisión sobre ampliar la ventana de sync.
+- Medir mensajes cortos y largos hasta el primer límite en Lite, QSPI y V4.3. Medir la latencia de páginas profundas y el desgaste en hardware. La paginación ya usa el archivo compacto sin escribir índices adicionales. Mantener separada la decisión sobre ampliar la ventana de sync.
 - El sync integrado corresponde a ZephCore 1.19.1. Tratar 1.19.3, radio Meshtastic, LR11xx/LR2021 y OTA por radio en trabajos separados. El estudio de radio de dev no constituye una implementación.
 - Reconciliar T20–T26 y L30 con el código posterior al sync. Revisar conectividad y TLS, entropía, NodeInfo, reloj, montaje general, drivers, CI y cobertura de CLI, incluido repeatAck y handleCmdRunCliCommand. No deducir su cierre del merge de BBS.
