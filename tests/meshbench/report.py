@@ -1,17 +1,123 @@
-"""Summarize observed relay traffic alongside the pytest verdict."""
+"""Summarize MeshBench results: a verdict per case, then the observed relay traffic."""
+import argparse
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
+# A failure raised by an assertion or pytest.fail() is a finding about the firmware; any other
+# exception, a setup/teardown error or missing evidence points at the harness or the runner.
+FUNCTIONAL_TYPES = ("AssertionError", "Failed")
+# pytest ends a failure's traceback with "<file>:<line>: <exception type>".
+TRACEBACK_TYPE = re.compile(r":\d+: ([\w.]+)\s*$")
+EVIDENCE_CLASSES = ("test_relay", "test_bbs")
 
-def summarize(lab):
-	print("## RAK4631 · MeshBench")
+PASSED = "passed"
+FUNCTIONAL = "functional failure"
+INFRASTRUCTURE = "infrastructure error"
+EXPECTED_SKIP = "expected skip"
+UNEXPECTED_SKIP = "unexpected skip"
+MISSING = "missing"
+OK_STATES = (PASSED, EXPECTED_SKIP)
+
+
+def case_id(module, name):
+	return f"{module}.py::{name}"
+
+
+def scenario(name):
+	"""The results/ directory a test writes to."""
+	if "[" in name:
+		return name.split("[", 1)[1].rstrip("]")
+	return name.removeprefix("test_")
+
+
+def matches(cid, pattern):
+	"""fnmatch with '*' and '?' only: '[' in a pytest id is literal."""
+	return fnmatchcase(cid, pattern.replace("[", "[[]"))
+
+
+def read_collected(lab):
+	path = lab / "collected.txt"
+	if not path.exists():
+		return []
+	ids = []
+	for line in path.read_text().splitlines():
+		if "::" not in line:
+			continue
+		path_part, name = line.strip().split("::", 1)
+		ids.append(case_id(Path(path_part).stem, name))
+	return ids
+
+
+def classify(test, lab, expect_skip):
+	module = test.attrib.get("classname", "").rsplit(".", 1)[-1]
+	name = test.attrib["name"]
+	cid = case_id(module, name)
+	outcome = next((e for e in test if e.tag in ("failure", "error", "skipped")), None)
+	if outcome is None:
+		if module in EVIDENCE_CLASSES and not (lab / "results" / scenario(name) / "engine.log").exists():
+			return cid, INFRASTRUCTURE, "no engine.log in results"
+		return cid, PASSED, ""
+	message = outcome.attrib.get("message", "").splitlines()[0] if outcome.attrib.get("message") else ""
+	if outcome.tag == "skipped":
+		state = EXPECTED_SKIP if any(matches(cid, p) for p in expect_skip) else UNEXPECTED_SKIP
+		return cid, state, message
+	if outcome.tag == "failure" and exception_type(outcome) in FUNCTIONAL_TYPES:
+		return cid, FUNCTIONAL, message
+	return cid, INFRASTRUCTURE, message
+
+
+def exception_type(outcome):
+	match = TRACEBACK_TYPE.search((outcome.text or "").strip())
+	return match.group(1) if match else ""
+
+
+def verdict(lab, expect_skip):
+	"""Return [(case id, state, detail)], in JUnit order, then collected cases JUnit lacks."""
+	junit = lab / "report.xml"
+	collected = read_collected(lab)
+	if not junit.exists():
+		rows = [("(run)", INFRASTRUCTURE, "no JUnit report")]
+		return rows + [(cid, MISSING, "not run") for cid in collected]
+	try:
+		tests = list(ET.parse(junit).iter("testcase"))
+	except ET.ParseError as e:
+		return [("(run)", INFRASTRUCTURE, f"unreadable JUnit report: {e}")]
+	rows = [classify(t, lab, expect_skip) for t in tests]
+	seen = {r[0] for r in rows}
+	rows += [(cid, MISSING, "collected but absent from JUnit") for cid in collected if cid not in seen]
+	if not collected:
+		rows.append(("(run)", INFRASTRUCTURE, "no case inventory (collected.txt)"))
+	return rows
+
+
+def print_verdict(rows):
+	counts = {}
+	for _, state, _ in rows:
+		counts[state] = counts.get(state, 0) + 1
+	ok = all(state in OK_STATES for _, state, _ in rows)
+	print(f"## MeshBench verdict: {'PASS' if ok else 'FAIL'}")
+	print(" · ".join(f"{state}: {n}" for state, n in sorted(counts.items())))
+	print("\n| Case | Verdict | Detail |")
+	print("|---|---|---|")
+	for cid, state, detail in rows:
+		cell = detail.replace("|", "\\|")
+		print(f"| {cid} | {state} | {cell} |")
+	return ok
+
+
+def summarize_relay(lab):
+	print("\n## RAK4631 · MeshBench relay traffic")
 	print("| Case | pytest | Alice TX | Relays TX | Bob RX | First delivery (engine ms) | Test image SHA-256 |")
 	print("|---|---|---:|---:|---:|---:|---|")
 	rows = {}
 	for test in ET.parse(lab / "report.xml").iter("testcase"):
-		case = test.attrib["name"].split("[")[-1].rstrip("]")
+		if test.attrib.get("classname", "").rsplit(".", 1)[-1] != "test_relay":
+			continue
+		case = scenario(test.attrib["name"])
 		result = next((e.tag for e in test if e.tag in ("failure", "error", "skipped")), "passed")
 		out = lab / "results" / case
 		if result == "skipped" or not (out / "images.json").exists():
@@ -84,5 +190,19 @@ def summarize(lab):
 				print(f"| {role} | {m['flash']} | {m['ram']} | {m['text']} | {m['data']} | {m['bss']} | {m['uf2']} |")
 
 
+def main(argv=None):
+	parser = argparse.ArgumentParser(description=__doc__)
+	parser.add_argument("lab", type=Path)
+	parser.add_argument("--expect-skip", action="append", default=[], metavar="PATTERN",
+		help="pattern (file.py::test[case], '*' wildcard) of a skip this profile expects")
+	parser.add_argument("--check", action="store_true", help="exit 1 unless every case passed or skipped as expected")
+	args = parser.parse_args(argv)
+	rows = verdict(args.lab, args.expect_skip)
+	ok = print_verdict(rows)
+	if any(cid != "(run)" and state != MISSING for cid, state, _ in rows):
+		summarize_relay(args.lab)
+	return 0 if ok or not args.check else 1
+
+
 if __name__ == "__main__":
-	summarize(Path(sys.argv[1]))
+	sys.exit(main())
