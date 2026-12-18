@@ -17,7 +17,8 @@ extern "C" {
 #endif
 
 /* Renames "<base>.N" to the names of ZephyrFsChunks, the last first, so "<base>.0" stands until all
- * the others are done and a cut conversion resumes. The ".N" chunks win over complete new ones (they
+ * the others are done and a cut conversion resumes. Only the chunks 1.19.0 loaded are kept: up to
+ * the first one not full; those after it are removed. The ".N" chunks win over complete new ones (they
  * were written by a downgrade) and lose to a single file at base (an older downgrade). True when no
  * "<base>.N" is left. */
 bool contact_chunks_adopt(const char *base);
