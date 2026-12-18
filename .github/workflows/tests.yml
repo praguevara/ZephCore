@@ -194,7 +194,7 @@ jobs:
     needs: [meshbench-build, meshbench-build-bbs]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -212,10 +212,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
-      # The six multi-sweep sync cases simulate past the Renode RTC1 wrap (MESHBENCH.md) and are not run here.
       - name: Run BBS tests
         env:
-          CASES: lite_rotation or lifecycle_isolation or sync_pair or private_no_public_leak or companion_dm
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
           ZTC_BBS_LITE_UF2: ${{ github.workspace }}/firmware/bbs-lite.uf2
@@ -223,9 +221,9 @@ jobs:
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
           mkdir -p "$ZTC_LAB"
-          python -m pytest --collect-only -q tests/meshbench/test_bbs.py -k "$CASES" > "$ZTC_LAB/collected.txt"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py > "$ZTC_LAB/collected.txt"
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
-          python -m pytest -v tests/meshbench/test_bbs.py -k "$CASES" --junitxml="$ZTC_LAB/report.xml"
+          python -m pytest -v tests/meshbench/test_bbs.py --junitxml="$ZTC_LAB/report.xml"
       - name: MeshBench verdict
         if: always()
         run: |
