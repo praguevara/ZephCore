@@ -5,8 +5,18 @@
 [The pytest suite](../../tests/meshbench/test_relay.py) uses the bundled MeshBench 0.5.0 on Linux x86_64 or
 Apple silicon with Python 3.12. It runs two to four Renode processes per case. No board, flashing, system install
 or GUI is needed. Use a short scratch path without spaces. The first run downloads MeshBench, the
-official MeshCore 1.14.1 RAK4631 repeater and 1.19.0 USB companion, ZephtaCore 1.18.2-ztc.1, ZephCore 1.19.0 and Nordic s140 6.1.1. [prepare.sh](../../tests/meshbench/prepare.sh)
-checks the SHA-256 of every download before use. The Nordic licence stays beside the extracted HEX.
+official MeshCore 1.14.1 RAK4631 repeater and 1.19.0 USB companion, ZephtaCore 1.18.2-ztc.1, ZephCore 1.19.0,
+the previous ZephtaCore release, the ZephCore release of the last sync and Nordic s140 6.1.1. The firmware
+images are listed with their SHA-256 in [references.txt](../../tests/meshbench/references.txt).
+[prepare.sh](../../tests/meshbench/prepare.sh) checks the SHA-256 of every download before use.
+
+After each release or upstream sync, run `python3 tests/meshbench/update_references.py` from the repository
+root and commit the change to references.txt. It needs `gh` and the upstream tags. It rewrites two pins with
+the SHA-256 GitHub reports for the RAK4631 repeater UF2. `previous.uf2` is the newest published ZephtaCore
+release older than `ZEPHCORE_FIRMWARE_VERSION` in `zephcore/CMakeLists.txt`, the tag build.yml publishes
+the candidate under. A dev or master build of the released version therefore compares against the release
+before it. `upstream_sync.uf2` is the newest `X.Y.Z-zephcore` tag merged into HEAD. `stable.uf2` and
+`upstream.uf2` stay as historical references. The Nordic licence stays beside the extracted HEX.
 
 On Ubuntu 24.04 install the runtime dependencies before preparing the lab.
 
@@ -53,6 +63,7 @@ names. Keep the report and results together before repeating a failure.
 | isolated | All official images with Alice cut off from both other nodes. Only Alice transmits the test message. |
 | official | All official images, wildcard floods permitted. The two-hop control must work. |
 | stable, upstream | Same relay topology with the pinned ZephtaCore and ZephCore references. |
+| previous, upstream_sync | Same relay topology with the previous ZephtaCore release and the ZephCore release of the last sync. |
 | chain | Alice → Relay → Relay2 → Bob. Both relays run the candidate. Verify three distinct packet IDs and counters on both relays and Bob. |
 | mixed_chain | Alice (official) → Relay (candidate) → Relay2 (official 1.14.1) → Bob (candidate). Verify three distinct packet IDs and interoperability across mixed repeater generations. |
 | diamond | Alice → Relay / Relay2 → Bob with Relay–Relay2 linked at 95 dB (Relay, Relay2, and Bob run candidate). Both relays receive Alice, at most one TX per relay, Bob receives without loops. |
@@ -292,7 +303,7 @@ setting. Do not rely on that setting. The timings are observations, not comparat
 `tests/meshbench/test_relay.py` covers:
 
 * **Forwarding, persistence and collision stress:** `candidate`, `repeat`, `off`, `region_deny`, `persistence` (`set name`, `set repeat`, `password`, and `region denyf *` / `region save` verified across `reboot` CLI before relaying), `collision_recovery` (dual simultaneous senders provoking `collision`/`receiver-busy` followed by a clean forwarded advert), and `isolated`.
-* **Baselines:** `official` (v1.14.1), `stable`, and `upstream` (ZephCore) controls for `Candidate vs reference` latency and UF2 size comparisons in `tests/meshbench/report.py`.
+* **Baselines:** `official` (v1.14.1), `stable`, and `upstream` (ZephCore) controls for `Candidate vs reference` latency and UF2 size comparisons in `tests/meshbench/report.py`, plus `previous` and `upstream_sync` from `references.txt`, which report.py does not compare yet.
 * **Multi-hop and failover:** `chain`, `mixed_chain`, `diamond`, and `route_recovery` (failover when primary relay toggles `set repeat off`).
 * **USB companion and remote admin:** `companion`, `interop`, `relayed_interop`, and `remote_admin` (bad password rejected, valid `login`, `req_status`, and remote `cmd ZtcRelay get name`).
 * **Extended soak:** `soak` (10 consecutive rounds, enabled via `ZTC_SOAK=true` locally or by the `soak` input of a manual `workflow_dispatch` of `.github/workflows/tests.yml`).

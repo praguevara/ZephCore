@@ -1,0 +1,11 @@
+# MeshBench firmware references, read by prepare.sh: file, SHA-256, URL.
+# MeshCore official RAK4631 repeater and USB companion, the peers of every case.
+official.uf2 cf3fafb6863e46b23b06eb2a37164903a1f9ae9b9dff008bf7e91d66f7026fe3 https://github.com/meshcore-dev/MeshCore/releases/download/repeater-v1.14.1/RAK_4631_repeater-v1.14.1-467959c.uf2
+peer.uf2 bf5805dcd110494be295e88e3163104d802261455cdc882d3c586fad85ad49c8 https://github.com/meshcore-dev/MeshCore/releases/download/companion-v1.19.0/RAK_4631_companion_radio_usb-v1.19.0-a292187.uf2
+# Historical references, kept fixed.
+stable.uf2 c35342f34a3bc99d63ad2f6aeb93ded74b400b79a16a27ee36d2ec0bf7ecfdee https://github.com/xejarque/ZephtaCore/releases/download/1.18.2-ztc.1/rak4631-repeater-zephtacore-800fa59.uf2
+upstream.uf2 86d8c6ff904f5e377263b742324773a41d662215ad76dfb13dcf7c80309ffc89 https://github.com/liquidraver/ZephCore/releases/download/1.19.0-zephcore/rak4631-repeater-0076c92.uf2
+# Rewritten by update_references.py: the ZephtaCore release before the candidate
+# and the ZephCore release of the last upstream sync.
+previous.uf2 5623d902c841e8fd3b4e6536d8cccbfcc4df3efbb7f1cd1d25142b1699510c69 https://github.com/xejarque/ZephtaCore/releases/download/1.19.0-ztc.1/rak4631-repeater-zephtacore-3ab9642.uf2
+upstream_sync.uf2 954fc4438a303afadb23e6dfca0daa6126c4ac23b0fc90799c257b8ed54c51b0 https://github.com/liquidraver/ZephCore/releases/download/1.19.1-zephcore/rak4631-repeater-e6da09f.uf2
