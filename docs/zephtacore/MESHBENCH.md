@@ -490,6 +490,7 @@ python -m pytest -v tests/meshbench/test_esp32s3_mcuboot.py
 
 * [Roadmap, decisions and pending work](MESHBENCH_ROADMAP.md).
 * [`native_sim` + `virtual-sx1262` integration spec](NATIVE_SIM_VIRTUAL_RADIO.md) (ABI 1.7–1.9 `VsxState`/`VsxCounters`, TCP `0x01..0x0C`, `linux_native_setup.c` `--rt` clock constraint).
+* [Official Meshtastic firmware in MeshBench](MESHTASTIC_OFFICIAL_SIM.md) (`tests/meshbench/test_meshtastic_official.py`, opt-in).
 * [Hardware-in-the-loop (HIL) bench guide](HIL_BENCH.md) (`tests/meshbench/test_hil.py`, opt-in; **not yet executed on physical hardware**).
 
 The phase 0 scripts used wall-clock observation windows and checked recorded events after the runs.
