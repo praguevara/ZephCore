@@ -389,7 +389,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * `bbs_companion_dm` (requires `ZTC_COMPANION`): companion discovery of a BBS repeater.
 * `test_bbs_lite_rotation` (requires `ZTC_BBS_LITE_UF2`): `160 KiB` `bbs_lite` lifecycle (`lite /bbs`, `mount-failed` on blank flash, `sync` excluded, `140 -> 134` rotation at the `8,192 B` file budget, `reboot` persistence, and `mc.bbs.repair checked=134 err=0`).
 
-> **Renode nRF52840 24-bit `RTC1` wrap-around limit (`~512 s` after boot / `~536 s` sim time):** `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched. Reproduction and the missing OVRFLW event: [upstream report draft](upstream-reports/renode-nrf52840-rtc-overflow.md).
+> **Renode nRF52840 RTC overflow:** the bundled `NRF52840_RTC` model has no OVRFLW event, which Zephyr's RTC1 system timer counts to extend its 24-bit counter, so after the first wrap (`2^24 / 32,768 Hz = 512 s` of uptime) a node's uptime jumps by about `2^32` RTC cycles and its timers and console stop. [The wrapper](../../tests/meshbench/renode) gives ZephtaCore nodes the model in [`ZtcNRF52840_RTC.cs`](../../tests/meshbench/ZtcNRF52840_RTC.cs), which adds the event, its interrupt and `TASKS_TRIGOVRFLW`; official MeshCore nodes keep the bundled model and its limit. Evidence and the patch: [upstream report draft](upstream-reports/renode-nrf52840-rtc-overflow.md).
 
 Build the BBS-enabled RAK4631 repeater UF2 in a seeded workspace and run:
 
