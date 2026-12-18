@@ -187,3 +187,28 @@ TEST(cchunk_count, "ZTC-CCHUNK-006", "The stored count is the one a complete loa
 	CHECK(contact_chunks_count(BASE, REC, &n) && n == 60);
 	CHECK(load().size() == n);
 }
+
+TEST(cchunk_adopt_stale_tail, "ZTC-CCHUNK-007", "Chunks after the first one not full, left by a cut 1.19.0 save that it did not load, are removed, also after a power cut") {
+	const Ids kept = range(1, PER_CHUNK + 10);
+	host_fs_format();
+	writeIds(oldChunk(0), range(1, PER_CHUNK));
+	writeIds(oldChunk(1), range(PER_CHUNK + 1, 10));
+	writeIds(oldChunk(2), range(500, PER_CHUNK));
+	writeIds(oldChunk(3), range(600, 5));
+	const std::vector<uint8_t> image(host_fs_image(), host_fs_image() + host_fs_image_size());
+	long ops = host_fs_ops();
+	CHECK(contact_chunks_adopt(BASE));
+	const long total = host_fs_ops() - ops;
+	CHECK(!anyOld());
+	CHECK(load() == kept);
+	for (long cut = 0; cut <= total; cut++) {
+		std::memcpy(host_fs_image(), image.data(), image.size());
+		host_fs_remount();
+		host_fs_cut_after(cut);
+		contact_chunks_adopt(BASE);
+		host_fs_remount();
+		CHECK(contact_chunks_adopt(BASE));
+		CHECK(!anyOld());
+		CHECK(load() == kept);
+	}
+}

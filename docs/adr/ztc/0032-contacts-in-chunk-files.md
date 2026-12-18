@@ -17,7 +17,8 @@ Upstream 1.19.1 solved it with the same records in chunks of the same size under
 
 - The store is upstream's `ZephyrFsChunks`. The fork's own store is gone.
 - `contact_chunks_adopt()` (`adapters/datastore/ContactChunks.{h,c}`, `ZTC-CCHUNK-*`) renames the `.N` chunks of
-  ZephtaCore 1.19.0 at boot, the last first, so a power cut resumes. It writes no contact data and needs no free
+  ZephtaCore 1.19.0 at boot, the last first, so a power cut resumes. It keeps the chunks 1.19.0 loaded, up to the
+  first one not full, and removes those after it: a 1.19.0 save cut by a power loss could leave them. It writes no contact data and needs no free
   block. `.N` chunks next to complete `.NNN` ones were written by a downgrade and win; next to a single `contacts3`
   they are older and are removed.
 - A contact chunk that cannot be read, or a conversion that fails, blocks contact saves until a reboot reads it.

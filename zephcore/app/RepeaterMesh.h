@@ -513,6 +513,7 @@ protected:
   virtual bool roleAllowsForward(const mesh::Packet* packet) { (void)packet; return true; }
   bool filterRecvFloodPacket(mesh::Packet* packet) override;  // ZEPHCORE
   bool screenFlood(const mesh::Packet* packet);  // ZTC
+  bool addressedToVirtual(const mesh::Packet* packet) const;  // ZTC
   const char* getLogDateTime() override;
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
 

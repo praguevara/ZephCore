@@ -73,3 +73,24 @@ Not tested: sanitizers (Linux only), OTA from 1.19.0, the dead-pair filter with 
 
 On an ESP32 with its console on USB Serial/JTAG, bytes that arrived before the console was ready left its input dead,
 also on 1.19.0-ztc.1. Fixed apart, by patch `0023-serial-esp32-usb-rx-enable-waiting-data`.
+
+### Code review (2026-12-18)
+
+A review of `fork/dev...` this branch and the ESP32 console fix (PR #60) found, and this branch fixes:
+
+- `contact_chunks_adopt()` renamed every `contacts3.N` chunk, but 1.19.0 loaded them only up to the first one not
+  full; chunks after it, left by a 1.19.0 save cut by a power loss, held contacts the user had deleted. It now removes
+  them before renaming (`ZTC-CCHUNK-007`, which fails without the fix).
+- Flood requests to the virtual room or the BBS were tracked by upstream's dead-pair filter; the node's own replies
+  never revive such a pair. `addressedToVirtual()` keeps them out, as the `mc.fw.*` limits already did.
+- The room and BBS adverts lacked the FEAT2 tag the node's own adverts now carry.
+- Stale text: the `filterRecvFloodPacket()` comment ("refuses nothing"), `docs/zephtacore/ARCHITECTURE.md` (the old
+  chunk names, and ztc ADR 0033 for the Meshtastic key cache, which is 0032), and three ESP32 `board.conf` comments
+  on a 256-entry offline queue.
+
+After the fixes: host tests 677/677, `sync_audit.py` clean but for the allowed lines, and T1000-E companion, ThinkNode
+M1 repeater and Heltec V4.3 repeater (sysbuild) built.
+
+Left for the console fix branch: the KISS modem's UART callback (`ZephyrUartStream.cpp`) does not leave its loop when
+its ring is full; on the ESP32 USB console, whose `irq_rx_ready()` reports waiting data with RX disabled, that loop
+does not end.

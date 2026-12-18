@@ -173,12 +173,15 @@ mesh::Packet *RepeaterMesh::roomCreateSelfAdvert()
 	uint8_t app_data_len;
 	if (_prefs.advert_loc_policy == ADVERT_LOC_NONE) {
 		AdvertDataBuilder builder(ADV_TYPE_ROOM, room_name);
+		ZC_TAG_ADVERT(builder);
 		app_data_len = builder.encodeTo(app_data);
 	} else if (_prefs.advert_loc_policy == ADVERT_LOC_SHARE) {
 		AdvertDataBuilder builder(ADV_TYPE_ROOM, room_name, sensors.node_lat, sensors.node_lon);
+		ZC_TAG_ADVERT(builder);
 		app_data_len = builder.encodeTo(app_data);
 	} else {
 		AdvertDataBuilder builder(ADV_TYPE_ROOM, room_name, _prefs.node_lat, _prefs.node_lon);
+		ZC_TAG_ADVERT(builder);
 		app_data_len = builder.encodeTo(app_data);
 	}
 	return createAdvert(_room_id, app_data, app_data_len);
