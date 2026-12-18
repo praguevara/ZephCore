@@ -67,8 +67,8 @@ not log the enqueue: a `queue_len` above its idle value in the RX sample shows t
 queued. `clock_checks` lists the clock node's samples that closed the window; `origin_reference` and
 `origin_checks` are Alice's samples while her TX was awaited. `diagnosis.json` gives,
 per node and round, `stats-packets` before and after with the delta, every event the node heard or sent,
-and the packet IDs that carried Alice's message. USB cases write `messages.json`: the engine time of each
-step (startup broadcast, advert, contact, message sent, received, ACK) and, per text, the matching lines at
+and the packet IDs that carried Alice's message. USB cases write `usb.json` even when the first USB wait fails, and `messages.json`: the engine time of each
+step (connect, session, startup broadcast, advert, contact, message sent, received, ACK) and, per text, the matching lines at
 the sender and the receiver.
 
 | Case | Expected observation |

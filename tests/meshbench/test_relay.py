@@ -486,7 +486,16 @@ def run_companions(wb, nodes, images, out, record):
 		start_pos = len(relay_log.read_text(errors="replace"))
 		relay_peer.console.send("tempradio 869.618,62.5,8,5,10")
 		expect(relay_log, "OK - temp params", start_pos)
+	steps = record.setdefault("messages", [])
+
+	def step(name, **fields):
+		steps.append({"step": name, "engine_ms": wb.sim.state().now_ms, **fields})
+		return steps[-1]
+
 	for name in companions:
+		# MeshBench 0.5.0 types AppStart, clock, radio, power, name, AppStart, device query, scope and
+		# channel queries in one burst (internal/app/session/companion.go).
+		step("connect", node=name)
 		wb.call("companion.connect", {"node": name})
 
 	def wait_state(name, matches):
@@ -501,21 +510,16 @@ def run_companions(wb, nodes, images, out, record):
 	def transcript(name, fragment):
 		wait_state(name, lambda info: any(fragment in line for line in info["recent"] or []))
 
-	steps = record.setdefault("messages", [])
-
-	def step(name, **fields):
-		steps.append({"step": name, "engine_ms": wb.sim.state().now_ms, **fields})
-		return steps[-1]
-
 	names = {}
-	for name in companions:
-		info = wait_state(name, lambda s: s.get("name") and s.get("freq_khz") == 869618
-			and (s["recent"] or []).count("frame 0") >= 3
-			and (images[name] == images["Alice"] or s["name"] == name))
-		names[name] = info["name"]
-	assert names["Alice"] != names["Bob"]
 	directions = (("Alice", "Bob", "ztc-ping"), ("Bob", "Alice", "ztc-pong"))
 	try:
+		for name in companions:
+			info = wait_state(name, lambda s: s.get("name") and s.get("freq_khz") == 869618
+				and (s["recent"] or []).count("frame 0") >= 3
+				and (images[name] == images["Alice"] or s["name"] == name))
+			names[name] = info["name"]
+			step("session", node=name)
+		assert names["Alice"] != names["Bob"]
 		if images["Alice"] != images["Bob"]:
 			# Start the advert/ACK exchange after Alice's autonomous startup broadcast leaves the air.
 			rx_target = "Relay" if has_relay else "Bob"
