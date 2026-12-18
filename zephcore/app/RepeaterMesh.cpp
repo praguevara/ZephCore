@@ -680,7 +680,7 @@ bool RepeaterMesh::allowPacketForward(const mesh::Packet *packet) {
     }
   }
   if (!roleAllowsForward(packet)) return false;
-  if (packet->isRouteFlood()) {
+  if (packet->isRouteFlood() && !addressedToVirtual(packet)) {  // ZTC: not to the room or BBS
     bool refused = _filter.onRequest(packet, filterNow(), _prefs.fwd_filter, self_id.pub_key[0]);
     packetLogRequest(packet, refused);
     if (refused) return false;
@@ -701,22 +701,27 @@ bool RepeaterMesh::pathHasSelf(const mesh::Packet* packet) {
   return false;
 }
 
+// ZTC: true if the packet is addressed to the virtual room or the BBS of this node.
+bool RepeaterMesh::addressedToVirtual(const mesh::Packet* packet) const {
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+  if (_prefs.vroom.enabled && _room_id_loaded &&
+      FwdFilter::isAddressedTo(packet, _room_id.pub_key[0])) return true;
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+  if (_bbs_running && _bbs_id_loaded &&
+      FwdFilter::isAddressedTo(packet, _bbs_id.pub_key[0])) return true;
+#endif
+  return false;
+}
+
 // ZEPHCORE: ours. Counts every flood copy for the twin guard, before the seen
-// table; refuses nothing.
+// table; refuses nothing. ZTC: then drops what the mc.fw.* receive limits refuse.
 bool RepeaterMesh::filterRecvFloodPacket(mesh::Packet* packet) {
   if (_prefs.twin_guard) {
     _shared.twins.noteReception(packet, pathHasSelf(packet), (uint32_t)_ms->getMillis());
   }
   // ZTC: mc.fw.* receive limits (off by default), never on a packet addressed to an identity of this node.
-  if (FwdFilter::isAddressedTo(packet, self_id.pub_key[0])) return false;
-#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
-  if (_prefs.vroom.enabled && _room_id_loaded &&
-      FwdFilter::isAddressedTo(packet, _room_id.pub_key[0])) return false;
-#endif
-#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
-  if (_bbs_running && _bbs_id_loaded &&
-      FwdFilter::isAddressedTo(packet, _bbs_id.pub_key[0])) return false;
-#endif
+  if (FwdFilter::isAddressedTo(packet, self_id.pub_key[0]) || addressedToVirtual(packet)) return false;
   const uint32_t hash = fw::verdictKey(*packet);
   bool dropped;
   if (_firewall.screened(hash, dropped)) {
