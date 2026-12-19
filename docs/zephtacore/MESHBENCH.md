@@ -176,14 +176,23 @@ not execute ZephtaCore.
 
 [Host tests](../../.github/workflows/tests.yml) runs the `quick` host job on non-documentation PRs and pushes to master. The MeshBench jobs run **only on manual
 dispatch** (`workflow_dispatch`, optional `soak` input) until the suite is complete; see [MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md).
-The meshbench-build job builds both manifest rows on Ubuntu.
-The meshbench-relay job downloads both UF2s on Ubuntu 24.04 x64. macOS is for local runs only.
-Publication in build.yml has no dependency on either job, so a red MeshBench run does not block a
-release. This is a separate build of the commit, not a check of the published release bytes.
+Every job runs on Ubuntu 24.04 x64; macOS is for local runs only. Each test job runs only its own files,
+writes its own `collected.txt`, JUnit and verdict, and uploads its own artifact. Every collected case
+belongs to exactly one profile:
 
-Its `MeshBench verdict` step runs `report.py --check` and fails the job, and so the run, unless every
-collected case passed or is a skip the profile expects (`--expect-skip`: BBS, BBS-Lite, MCUboot and HIL
-cases, and `soak` unless requested). Each case is reported as one of:
+| Profile (job) | Images | Cases |
+|---|---|---|
+| relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 21 cases; `soak` is an expected skip unless requested |
+| bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The six multi-sweep sync cases (`reset_rejoin`, `chain_3nodes`, `route_recovery`, `peer_revoke`, `window_32`, `mesh_4bbs`) failed locally on 2026-12-18, so the job is red until they are fixed; see the RTC1 note below |
+| esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 1 case |
+| bench (no job) | Physical nodes, [HIL_BENCH.md](HIL_BENCH.md) | `test_hil.py`, 2 cases |
+
+Publication in build.yml has no dependency on any of these jobs, so a red MeshBench run does not block a
+release. They build the commit separately; they do not check the published release bytes.
+
+The `MeshBench verdict` step of each test job runs `report.py --check` and fails the job, and so the run,
+unless every collected case passed or is a skip the profile expects (`--expect-skip`: only relay `soak`
+when not requested). Each case is reported as one of:
 
 | Verdict | Meaning |
 |---|---|
@@ -194,8 +203,10 @@ cases, and `soak` unless requested). Each case is reported as one of:
 | unexpected skip | Skipped and not expected by the profile |
 | missing | In `collected.txt` (written by `pytest --collect-only` before the lab is prepared) but absent from JUnit |
 
-JUnit, the inventory and every `results/<case>` directory are uploaded even when a step fails. Download
-meshbench-rak4631 and meshbench-results within seven days.
+JUnit, the inventory and every `results/<case>` directory are uploaded even when a step fails, as
+meshbench-results, meshbench-bbs-results and meshbench-esp32s3-results (with the MCUboot and signed
+application images); the RAK4631 images are in meshbench-rak4631 and meshbench-rak4631-bbs. All are kept
+seven days.
 
 ### Reading the evidence
 
@@ -450,7 +461,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * `bbs_companion_dm` (requires `ZTC_COMPANION`): companion discovery of a BBS repeater.
 * `test_bbs_lite_rotation` (requires `ZTC_BBS_LITE_UF2`): `160 KiB` `bbs_lite` lifecycle (`lite /bbs`, `mount-failed` on blank flash, `sync` excluded, `140 -> 134` rotation at the `8,192 B` file budget, `reboot` persistence, and `mc.bbs.repair checked=134 err=0`).
 
-> **Renode nRF52840 24-bit `RTC1` wrap-around limit (`~512 s` after boot / `~536 s` sim time):** `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched.
+> **Renode nRF52840 24-bit `RTC1` wrap-around limit (`~512 s` after boot / `~536 s` sim time):** `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched. Reproduction and the missing OVRFLW event: [upstream report draft](upstream-reports/renode-nrf52840-rtc-overflow.md).
 
 Build the BBS-enabled RAK4631 repeater UF2 in a seeded workspace and run:
 

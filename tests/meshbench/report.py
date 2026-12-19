@@ -199,7 +199,7 @@ def main(argv=None):
 	args = parser.parse_args(argv)
 	rows = verdict(args.lab, args.expect_skip)
 	ok = print_verdict(rows)
-	if any(cid != "(run)" and state != MISSING for cid, state, _ in rows):
+	if any(cid.startswith("test_relay.py::") and state != MISSING for cid, state, _ in rows):
 		summarize_relay(args.lab)
 	return 0 if ok or not args.check else 1
 
