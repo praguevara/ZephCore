@@ -3739,6 +3739,13 @@ TEST(bbs_sync_absent_peer, "ZTC-BBS-SYNC-010", "Two links to an absent peer floo
 	CHECK(Timing({5, 900}).ready(true) == 5 && Timing({5, 900}).ready(false) == 900);
 }
 
+TEST(bbs_sync_route_delay, "ZTC-BBS-SYNC-011", "Only the answer to a flood waits, for what MeshCore's servers wait")
+{
+	using namespace bbs::sync;
+	CHECK(sendDelayMs(Route) == 300);
+	for (Op op : {Discover, Summary, Page, Post}) CHECK(sendDelayMs(op) == 0);
+}
+
 TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")
 {
 	MemBackend b[3];

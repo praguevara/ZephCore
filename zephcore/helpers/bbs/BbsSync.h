@@ -154,6 +154,15 @@ struct Replies {
 	}
 };
 
+// Wait before Route, the only answer to a flood. The asker's neighbours forward that flood meanwhile, and one that
+// does not hear us would reach the asker together with Route. Same value as SERVER_RESPONSE_DELAY in MeshCore.
+constexpr uint32_t ROUTE_DELAY_MS = 300;
+
+inline uint32_t sendDelayMs(Op op)
+{
+	return op == Route ? ROUTE_DELAY_MS : 0;
+}
+
 // Own plus heard airtime over the last minute from which no round starts.
 constexpr uint32_t BUSY_PERCENT = 10;
 // First round after a start: one full minute of channel history, then spread over four.

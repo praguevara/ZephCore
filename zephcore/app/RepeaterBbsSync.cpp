@@ -172,7 +172,7 @@ bool RepeaterMesh::bbsSyncSend(int index, Op op, bool response, uint64_t nonce,
 	getTables()->markSeen(packet);
 	packet->calculatePacketHash(_bbs_sync.queued_hash);
 	_bbs_sync.queued = packet;
-	sendPacket(packet, 5, flood ? originFloodDelay(packet) : 0);
+	sendPacket(packet, 5, flood ? originFloodDelay(packet) : sendDelayMs(op));
 	return true;
 }
 
