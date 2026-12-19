@@ -18,6 +18,7 @@
 #include "meshtastic/MtNodeInfo.h"
 #include "PrefsJson.h"
 #include "ZCommand.h"
+#include <mesh/LbtBackoff.h>
 #include <mesh/Mesh.h>
 #include <algorithm>
 #include <cstring>
@@ -3739,11 +3740,24 @@ TEST(bbs_sync_absent_peer, "ZTC-BBS-SYNC-010", "Two links to an absent peer floo
 	CHECK(Timing({5, 900}).ready(true) == 5 && Timing({5, 900}).ready(false) == 900);
 }
 
-TEST(bbs_sync_route_delay, "ZTC-BBS-SYNC-011", "Only the answer to a flood waits, for what MeshCore's servers wait")
+TEST(bbs_sync_route_delay, "ZTC-BBS-SYNC-011", "The answer to a flood starts after any forward of it has ended")
 {
 	using namespace bbs::sync;
-	CHECK(sendDelayMs(Route) == 300);
-	for (Op op : {Discover, Summary, Page, Post}) CHECK(sendDelayMs(op) == 0);
+	// Slot and airtime of a 56 byte forward: SF7/500 CR 4/5, SF7/62.5 CR 4/6, SF8/62.5 CR 4/8.
+	const struct { uint32_t slot, airtime; bool fits_300; } radios[] = {{5, 33, true}, {12, 300, false}, {20, 673, false}};
+	for (const auto& radio : radios) {
+		for (float contention : {-1.0f, 12.0f, 64.0f}) {
+			const uint32_t window = radio.slot * mesh::lbtBackoffSlots(contention);
+			const uint32_t delay = routeDelayMs(window, radio.airtime);
+			CHECK(delay >= 300);
+			for (uint32_t draw = 0; draw < 64; ++draw) {
+				CHECK(mesh::lbtBackoffDelayMs(window, radio.slot, draw) + radio.airtime <= delay);
+			}
+		}
+		// MeshCore's 300 ms alone end before the last forward on both mesh presets.
+		CHECK((radio.slot * LBT_BACKOFF_SLOTS + radio.airtime <= ROUTE_DELAY_MS) == radio.fits_300);
+	}
+	CHECK(routeDelayMs(60000, 60000) == UINT16_MAX);
 }
 
 TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")

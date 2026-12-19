@@ -127,6 +127,7 @@ struct Fragments {
 struct Reply {
 	bool pending;
 	Op op;
+	uint16_t delay_ms;
 	uint64_t nonce;
 	size_t size;
 	uint8_t data[MAX_BODY];
@@ -154,13 +155,15 @@ struct Replies {
 	}
 };
 
-// Wait before Route, the only answer to a flood. The asker's neighbours forward that flood meanwhile, and one that
-// does not hear us would reach the asker together with Route. Same value as SERVER_RESPONSE_DELAY in MeshCore.
+// Least wait before Route: SERVER_RESPONSE_DELAY in MeshCore.
 constexpr uint32_t ROUTE_DELAY_MS = 300;
 
-inline uint32_t sendDelayMs(Op op)
+// Wait before Route, the only answer to a flood. The asker's neighbours forward that flood meanwhile, and one that
+// does not hear us would reach the asker together with Route: let the last slot of their window and the frame pass.
+inline uint16_t routeDelayMs(uint32_t window_ms, uint32_t forward_airtime_ms)
 {
-	return op == Route ? ROUTE_DELAY_MS : 0;
+	const uint32_t busy = window_ms + forward_airtime_ms;
+	return busy <= ROUTE_DELAY_MS ? ROUTE_DELAY_MS : busy < UINT16_MAX ? busy : UINT16_MAX;
 }
 
 // Own plus heard airtime over the last minute from which no round starts.

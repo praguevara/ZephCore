@@ -172,7 +172,7 @@ bool RepeaterMesh::bbsSyncSend(int index, Op op, bool response, uint64_t nonce,
 	getTables()->markSeen(packet);
 	packet->calculatePacketHash(_bbs_sync.queued_hash);
 	_bbs_sync.queued = packet;
-	sendPacket(packet, 5, flood ? originFloodDelay(packet) : sendDelayMs(op));
+	sendPacket(packet, 5, flood ? originFloodDelay(packet) : response ? _bbs_sync.replies.links[index].delay_ms : 0);
 	return true;
 }
 
@@ -358,6 +358,7 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 	if (op != Discover && link.path_len == OUT_PATH_UNKNOWN) return;
 
 	size_t bytes = 0;
+	uint16_t delay_ms = 0;
 	switch (op) {
 	case Discover: {
 		if (size) return;
@@ -384,6 +385,8 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 				_bbs_sync.active = -1;
 			}
 		}
+		delay_ms = routeDelayMs(_radio->getLbtSlotMs() * lbtWindowSlots(),
+					_radio->getEstAirtimeFor(packet->getRawLength() + hash));
 		op = Route;
 		break;
 	}
@@ -424,6 +427,7 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 	}
 	reply.pending = true;
 	reply.op = op;
+	reply.delay_ms = delay_ms;
 	reply.size = bytes;
 	reply.nonce = nonce;
 	_bbs_sync.last_rx_nonce[index] = nonce;
