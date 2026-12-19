@@ -55,3 +55,15 @@ El build Companion dual de T1000‑E pasó de 443 380 a 444 276 bytes de flash y
 
 - [Barrido SF7 a 62,5 kHz](lr-rx/sf7-bw62.csv). Una fila por palabra RX con totales enviados y coincidencias por protocolo.
 - [Control de CR, ventana única y modo automático](lr-rx/ventanas.csv). M indica MeshCore y T indica Meshtastic. match vale 1 si se recuperó la sonda íntegra. Los contadores de IRQ incluyen tráfico ambiental. En automático, trace contiene retardo, fase, cambios, restauraciones, tiempos de ambas escrituras desde el preámbulo y errores de comando y planificación.
+
+## Revisión de las demás familias
+
+| Familia | Comportamiento del firmware | Evidencia y límites |
+|---|---|---|
+| SX1261/2/8, LLCC68 y STM32WL | El adaptador `radio_ops_sx126x.cpp` selecciona 0x14B4 en RX dual. El parche 0003 aplica la palabra TX tras superar LBT y restaura la de RX en `sx126x_rx_prepare`. | Los casos ZTC-SXSYNC-001 y 002 compilan los helpers del parche y el mapa del adaptador. Comprueban escritura, sentido, preámbulo, GFSK y errores con bus simulado. Solo el SX1262 del M1 pasó por el banco. |
+| SX127x | `radio_ops_sx127x.cpp` usa LoRa Basics Modem sin control de sync por dirección ni preámbulo TX independiente. `supportsForeign()` exige ambas capacidades. | Solo MeshCore. Los casos UNIT-LBM-CRC cubren el indicador de CRC. Falta hardware para medir recepción. |
+| LR11xx y LR20xx | El detector principal usa la ventana descrita arriba. | Medido en LR1110. En LR20xx solo se verificaron compilación y lógica común. |
+
+En SX126x se mantienen las palabras nativas 0x1424 y 0x24B4 al transmitir. Aplicar una segunda escritura temporizada como en LR añadiría una IRQ y trabajo de SPI sin evidencia de mejora en esta familia. Las pruebas de helpers no miden sensibilidad, consumo ni tasa de pérdidas en la red.
+
+El [seguimiento tras uso prolongado](lr-rx/README.md#seguimiento-tras-uso-prolongado-y-tx-local) registró 7/10 coincidencias adicionales a 35 ms, incluidas dos pérdidas consecutivas al reconectar. Las 32/32 iniciales no garantizan estabilidad a largo plazo.

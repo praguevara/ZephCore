@@ -63,3 +63,17 @@ python3 docs/zephtacore/lr-rx/probe.py "$RX" "$TX" --send MTMT --delays 24000 46
 ```
 
 El host cambia el retardo con `dcus` antes de cada serie. Solo el emisor recibe el tipo de la siguiente sonda. Se esperan al menos tres segundos más una pausa aleatoria entre ensayos. El identificador va en el sexto byte. Los cuatro primeros contienen ZLRA, el quinto contiene la palabra TX y el resto sigue el patrón del parche. Se confirma el fin de TX en el M1. Para contar un éxito se comprueba la entrega del driver sin error de cabecera ni CRC, longitud 48, patrón, palabra, identificador y avance del contador. Un evento ambiental puede incrementar switches o restarts. El primero es un delta por ventana y el segundo un acumulado desde el arranque. Ninguno demuestra por sí solo que se recibiera una sonda.
+
+## Seguimiento tras uso prolongado y TX local
+
+Serie independiente de las 32/32 iniciales. Se mantuvo la imagen D5, SF7, BW 62,5 kHz, CR 4/6 y 35 ms. El M1 confirmó TX. Al observar latencias USB de varios segundos se amplió a 18 s el límite de lectura del script local para las dos últimas tandas. Los tiempos de radio siguieron iguales.
+
+| Estado de la T1000‑E | MeshCore | Meshtastic | Registro |
+|---|---:|---:|---|
+| Al reconectar USB | 0/1 | 0/1 | [Serie interrumpida](duty-reconnect.csv) |
+| Tras desactivar y activar mt.enable | 2/2 | 2/2 | [Rearme](duty-toggle.csv) |
+| Tras transmitir desde la T1000‑E | 2/2 | 1/2 | [Vuelta a RX](duty-postlocal.csv) |
+
+Al reconectar, el contador de escrituras seguía en 4121, con 54 coincidencias. Las dos sondas no movieron ninguno. Falló la siguiente consulta de modo por USB y se detuvo la serie. Las lecturas posteriores confirmaron los mismos contadores. El modo 2 registra el último comando aceptado, sin garantizar que siga escuchando. Se desconoce la causa de la interrupción. Para distinguir una IRQ ausente de un bloqueo del host hay que capturar DIO1, BUSY y NSS durante el fallo antes de intervenir.
+
+Entre las dos últimas tandas enviamos cuatro textos privados desde la T1000‑E al M1 en orden M T M T. Los dos MeshCore directos coincidieron en MAC, contenido y tiempo. En ambas ventanas Meshtastic el contador heard del M1 aumentó en dos y hubo aviso 0x83. Con tráfico ambiental y sin leer la cola del usuario, el contenido Meshtastic queda sin verificar. Se retiraron los canales temporales de ambos nodos. La sonda 126 de la vuelta a RX no coincidió pese a dos intentos de cambio de palabra en esa ventana. El último registro fue `RX 2 45502 3235 43 128 61 4155`, con cero reinicios por timeout. D5 sigue siendo experimental.
