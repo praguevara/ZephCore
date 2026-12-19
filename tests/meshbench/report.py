@@ -4,6 +4,7 @@ from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 import re
+from statistics import median
 import sys
 import xml.etree.ElementTree as ET
 
@@ -109,6 +110,39 @@ def print_verdict(rows):
 	return ok
 
 
+def durations(lab):
+	"""Return [(case id, seconds)] of the cases that ran; none for an unreadable or absent JUnit."""
+	try:
+		tests = list(ET.parse(lab / "report.xml").iter("testcase"))
+	except (FileNotFoundError, ET.ParseError):
+		return []
+	return [(case_id(t.attrib.get("classname", "").rsplit(".", 1)[-1], t.attrib["name"]), float(t.attrib.get("time", 0)))
+		for t in tests if t.find("skipped") is None]
+
+
+def print_repeats(root, attempts, expect_skip):
+	"""One row per case over the labs under root, one lab per independent attempt of the same commit."""
+	labs = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+	states, seconds = {}, {}
+	for lab in labs:
+		for cid, state, _ in verdict(lab, expect_skip):
+			states.setdefault(cid, []).append(state)
+		for cid, spent in durations(lab):
+			seconds.setdefault(cid, []).append(spent)
+	ok = len(labs) == attempts and all(len(s) == attempts and set(s) <= set(OK_STATES) for s in states.values())
+	print(f"## MeshBench repeats: {'PASS' if ok else 'FAIL'}")
+	print(f"Attempts with evidence: {len(labs)} of {attempts}")
+	print("\n| Case | Passed | Other verdicts | Seconds min / median / max |")
+	print("|---|---|---|---|")
+	for cid, found in states.items():
+		other = [s for s in found if s != PASSED]
+		summary = ", ".join(f"{s}: {other.count(s)}" for s in sorted(set(other)))
+		spent = seconds.get(cid)
+		spread = f"{min(spent):.0f} / {median(spent):.0f} / {max(spent):.0f}" if spent else "—"
+		print(f"| {cid} | {found.count(PASSED)}/{attempts} | {summary or '—'} | {spread} |")
+	return ok
+
+
 def summarize_relay(lab):
 	print("\n## RAK4631 · MeshBench relay traffic")
 	print("| Case | pytest | Alice TX | Relays TX | Bob RX | First delivery (engine ms) | Test image SHA-256 |")
@@ -196,7 +230,12 @@ def main(argv=None):
 	parser.add_argument("--expect-skip", action="append", default=[], metavar="PATTERN",
 		help="pattern (file.py::test[case], '*' wildcard) of a skip this profile expects")
 	parser.add_argument("--check", action="store_true", help="exit 1 unless every case passed or skipped as expected")
+	parser.add_argument("--repeats", type=int, metavar="N",
+		help="lab holds one lab directory per attempt; summarize the N attempts per case")
 	args = parser.parse_args(argv)
+	if args.repeats:
+		ok = print_repeats(args.lab, args.repeats, args.expect_skip)
+		return 0 if ok or not args.check else 1
 	rows = verdict(args.lab, args.expect_skip)
 	ok = print_verdict(rows)
 	if any(cid.startswith("test_relay.py::") and state != MISSING for cid, state, _ in rows):

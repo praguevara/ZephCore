@@ -13,6 +13,10 @@ on:
         description: Run ten consecutive adverts on one boot
         type: boolean
         default: false
+      repeats:
+        description: Run the relay cases on ten independent runners and summarize them per case
+        type: boolean
+        default: false
     # End ZTC
 
 concurrency:
@@ -98,6 +102,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: ${{ fromJSON(inputs.repeats == true && '[1,2,3,4,5,6,7,8,9,10]' || '[1]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -145,11 +153,86 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: meshbench-results
+          name: meshbench-results${{ inputs.repeats == true && format('-{0}', matrix.attempt) || '' }}
           path: |
             ${{ runner.temp }}/meshbench/report.xml
             ${{ runner.temp }}/meshbench/collected.txt
             ${{ runner.temp }}/meshbench/memory.json
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # One table per case over the ten relay attempts of this commit.
+  meshbench-repeats:
+    needs: meshbench-relay
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.repeats == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: meshbench-results-*
+          path: attempts
+      - name: Summarize the attempts
+        env:
+          SOAK: ${{ inputs.soak == true }}
+        run: |
+          expect=()
+          if [ "$SOAK" != true ]; then
+            expect+=(--expect-skip 'test_relay.py::test_relay[soak]')
+          fi
+          set +e
+          python3 tests/meshbench/report.py --check --repeats 10 "${expect[@]}" attempts > "$RUNNER_TEMP/repeats.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/repeats.md"
+          exit $status
+
+  # Official Meshtastic firmware, alone and through the candidate repeater.
+  meshbench-mt-official:
+    needs: meshbench-build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run official Meshtastic tests
+        env:
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
+          ZTC_MT_OFFICIAL_UF2: ${{ runner.temp }}/meshbench/mt-official.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt meshtastic==2.7.11
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_meshtastic_official.py > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          bash tests/meshbench/prepare_mt_official.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_meshtastic_official.py --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-mt-official-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
             ${{ runner.temp }}/meshbench/results
           retention-days: 7
 

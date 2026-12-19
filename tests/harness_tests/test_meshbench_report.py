@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -172,6 +173,36 @@ class MeshbenchReportTests(unittest.TestCase):
 		code, out = self.lab(self.full(("chain", FAIL_ASSERT))).run()
 		self.assertEqual(code, 0)
 		self.assertIn("MeshBench verdict: FAIL", out)
+
+	def attempts(self, *outcomes):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		root = Path(tmp.name)
+		collected = "tests/meshbench/test_relay.py::test_relay[chain]\n\n1 test collected\n"
+		for number, body in enumerate(outcomes, 1):
+			lab = self.lab(junit(body), collected=collected, evidence=("chain",))
+			shutil.copytree(lab.path, root / f"meshbench-results-{number}")
+		return root
+
+	def repeats(self, root, attempts):
+		buf = io.StringIO()
+		with contextlib.redirect_stdout(buf):
+			code = report.main([str(root), "--check", "--repeats", str(attempts)])
+		return code, buf.getvalue()
+
+	def test_repeats_count_passes_and_durations_per_case(self):
+		passed = case("test_relay", "test_relay[chain]")
+		code, out = self.repeats(self.attempts(passed, passed), 2)
+		self.assertEqual(code, 0)
+		self.assertIn("| test_relay.py::test_relay[chain] | 2/2 | — | 1 / 1 / 1 |", out)
+		code, out = self.repeats(self.attempts(passed, FAIL_ASSERT), 2)
+		self.assertEqual(code, 1)
+		self.assertIn("| test_relay.py::test_relay[chain] | 1/2 | functional failure: 1 |", out)
+
+	def test_repeats_fail_when_an_attempt_left_no_evidence(self):
+		code, out = self.repeats(self.attempts(case("test_relay", "test_relay[chain]")), 2)
+		self.assertEqual(code, 1)
+		self.assertIn("Attempts with evidence: 1 of 2", out)
 
 
 if __name__ == "__main__":

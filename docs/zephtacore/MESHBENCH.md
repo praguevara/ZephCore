@@ -175,7 +175,7 @@ not execute ZephtaCore.
 ### GitHub Actions
 
 [Host tests](../../.github/workflows/tests.yml) runs the `quick` host job on non-documentation PRs and pushes to master. The MeshBench jobs run **only on manual
-dispatch** (`workflow_dispatch`, optional `soak` input) until the suite is complete; see [MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md).
+dispatch** (`workflow_dispatch`, optional `soak` and `repeats` inputs) until the suite is complete; see [MESHBENCH_ROADMAP.md](MESHBENCH_ROADMAP.md).
 Every job runs on Ubuntu 24.04 x64; macOS is for local runs only. Each test job runs only its own files,
 writes its own `collected.txt`, JUnit and verdict, and uploads its own artifact. Every collected case
 belongs to exactly one profile:
@@ -185,7 +185,7 @@ belongs to exactly one profile:
 | relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 21 cases; `soak` is an expected skip unless requested |
 | bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The job is red. With the RTC fix below, `reset_rejoin` passes locally. The other multi-sweep cases need the engine on the firmware's radio; on it, `route_recovery` passes once it stops re-pinning links mid-run, `mesh_4bbs` passes with one pending sync reply per link and fails without it, `chain_3nodes` and `peer_revoke` stall for up to 15 min after one lost frame, and `window_32` needs about 5300 s at the 0.1 % airtime budget against its 3000 s limit (2026-12-19) |
 | esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 1 case |
-| official Meshtastic (no job) | Official Meshtastic 2.7.26 UF2 (`ZTC_MT_OFFICIAL_UF2`) and, for `relay`, the candidate repeater; [MESHTASTIC_OFFICIAL_SIM.md](MESHTASTIC_OFFICIAL_SIM.md) | `test_meshtastic_official.py`, 2 cases, local only |
+| official Meshtastic (`meshbench-mt-official`) | Official Meshtastic 2.7.26 UF2 (`ZTC_MT_OFFICIAL_UF2`) and, for `relay`, the candidate repeater; [MESHTASTIC_OFFICIAL_SIM.md](MESHTASTIC_OFFICIAL_SIM.md) | `test_meshtastic_official.py`, 2 cases |
 | bench (no job) | Physical nodes, [HIL_BENCH.md](HIL_BENCH.md) | `test_hil.py`, 2 cases |
 
 Publication in build.yml has no dependency on any of these jobs, so a red MeshBench run does not block a
@@ -206,8 +206,13 @@ when not requested). Each case is reported as one of:
 
 JUnit, the inventory and every `results/<case>` directory are uploaded even when a step fails, as
 meshbench-results, meshbench-bbs-results and meshbench-esp32s3-results (with the MCUboot and signed
-application images); the RAK4631 images are in meshbench-rak4631 and meshbench-rak4631-bbs. All are kept
-seven days.
+application images) and meshbench-mt-official-results; the RAK4631 images are in meshbench-rak4631 and meshbench-rak4631-bbs. All are kept
+seven days. Progress of the release test plan: [RELEASE_TEST_STATUS.md](RELEASE_TEST_STATUS.md).
+
+With `repeats`, the relay job runs on ten runners (`meshbench-results-1` to `-10`), and `meshbench-repeats` prints one
+row per case: attempts passed, other verdicts and the spread of durations (`report.py --repeats 10`). It fails unless
+all ten attempts left evidence and every case passed or was an expected skip in each. The other jobs run once. A run
+cancels the previous one of the same branch, so repeats go in one run.
 
 ### Reading the evidence
 
