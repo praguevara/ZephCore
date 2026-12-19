@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "BbsConfig.h"
 #include "BbsTypes.h"
 #include "../UTF8Helpers.h"
 
@@ -119,6 +120,36 @@ struct Fragments {
 		total = in[0];
 		received += part;
 		return received == total ? Part::Complete : Part::More;
+	}
+};
+
+struct Reply {
+	bool pending;
+	Op op;
+	uint64_t nonce;
+	size_t size;
+	uint8_t data[MAX_BODY];
+};
+
+// One reply slot per link: a peer has one request in flight, and the airtime budget can hold its reply back
+// while other peers ask. Due replies take turns.
+struct Replies {
+	Reply links[SYNC_LINKS];
+	unsigned next;
+
+	int due() const
+	{
+		for (unsigned i = 0; i < SYNC_LINKS; ++i) {
+			const unsigned link = (next + i) % SYNC_LINKS;
+			if (links[link].pending) return link;
+		}
+		return -1;
+	}
+
+	void done(unsigned link)
+	{
+		links[link].pending = false;
+		next = (link + 1) % SYNC_LINKS;
 	}
 };
 

@@ -68,6 +68,7 @@ La máquina de estados (`bbsSyncLoop` / `bbsSyncDeadline`) está diseñada para 
 | `SWEEP_MS` | `5 min` (`300 000 ms`) | Espera mínima entre comprobaciones `Summary` sobre un mismo enlace, tanto tras éxito como tras error. |
 | `DISCOVERY_MS` | `15 min` (`900 000 ms`) | Cadencia mínima entre envíos `Discover` en *flood* hacia una misma identidad remota. Los repetidores 1.19.1 (`filter`, activo por defecto) solo retransmiten uno por hora cuando 8 seguidos quedan sin respuesta durante 2 h o más, así que redescubrir a un par que vuelve tras una ausencia larga puede tardar hasta una hora a través de ellos; la primera respuesta lo normaliza. |
 | `TRANSIT_MS` | `30 s + 2 × airtime_max × 1000` | *Timeout* máximo esperando respuesta de un par. Al vencer, marca `peer timeout` y borra la ruta (`OUT_PATH_UNKNOWN`). |
+| Respuestas pendientes | una por enlace (`Replies`) | Las peticiones que llegan mientras `radio_due` retiene otra respuesta esperan su turno, por orden rotatorio entre enlaces y antes que los *pulls* propios. |
 | Prioridad de cola | `5` (mínima) | Solo transmite cuando `_mgr->getOutboundTotal() == 0` y `!_radio->isTxActive()`. |
 
 ### Impacto real del preset de radio

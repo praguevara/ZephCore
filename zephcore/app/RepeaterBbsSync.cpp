@@ -112,10 +112,11 @@ void RepeaterMesh::bbsSyncReset(bool load)
 		pull = {};
 		pull.link = -1;
 	}
-	_bbs_sync.reply.link = -1;
+	_bbs_sync.replies.next = 0;
 	_bbs_sync.next_link = 0;
 	for (unsigned i = 0; i < bbs::SYNC_LINKS; ++i) {
 		auto& link = _bbs_sync.links[i];
+		_bbs_sync.replies.links[i].pending = false;
 		link.board = 0;
 		link.path_len = OUT_PATH_UNKNOWN;
 		link.next = 0;
@@ -207,7 +208,6 @@ void RepeaterMesh::bbsSyncNextPost()
 void RepeaterMesh::bbsSyncLoop()
 {
 	if (!_prefs.bbs.sync_enabled) return;
-	auto& reply = _bbs_sync.reply;
 	const uint64_t now = k_uptime_get();
 	if (_bbs_sync.active >= 0 && now >= _bbs_sync.pulls[_bbs_sync.active].deadline) {
 		const auto& peer = _bbs_sync.links[_bbs_sync.active].id;
@@ -217,18 +217,17 @@ void RepeaterMesh::bbsSyncLoop()
 		bbsSyncFinish("peer timeout");
 	}
 	if (now < _bbs_sync.radio_due || _mgr->getOutboundTotal() || _radio->isTxActive()) return;
-	if (reply.link >= 0) {
-		const auto& target = _bbs_sync.links[reply.link];
-		if (!target.board || (reply.op != Discover && target.path_len == OUT_PATH_UNKNOWN)) {
-			reply.link = -1;
-			return;
-		}
-		if (!bbsSyncSend(reply.link, reply.op, true, reply.nonce, reply.data, reply.size)) {
+	const int due = _bbs_sync.replies.due();
+	if (due >= 0) {
+		const auto& reply = _bbs_sync.replies.links[due];
+		const auto& target = _bbs_sync.links[due];
+		_bbs_sync.replies.done(due);
+		if (!target.board || (reply.op != Discover && target.path_len == OUT_PATH_UNKNOWN)) return;
+		if (!bbsSyncSend(due, reply.op, true, reply.nonce, reply.data, reply.size)) {
 			_bbs_sync.error = "send";
 		} else if (_bbs_sync.error && strcmp(_bbs_sync.error, "send") == 0) {
 			_bbs_sync.error = nullptr;
 		}
-		reply.link = -1;
 		return;
 	}
 	if (_bbs_sync.active >= 0) return;
@@ -288,7 +287,7 @@ uint32_t RepeaterMesh::bbsSyncDeadline() const
 	const uint64_t now = k_uptime_get();
 	uint64_t due = UINT64_MAX;
 	if (_bbs_sync.active >= 0) due = _bbs_sync.pulls[_bbs_sync.active].deadline;
-	if (_bbs_sync.reply.link >= 0) {
+	if (_bbs_sync.replies.due() >= 0) {
 		if (_bbs_sync.radio_due < due) due = _bbs_sync.radio_due;
 	} else if (_bbs_sync.active < 0) {
 		for (const auto& link : _bbs_sync.links) {
@@ -342,9 +341,9 @@ void RepeaterMesh::bbsSyncReceive(const mesh::Identity& id, const uint8_t* secre
 void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64_t nonce,
 				  const uint8_t* data, size_t size)
 {
-	auto& reply = _bbs_sync.reply;
+	auto& reply = _bbs_sync.replies.links[index];
 	auto& link = _bbs_sync.links[index];
-	if (reply.link >= 0 || _bbs_sync.last_rx_nonce[index] == nonce) return;
+	if (reply.pending || _bbs_sync.last_rx_nonce[index] == nonce) return;
 	if (op != Discover && link.path_len == OUT_PATH_UNKNOWN) return;
 
 	size_t bytes = 0;
@@ -412,7 +411,7 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 	default:
 		return;
 	}
-	reply.link = index;
+	reply.pending = true;
 	reply.op = op;
 	reply.size = bytes;
 	reply.nonce = nonce;
