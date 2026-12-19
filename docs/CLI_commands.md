@@ -139,7 +139,7 @@ default`), the access list (admin).
 
 Floods, as upstream's sensor: an alert or a subscription push goes direct when the client's path is known and is
 flooded (in the default scope or the subscription's) when it is not; the periodic flood advert is off by default
-(`flood.advert.interval` 0, upstream's sensor value, where other roles default to 47 h). Admins get both alert permissions when first saved; `setperm` sets them (bit 6 =
+(`flood.advert.interval` 0, upstream's sensor value, where a room server defaults to 47 h and a repeater to 24 h). Admins get both alert permissions when first saved; `setperm` sets them (bit 6 =
 low-priority alerts, bit 7 = high-priority).
 
 ---
@@ -353,7 +353,7 @@ Drop rules and two limits on what the repeater accepts, MeshCore as `mc.fw.*` an
 | Command | Description |
 |---------|-------------|
 | `mc.fw.drop` / `mc.fw.drop <rule> on\|off\|1\|0` / `mc.fw.drop none` | Payload types of flood frames that are dropped. Rules: `advert`, `request` (request, response, anonymous request), `text`, `group` (group text and data), `ack` (ack, multipart), `path`, `trace`; control frames (neighbour discovery) are never dropped. `get` lists the rules on with the frames each dropped: `> advert 12 trace 0`, or `> none`. Direct frames are not covered. `advert` on stops the repeater learning neighbours from adverts. |
-| `mc.fw.gap` / `mc.fw.gap <0-255>` | Minutes between two adverts of one key that are kept; `0` no limit. A key's gap opens when an advert of it passes the signature check, so a forged advert cannot silence the real node. 48 keys are remembered; when the table is full the key written longest ago is forgotten, and its gap with it. A dropped advert does not refresh `neighbors`. |
+| `mc.fw.gap` / `mc.fw.gap <0-255>` | Minutes between two adverts of one key that are kept; `0` no limit. A key's gap opens when an advert of it passes the signature check, so a forged advert cannot silence the real node. 48 keys are remembered; when the table is full the key written longest ago is forgotten, and its gap with it. A dropped advert does not refresh `neighbors`. A zero-hop advert opens the gap too: with 198 or more, the flood adverts of a direct neighbour on the repeater defaults are never relayed. |
 | `mc.fw.rate` / `mc.fw.rate <0-255>` | Flood frames a minute accepted from one neighbouring repeater, named by the last hash of the path; `0` no limit. A 1-byte path hash (`path.hash.mode` 0) is counted too, but every repeater whose key starts with that byte shares the count, so a busy neighbour can use up another's allowance. 16 repeaters are counted; the one whose window was opened longest ago is forgotten when the table is full, and starts a new count if it comes back. |
 | `mc.fw.stats` | `> gap 3, rate 12, drop 5`: adverts dropped by the gap, frames dropped by the rate and frames dropped by the drop rules, since boot. |
 
@@ -772,8 +772,8 @@ four radio parameters together, since they are one interop-critical set.
 | `set flood.max <count>` | 0–64 | Maximum flood retransmit hops |
 | `set flood.max.unscoped <count>` | 0–64 | Hop limit for un-scoped floods only, including transport floods with code `0` (default 64 = same as flood.max); scoped/transport floods still use flood.max |
 | `set flood.max.advert <count>` | 0–64 | Hop limit for ADVERT floods only (default 8); curbs advert churn independent of flood.max |
-| `set flood.advert.interval <hours>` | `0` (off) or 3–168 | How often the repeater floods its own advertisement. `0` disables periodic flood adverts. With `advert.interval` also `0` the repeater is hidden: it stops answering node discovery requests (`discover.neighbors`, the app's discover) as well. A negative value is refused. |
-| `set advert.interval <mins>` | `0` (off) or min–240 | How often the repeater sends local (zero-hop) advertisements. `0` — the default — disables them. Stored halved (the pref holds minutes/2), so odd values round down. A negative value is refused. |
+| `set flood.advert.interval <hours>` | `0` (off) or 3–168 | How often the node floods its own advertisement: default 24 on a repeater, 47 on a room server, 0 on a sensor. A repeater sends each one up to 10 % earlier or later. `0` disables periodic flood adverts. With `advert.interval` also `0` the repeater is hidden: it stops answering node discovery requests (`discover.neighbors`, the app's discover) as well. A negative value is refused. |
+| `set advert.interval <mins>` | `0` (off) or 60–240 | How often the node sends local (zero-hop) advertisements: default 180 on a repeater, `0` on the other roles. A repeater sends each one up to 10 % earlier or later. `0` disables them. A repeater updated from older firmware keeps its stored value (usually `0`); `default` adopts the new one, here and in `flood.advert.interval` (ztc ADR 0048). Stored halved (the pref holds minutes/2), so odd values round down. A negative value is refused. |
 | `set advert.loc <none\|share\|prefs>` | default **prefs** | Location in adverts: `none` leaves it out, `share` sends the live GPS position, `prefs` the stored `lat`/`lon`. The same setting as `gps advert <policy>`, available on every board (upstream `bed72861`); `Error, invalid policy` for anything else. Persisted. |
 | `set allow.read.only <on\|off>` | | *(room server only)* Allow or deny read-only client connections |
 | `set guest.password <pwd>` | | Set guest access password. One equal to the admin or read-only password is refused: `Error, must differ from admin and ro passwords` |

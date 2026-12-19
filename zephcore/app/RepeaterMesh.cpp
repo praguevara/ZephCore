@@ -5,6 +5,7 @@
 #include <mesh/Utils.h>
 #include <Serial.h>
 #include <helpers/AdvertDataHelpers.h>
+#include <helpers/AdvertJitter.h>  // ZTC
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/MeshcoreJson.h>
 #include <adapters/radio/LoRaRadio.h>
@@ -1648,7 +1649,7 @@ void RepeaterMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
 
 void RepeaterMesh::updateAdvertTimer() {
   if (_prefs.advert_interval > 0) { // schedule local advert timer
-    next_local_advert = futureMillis(((uint32_t)_prefs.advert_interval) * 2 * 60 * 1000);
+    next_local_advert = futureMillis(ztc::advertDelayMs(((uint32_t)_prefs.advert_interval) * 2 * 60 * 1000, *getRNG()));  // ZTC: jitter
   } else {
     next_local_advert = 0; // stop the timer
   }
@@ -1656,7 +1657,7 @@ void RepeaterMesh::updateAdvertTimer() {
 
 void RepeaterMesh::updateFloodAdvertTimer() {
   if (_prefs.flood_advert_interval > 0) { // schedule flood advert timer
-    next_flood_advert = futureMillis(((uint32_t)_prefs.flood_advert_interval) * 60 * 60 * 1000);
+    next_flood_advert = futureMillis(ztc::advertDelayMs(((uint32_t)_prefs.flood_advert_interval) * 60 * 60 * 1000, *getRNG()));  // ZTC: jitter
   } else {
     next_flood_advert = 0; // stop the timer
   }
@@ -2138,8 +2139,7 @@ uint32_t RepeaterMesh::msUntilNextMaintenance() {
   uint32_t now = (uint32_t)_ms->getMillis();
   uint32_t next = mesh::Mesh::msUntilNextMaintenance();
 
-  /* Advert timers.  0 means "disabled" for both — flood defaults to 47 h,
-   * periodic local advert is off unless configured. */
+  /* Advert timers.  0 means "disabled" for both. */
   if (next_flood_advert) {
     next = mesh::maintenanceSooner(next, mesh::maintenanceUntil(now, next_flood_advert));
   }

@@ -64,6 +64,8 @@ The low-battery power-off goes through `zephcore_power_off_low_battery()`, which
 The observer (upstream's loop, maintenance on every pass) posts one maintenance wake before its event loop, so the first
 noise-floor and AGC pass does not wait for the first packet, CLI line, MQTT connect or the 300 s status timer.
 
+**Periodic adverts** ([ztc ADR 0048](../adr/ztc/0048-repeater-advert-intervals.md)): the repeater role defaults to a zero-hop advert every 180 min and a flood every 24 h (`initNodePrefs()`; the other roles keep upstream's 0 and 47 h). Each deadline is the interval ±10 % (`ztc::advertDelayMs`, `helpers/AdvertJitter.h`, host tested).
+
 ## 6.6 CommonCLI commands
 
 A `set` whose `prefs.json` write fails replaces its `OK` with the not-saved error of §7.2.
