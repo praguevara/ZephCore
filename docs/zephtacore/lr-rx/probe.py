@@ -8,9 +8,9 @@ import time
 import serial
 
 
-def ask(port, command):
+def ask(port, command, timeout=4):
     port.write((command + "\r").encode())
-    deadline = time.monotonic() + 4
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         line = port.readline()
         if b"  -> " in line:

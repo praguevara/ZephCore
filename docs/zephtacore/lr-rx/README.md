@@ -77,3 +77,7 @@ Serie independiente de las 32/32 iniciales. Se mantuvo la imagen D5, SF7, BW 62,
 Al reconectar, el contador de escrituras seguía en 4121, con 54 coincidencias. Las dos sondas no movieron ninguno. Falló la siguiente consulta de modo por USB y se detuvo la serie. Las lecturas posteriores confirmaron los mismos contadores. El modo 2 registra el último comando aceptado, sin garantizar que siga escuchando. Se desconoce la causa de la interrupción. Para distinguir una IRQ ausente de un bloqueo del host hay que capturar DIO1, BUSY y NSS durante el fallo antes de intervenir.
 
 Entre las dos últimas tandas enviamos cuatro textos privados desde la T1000‑E al M1 en orden M T M T. Los dos MeshCore directos coincidieron en MAC, contenido y tiempo. En ambas ventanas Meshtastic el contador heard del M1 aumentó en dos y hubo aviso 0x83. Con tráfico ambiental y sin leer la cola del usuario, el contenido Meshtastic queda sin verificar. Se retiraron los canales temporales de ambos nodos. La sonda 126 de la vuelta a RX no coincidió pese a dos intentos de cambio de palabra en esa ventana. El último registro fue `RX 2 45502 3235 43 128 61 4155`, con cero reinicios por timeout. D5 sigue siendo experimental.
+
+## Investigación de estabilidad
+
+El [análisis del bloqueo de BUSY](STABILITY.md) separa pérdidas aisladas de un parón persistente y recoge las pruebas de muestreo de ruido. La imagen de diagnóstico extendida usa receiver-stability.patch en lugar de receiver.patch. Los experimentos de esta sección se mantienen fuera del firmware de producción.

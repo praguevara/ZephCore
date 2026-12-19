@@ -67,3 +67,5 @@ El build Companion dual de T1000‑E pasó de 443 380 a 444 276 bytes de flash y
 En SX126x se mantienen las palabras nativas 0x1424 y 0x24B4 al transmitir. Aplicar una segunda escritura temporizada como en LR añadiría una IRQ y trabajo de SPI sin evidencia de mejora en esta familia. Las pruebas de helpers no miden sensibilidad, consumo ni tasa de pérdidas en la red.
 
 El [seguimiento tras uso prolongado](lr-rx/README.md#seguimiento-tras-uso-prolongado-y-tx-local) registró 7/10 coincidencias adicionales a 35 ms, incluidas dos pérdidas consecutivas al reconectar. Las 32/32 iniciales no garantizan estabilidad a largo plazo.
+
+En las siguientes sesiones se capturó un bloqueo persistente de BUSY en la transición a standby al medir ruido. Véanse la [traza del primer fallo y los controles de estabilidad](lr-rx/STABILITY.md). Las pérdidas aisladas del canal y el bloqueo persistente se contabilizan por separado.
