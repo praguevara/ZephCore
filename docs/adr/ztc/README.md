@@ -35,3 +35,4 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0041](0041-bbs-shared-withdrawal.md) | Propagate shared post withdrawals from their origin |
 | [0043](0043-radio-firmware-update.md) | Point-to-point firmware update over the radio for nRF52 repeaters (proposed) |
 | [0044](0044-lbt-window-floor-16-slots.md) | LBT slot window of forwards and busy-channel retries starts at 16 slots, not 10 (upstream #137) |
+| [0048](0048-repeater-advert-intervals.md) | Repeater advert defaults: zero-hop every 3 h, flood every 24 h, ±10 % jitter |

@@ -539,6 +539,10 @@ static inline void initNodePrefs(NodePrefs* prefs) {
 	prefs->disable_fwd = 0;
 	prefs->advert_interval = 0;       // 0 = periodic local advert off; else minutes = value * 2
 	prefs->flood_advert_interval = 47;  // hours
+#ifdef CONFIG_ZEPHCORE_ROLE_REPEATER  /* ZTC: keeps its neighbours' tables filled (ztc ADR 0048) */
+	prefs->advert_interval = 180 / 2;    // 3 h
+	prefs->flood_advert_interval = 24;
+#endif
 	prefs->rx_delay_base = 0.0f;
 	/* Unused (reactive backoff retired); 0.2 is the old default, so firmware
 	 * from before the retirement gets its default after a downgrade. */
