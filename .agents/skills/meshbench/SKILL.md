@@ -168,6 +168,13 @@ Known causes, 2026-12:
 - **An engine `rx` is not a firmware reception.** virtual-sx1262 drops a frame if the chip is not back in RX
   within about 50 ms of its end; a slow firmware misses it. Compare with `stats-packets` counters;
   `node.radio` returns no chip counters for Renode nodes.
+- **Engine radio differs from the chip's.** The engine takes airtime and `TxDone` from the node's project radio
+  (default `EU/UK (Narrow)`, SF8 CR 4/8), not from what the firmware sets (MeshBench/meshbench#830). If it exceeds
+  2 x the firmware's airtime + 100 ms the Zephyr driver aborts the TX and the node's own frames overlap. Use
+  `tests/meshbench/radio_profile.py`: `apply_engine()` after placing every node (before, `radio.preset` answers
+  `nodes: 0`), `tempradio()` on Zephyr repeaters, `set radio` + `reboot` on official ones. `ZTC_RADIO_PRESET`
+  selects the preset (default `Portugal 868`). Check `results/<case>/radio.json` and the `ms on air` of each event
+  before comparing timings. It does not explain slot ties or an official node that counts no reception.
 - **CAD is modelled** (virtual-sx1262 `src/cad.cpp`): two nodes in different LBT slots do not collide,
   two in the same slot do.
 - **Forward slot ties are real.** Two repeaters that hear the same flood and draw the same LBT slot collide
