@@ -28,8 +28,23 @@ node.radio NodeA: assumed bandwidth_hz 62500, spreading_factor 8, coding_rate 4
 ```
 
 1262 ms is the airtime of 130 bytes at SF8/62.5 kHz/CR 4/8 with the 32-symbol preamble (`dsp.AirtimeMillis`).
-At the node's real settings it is 59 ms by the same formula, so the second advert starts 230 ms later on a free channel. The
-engine still counts the first one on air and drops the second one at NodeB.
+At the node's real settings it is 59 ms by the same formula.
+
+The chip stays in transmit until the engine sends `TxDone`, here after 1262 ms. The Zephyr driver programs
+`SetTx` with a timeout of twice its own airtime plus 100 ms (`lora_radio.c`), 218 ms here, and virtual-sx1262
+honours it. So the chip reports a timeout, the firmware counts the packet as not sent and starts the next one
+230 ms after the first, while the engine still counts the first one on air and drops the second at NodeB.
+
+Control: the same probe with the scenario radio at 500 kHz/SF7/CR 4/5 (project saved, node radios edited in
+the JSON, project reopened):
+
+```
+57890 tx NodeA       130 bytes, 59 ms on air
+57949 rx NodeA->NodeB first time this node heard the message
+58000 tx NodeB       132 bytes, 61 ms on air
+58160 tx NodeA       130 bytes, 59 ms on air
+58219 rx NodeA->NodeB already had this message
+```
 
 ## Effect on ZephtaCore
 
@@ -54,6 +69,6 @@ transmitter's own modem settings").
 ## Options
 
 1. MeshBench uses the emulated chip's modulation for airtime and `sameChannel`.
-2. Until then, the tests keep the firmware's radio equal to the scenario's: move the scenario with
-   `radio.preset` (no community preset is 500 kHz/SF7), or set `tempradio` to the scenario's settings, and
-   check `node.radio` once the reply has arrived.
+2. Until then, the tests set the scenario radio to the firmware's, by editing the saved project as in the
+   control (no `radio.preset` is 500 kHz/SF7). Moving the firmware to 62.5 kHz instead does not work for BBS sync:
+   its 0.1 % airtime budget then spaces 54-byte frames 640 s apart.
