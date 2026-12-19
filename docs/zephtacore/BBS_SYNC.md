@@ -65,11 +65,43 @@ La máquina de estados (`bbsSyncLoop` / `bbsSyncDeadline`) está diseñada para 
 | Parámetro | Valor en código | Comportamiento |
 |---|---|---|
 | `AIRTIME_SCALE` | `1000` (**0,1 %** de aire) | Tras cada trama enviada, bloquea el siguiente envío de sincronización durante `airtime × 1000` (`radio_due`). |
-| `SWEEP_MS` | `5 min` (`300 000 ms`) | Espera mínima entre comprobaciones `Summary` sobre un mismo enlace, tanto tras éxito como tras error. |
-| `DISCOVERY_MS` | `15 min` (`900 000 ms`) | Cadencia mínima entre envíos `Discover` en *flood* hacia una misma identidad remota. Los repetidores 1.19.1 (`filter`, activo por defecto) solo retransmiten uno por hora cuando 8 seguidos quedan sin respuesta durante 2 h o más, así que redescubrir a un par que vuelve tras una ausencia larga puede tardar hasta una hora a través de ellos; la primera respuesta lo normaliza. |
+| `mc.bbs.sync.interval` | `180 min` (15 a 1440) | Espera entre rondas de un mismo enlace, contada desde el final de la anterior, tanto tras éxito como tras error o aplazamiento. Varía al azar un ±10 % (`windowMs()`: de 2 h 42 min a 3 h 18 min), como los anuncios del repetidor, para que dos nodos que no se oyen no coincidan ronda tras ronda. |
+| `START_MS` + `START_SPREAD_MS` | de 1 a 5 min | Espera de la primera ronda tras activar el BBS, la sincronización o cambiar un enlace. El primer minuto llena la medida del canal. |
+| `BUSY_PERCENT` | `10 %` | Si el aire propio más el recibido (MeshCore y Meshtastic) del último minuto llega a este valor, la ronda no empieza y espera a su siguiente ventana. No afecta a las respuestas ni a una ronda en curso. |
+| Descubrimiento | una ventana | Como mucho un `Discover` en *flood* por ventana hacia una misma identidad remota, aunque tenga varios enlaces. Los repetidores 1.19.1 (`filter`, activo por defecto) solo retransmiten uno por hora cuando 8 seguidos quedan sin respuesta durante 2 h o más: con el intervalo por defecto no llega a notarse, con uno de 15 min sí. |
 | `TRANSIT_MS` | `30 s + 2 × airtime_max × 1000` | *Timeout* máximo esperando respuesta de un par. Al vencer, marca `peer timeout` y borra la ruta (`OUT_PATH_UNKNOWN`). |
 | Respuestas pendientes | una por enlace (`Replies`) | Las peticiones que llegan mientras `radio_due` retiene otra respuesta esperan su turno, por orden rotatorio entre enlaces y antes que los *pulls* propios. |
 | Prioridad de cola | `5` (mínima) | Solo transmite cuando `_mgr->getOutboundTotal() == 0` y `!_radio->isTxActive()`. |
+
+### Canal ocupado
+
+La medida es `mt::ChannelUtil`, la misma que usa el NodeInfo de Meshtastic, alimentada con `getTotalAirTime() + getReceiveAirTime()`. Solo cuenta las tramas que la radio decodifica; en una compilación sin Meshtastic, el tráfico Meshtastic no se ve. En un canal siempre ocupado los tablones **no se sincronizan** y no se fuerza el envío: `mc.bbs.sync.status` muestra `error=channel busy` y `deferred` crece. La elección del umbral está en la [ztc ADR 0047](../adr/ztc/0047-bbs-sync-low-priority.md).
+
+### Cuánto tarda una publicación
+
+Valores calculados con el intervalo por defecto, un salto entre BBS, ruta ya conocida, una publicación y el resto del presupuesto libre:
+
+| | SF7/62.5 CR 4/6 | SF8/62.5 CR 4/8 |
+|---|---:|---:|
+| Desde que empieza la ronda del par que la recibe | ~15 min | ~34 min |
+| Normal (media) | ~1 h 45 min | ~2 h 5 min |
+| Peor caso sin fallos | ~3 h 33 min | ~3 h 52 min |
+| Cada ronda aplazada por canal | + 2 h 42 min a 3 h 18 min | igual |
+| Cada ronda con una trama perdida (incluye el *timeout*) | + 3 h 16 min a 3 h 52 min | + 4 h a 4 h 36 min |
+
+En una cadena A–B–C los tiempos se suman por salto. Con el canal siempre ocupado no hay peor caso: no llega. Antes, con rondas cada 5 min, el salto normal era de unos 15–20 min en SF7. Una ventana completa de 32 publicaciones necesita unas 8 h en SF7 por el presupuesto del 0,1 %, igual que antes.
+
+### Aire en reposo
+
+Por nodo y día, con un par y nada que transferir (cada nodo envía un `Summary` y responde al del otro):
+
+| | Antes | Ahora |
+|---|---:|---:|
+| SF7/62.5 CR 4/6 | 86,4 s (0,1 %, el presupuesto entero) | 5,1 s (0,006 %) |
+| SF8/62.5 CR 4/8 | 86,4 s (0,1 %, el presupuesto entero) | 11,3 s (0,013 %) |
+| *Floods* hacia un par ausente | 96 | 8 |
+
+Cada *flood* lo repite además toda la malla.
 
 ### Impacto real del preset de radio
 
@@ -92,12 +124,14 @@ Referencia completa en [CLI_commands.md](../CLI_commands.md):
 - `mc.bbs.sync.peer.remove <num-tablón> <clave-64-hex>`: revoca el enlace con ese par.
 - `mc.bbs.sync.peer <slot>`: muestra el enlace configurado en una ranura (`1..4`).
 - `mc.bbs.sync.enable [on|off]`: activa o pausa la sincronización.
-- `mc.bbs.sync.status`: muestra estado (`sync=on|off`, `peers`, último `ok`, último `error`, tramas `tx`, `air` acumulado y escrituras `disk`).
+- `mc.bbs.sync.interval [15-1440]`: minutos entre rondas de un enlace (por defecto `180`). Cambiarlo reinicia las rondas.
+- `mc.bbs.sync.status`: muestra estado (`sync=on|off`, `peers`, último `ok`, último `error`, tramas `tx`, `air` acumulado, tablones ilegibles `disk` y rondas aplazadas por canal ocupado `deferred`). `error=channel busy` indica que la última ronda se aplazó.
 
 ---
 
 ## 6. Notas operativas y hallazgos de laboratorio
 
-- **Reinicio de estado en `bbsSyncReset()`:** tras `mc.bbs.reset confirm` o `mc.bbs.sync.enable on`, `bbsSyncReset()` limpia `link.next = 0`, `link.discover_after = 0` y `link.path_len = OUT_PATH_UNKNOWN` para poder redescubrir la ruta inmediatamente sin arrastrar el *cooldown* de `15 min` (`DISCOVERY_MS`) de la sesión anterior.
+- **Reinicio de estado en `bbsSyncReset()`:** tras `mc.bbs.reset confirm`, `mc.bbs.sync.enable on` o un cambio de enlaces o de intervalo se olvidan las rutas y las esperas de la sesión anterior, y la primera ronda empieza entre 1 y 5 min después.
 - **Promoción de `Discover` al recibir `Discover` del par:** si un nodo tiene un *pull* activo en `op == Discover` hacia una identidad y recibe entretanto un `Discover` desde esa misma identidad, aprende la ruta inversa y promueve su *pull* pendiente directamente a `Summary` (`RepeaterBbsSync.cpp:370-377`), evitando esperar `peer timeout` cuando el `Discover` inicial se perdió (por ejemplo al arrancar un par después que el otro).
+- **Choque en el descubrimiento:** la respuesta `Route` sale sin retardo, a la vez que los vecinos del que pregunta reenvían el mismo *flood*. Si esos vecinos no oyen al par, ambas tramas pueden chocar en el nodo que pregunta (visto en MeshBench, `bbs_sync_peer_revoke`, 2026-12-19). La ronda se pierde y se reintenta en la siguiente ventana. Mientras ese nodo no aprende la ruta tampoco responde al `Summary` del par.
 - **Estado `error=send` transitorio:** cuando una respuesta `reply` intenta enviarse antes de disponer de una ruta directa válida (o si la cola/datagrama falla en ese tick), `mc.bbs.sync.status` puede mostrar `error=send` hasta el siguiente ciclo completado con éxito.

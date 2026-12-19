@@ -6,6 +6,7 @@
 
 #include "BbsConfig.h"
 #include "BbsTypes.h"
+#include "../AdvertJitter.h"
 #include "../UTF8Helpers.h"
 
 namespace bbs::sync {
@@ -150,6 +151,42 @@ struct Replies {
 	{
 		links[link].pending = false;
 		next = (link + 1) % SYNC_LINKS;
+	}
+};
+
+// Own plus heard airtime over the last minute from which no round starts.
+constexpr uint32_t BUSY_PERCENT = 10;
+// First round after a start: one full minute of channel history, then spread over four.
+constexpr uint32_t START_MS = 60 * 1000;
+constexpr uint32_t START_SPREAD_MS = 4 * 60 * 1000;
+
+inline uint32_t startMs(mesh::RNG& rng)
+{
+	return START_MS + rng.nextInt(0, START_SPREAD_MS);
+}
+
+// Time to the next round of a link, and to the next discovery of a peer.
+inline uint32_t windowMs(uint16_t interval_min, mesh::RNG& rng)
+{
+	return ztc::advertDelayMs(interval_min * 60000U, rng);
+}
+
+enum class Turn { Wait, Defer, Go };
+
+// When a link may send. Only the start of a round looks at the channel.
+struct Timing {
+	uint64_t next;
+	uint64_t discover_after; // shared by every link to the same peer
+
+	uint64_t ready(bool routed) const
+	{
+		return routed || next > discover_after ? next : discover_after;
+	}
+
+	Turn turn(uint64_t now, bool routed, bool in_round, bool busy) const
+	{
+		if (now < ready(routed)) return Turn::Wait;
+		return busy && !in_round ? Turn::Defer : Turn::Go;
 	}
 };
 

@@ -399,7 +399,8 @@ the BBS's existing board slots. In this example, A and B have their native BBS e
 2. On B, run `mc.bbs.sync.board.join <shared-id> Radio Club`. Keep the local board numbers returned by both nodes.
 3. Run `mc.bbs.sync.key` on both nodes and exchange the full keys between SysOps. On each node run
    `mc.bbs.sync.peer.add <local-board-number> <other-bbs-key>`.
-4. Run `mc.bbs.sync.enable on` on both. Use `mc.bbs.sync.status` to check the exchange. A site may configure up
+4. Run `mc.bbs.sync.enable on` on both. The first round starts 1 to 5 minutes later, the next ones every three
+   hours (`mc.bbs.sync.interval`) if the channel is quiet. Use `mc.bbs.sync.status` to check the exchange. A site may configure up
    to four peer-board links. If another site joins through B, authorize it on B and authorize B on that site.
 
 Shared posts must be valid UTF-8. At startup, a shared board removes records from older firmware that have
@@ -422,4 +423,4 @@ it and compare the retained posts across the three boards. Check local hiding on
 the nodes converge. Record `mc.bbs.sync.status` before and after the exchange, and compare the response latency
 of an ordinary BBS read with and without a backlog. Use the same radio preset for both measurements.
 
-Para el detalle del protocolo binario `ZS` v1, claves, HMAC, reglas de tiempo de aire (`AIRTIME_SCALE`, `SWEEP_MS`, `DISCOVERY_MS`) y hallazgos operativos, ver [BBS_SYNC.md](BBS_SYNC.md).
+Para el detalle del protocolo binario `ZS` v1, claves, HMAC, reglas de tiempo de aire (`AIRTIME_SCALE`, `mc.bbs.sync.interval`, canal ocupado) y hallazgos operativos, ver [BBS_SYNC.md](BBS_SYNC.md).

@@ -15,6 +15,7 @@
 #include "bbs/BbsLocation.h"
 #include "bbs/BbsText.h"
 #include "bbs/BbsSync.h"
+#include "meshtastic/MtNodeInfo.h"
 #include "PrefsJson.h"
 #include "ZCommand.h"
 #include <mesh/Mesh.h>
@@ -653,6 +654,8 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	src.bbs.announce = bbs::ANNOUNCE_DAILY;
 	CHECK(src.bbs.sync_enabled == 0);
 	src.bbs.sync_enabled = 1;
+	CHECK(src.bbs.sync_interval_min == 180);
+	src.bbs.sync_interval_min = 15;
 	strcpy(src.bbs.publication, "0123456789abcdef0123456789abcdef");
 	memset(src.bbs.sync_links[0], 'b', bbs::SYNC_LINK_HEX);
 	src.bbs.access = bbs::ACCESS_PRIVATE;
@@ -669,6 +672,12 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	CHECK(dst.bbs.enabled == 1);
 	CHECK(dst.bbs.announce == bbs::ANNOUNCE_DAILY);
 	CHECK(dst.bbs.sync_enabled == 1);
+	CHECK(dst.bbs.sync_interval_min == 15);
+	for (uint16_t bad : {0, 14, 1441}) {
+		dst.bbs.sync_interval_min = bad;
+		bbs::sanitize(dst.bbs);
+		CHECK(dst.bbs.sync_interval_min == 180);
+	}
 	CHECK(strcmp(dst.bbs.publication, "0123456789abcdef0123456789abcdef") == 0);
 	CHECK(strlen(dst.bbs.sync_links[0]) == bbs::SYNC_LINK_HEX);
 	CHECK(strcmp(dst.bbs.sync_links[0], src.bbs.sync_links[0]) == 0);
@@ -3618,6 +3627,116 @@ TEST(bbs_sync_replies, "ZTC-BBS-SYNC-007", "A peer's request waits while another
 	CHECK(replies.due() == 0 && replies.links[0].nonce == 12);
 	replies.done(0);
 	CHECK(replies.due() == -1);
+}
+
+namespace {
+
+constexpr uint64_t SYNC_INTERVAL = bbs::SYNC_INTERVAL_DEFAULT * 60000ULL;
+constexpr uint64_t SYNC_WINDOW_MIN = SYNC_INTERVAL * 9 / 10;
+constexpr uint64_t SYNC_WINDOW_MAX = SYNC_INTERVAL * 11 / 10;
+
+class SyncRandom : public mesh::RNG {
+public:
+	explicit SyncRandom(uint32_t seed) : state(seed) {}
+	void random(uint8_t *out, size_t size) override
+	{
+		for (size_t i = 0; i < size; ++i) {
+			state = state * 1664525 + 1013904223;
+			out[i] = state >> 24;
+		}
+	}
+
+private:
+	uint32_t state;
+};
+
+} // namespace
+
+TEST(bbs_sync_window, "ZTC-BBS-SYNC-008", "Rounds keep the interval and two hidden nodes that start together drift apart")
+{
+	using namespace bbs::sync;
+	SyncRandom a{1}, b{2};
+	for (int i = 0; i < 1000; ++i) {
+		const uint32_t start = startMs(a);
+		const uint32_t window = windowMs(180, a);
+		CHECK(start >= 60000 && start < 300000);
+		CHECK(window >= SYNC_WINDOW_MIN && window <= SYNC_WINDOW_MAX);
+	}
+	uint64_t at_a = 0, at_b = 0; // a power cut restarted both
+	int together = 0, in_a_row = 0, worst = 0;
+	for (int round = 0; round < 1000; ++round) {
+		const uint64_t apart = at_a > at_b ? at_a - at_b : at_b - at_a;
+		in_a_row = apart < 1000 ? in_a_row + 1 : 0;
+		if (in_a_row) ++together;
+		if (in_a_row > worst) worst = in_a_row;
+		at_a += windowMs(180, a);
+		at_b += windowMs(180, b);
+	}
+	CHECK(together <= 5 && worst <= 1); // the first round, and chance
+}
+
+TEST(bbs_sync_defers, "ZTC-BBS-SYNC-009", "A busy channel puts every round off one window and never stops one under way")
+{
+	using namespace bbs::sync;
+	SyncRandom random{3};
+	mt::ChannelUtil util;
+	Timing timing{startMs(random), 0};
+	uint32_t airtime = 0;
+	int deferred = 0;
+	uint64_t last = 0, quiet = 0, started = 0;
+	// One second steps: 12% busy for two days, then 5%.
+	for (uint64_t now = 0; !started && now < 4 * 86400000ULL; now += 1000) {
+		const bool loaded = now < 2 * 86400000ULL;
+		if (!loaded && !quiet) quiet = now;
+		airtime += loaded ? 120 : 50;
+		util.note(now, airtime);
+		const bool busy = !util.below(now, BUSY_PERCENT);
+		CHECK(timing.turn(timing.next, true, true, busy) == Turn::Go);
+		switch (timing.turn(now, true, false, busy)) {
+		case Turn::Wait:
+			break;
+		case Turn::Defer:
+			CHECK(loaded && (!last || now - last >= SYNC_WINDOW_MIN));
+			last = now;
+			++deferred;
+			timing.next = now + windowMs(180, random);
+			break;
+		case Turn::Go:
+			started = now;
+		}
+	}
+	CHECK(deferred >= 14 && deferred <= 18);
+	CHECK(started >= quiet && started - quiet <= SYNC_WINDOW_MAX + 1000);
+}
+
+TEST(bbs_sync_absent_peer, "ZTC-BBS-SYNC-010", "Two links to an absent peer flood one discovery per window")
+{
+	using namespace bbs::sync;
+	constexpr uint64_t TIMEOUT = 10 * 60000;
+	SyncRandom random{4};
+	Timing links[2] = {{startMs(random), 0}, {startMs(random), 0}};
+	std::vector<uint64_t> floods;
+	int active = -1;
+	uint64_t deadline = 0;
+	for (uint64_t now = 0; now < 7 * 86400000ULL; now += 1000) {
+		if (active >= 0) {
+			if (now < deadline) continue;
+			links[active].next = now + windowMs(180, random);
+			active = -1;
+		}
+		for (int i = 0; i < 2 && active < 0; ++i) {
+			if (links[i].turn(now, false, false, false) != Turn::Go) continue;
+			const uint64_t again = now + windowMs(180, random);
+			for (auto& link : links) link.discover_after = again;
+			floods.push_back(now);
+			active = i;
+			deadline = now + TIMEOUT;
+		}
+	}
+	CHECK(floods.size() >= 48 && floods.size() <= 63);
+	for (size_t i = 1; i < floods.size(); ++i) CHECK(floods[i] - floods[i - 1] >= SYNC_WINDOW_MIN);
+	// A known route does not wait for the discovery window.
+	CHECK(Timing({5, 900}).ready(true) == 5 && Timing({5, 900}).ready(false) == 900);
 }
 
 TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")

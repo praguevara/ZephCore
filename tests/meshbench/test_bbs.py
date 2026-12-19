@@ -214,6 +214,19 @@ def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
 
 
+# The shortest interval the CLI takes. A round starts at most SYNC_START_S after enabling, and the next one
+# at most SYNC_WINDOW_S after the last ended (helpers/bbs/BbsSync.h). One round takes up to SYNC_ROUND_S here.
+SYNC_INTERVAL_MIN = 15
+SYNC_START_S = 300
+SYNC_WINDOW_S = SYNC_INTERVAL_MIN * 66
+SYNC_ROUND_S = 400
+
+
+def _enable_sync(peers, nodes, name):
+	_command(peers, nodes, name, f"mc.bbs.sync.interval {SYNC_INTERVAL_MIN}", f"OK - interval={SYNC_INTERVAL_MIN} min")
+	_command(peers, nodes, name, "mc.bbs.sync.enable on", "OK - sync on")
+
+
 def _enable_bbs(peers, nodes, name):
 	log = nodes / name / "console.log"
 	start = len(log.read_text(errors="replace"))
@@ -250,35 +263,34 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 		_command(peers, nodes, "NodeA", f"mc.bbs.sync.peer.add {bid_a} {key_b}", "OK - peer added")
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {key_a}", "OK - peer added")
 		if not test_reset_rejoin:
-			# Publish both posts before enabling sync so bidirectional convergence finishes
-			# within the first sweep (< 512 s simulated time, before Renode's 24-bit RTC1 wrap).
+			# Publish both posts before enabling sync, so both directions converge in the first round.
 			_command(peers, nodes, "NodeA", "mc.bbs.post " + bid_a + " From A1", "OK - post")
 			_command(peers, nodes, "NodeB", f"mc.bbs.post {bid_b} From B2", "OK - post")
-			_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
-			_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+			_enable_sync(peers, nodes, "NodeA")
+			_enable_sync(peers, nodes, "NodeB")
 
 			_sim_advance(wb, 240)
 			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
-				step_s=45, max_sim_s=200, desc="NodeB converges to 2 posts")
+				step_s=45, max_sim_s=SYNC_START_S + SYNC_ROUND_S, desc="NodeB converges to 2 posts")
 			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeA") == 2,
-				step_s=45, max_sim_s=200, desc="NodeA converges to 2 posts")
+				step_s=45, max_sim_s=SYNC_ROUND_S, desc="NodeA converges to 2 posts")
 			_command(peers, nodes, "NodeA", "mc.bbs.sync.status", "error=-")
 			_command(peers, nodes, "NodeB", "mc.bbs.sync.status", "error=-")
 			return
 
-		_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
-		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+		_enable_sync(peers, nodes, "NodeA")
+		_enable_sync(peers, nodes, "NodeB")
 		_command(peers, nodes, "NodeA", "mc.bbs.post " + bid_a + " From A1", "OK - post")
 
 		_sim_advance(wb, 240)
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 1,
-			step_s=60, max_sim_s=360, desc="NodeB receives post 1 from NodeA")
+			step_s=60, max_sim_s=SYNC_START_S + SYNC_ROUND_S, desc="NodeB receives post 1 from NodeA")
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.status", "error=-")
 
 		_command(peers, nodes, "NodeB", f"mc.bbs.post {bid_b} From B2", "OK - post")
 		_sim_advance(wb, 300)
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeA") == 2,
-			step_s=60, max_sim_s=360, desc="NodeA converges to 2 posts")
+			step_s=60, max_sim_s=SYNC_WINDOW_S + SYNC_ROUND_S, desc="NodeA converges to 2 posts")
 
 		if test_reset_rejoin:
 			_command(peers, nodes, "NodeB", "mc.bbs.reset confirm", "reset")
@@ -288,16 +300,16 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 			assert key_b2 == key_b
 			new_bid_b, _ = _parse_board_add(_command(peers, nodes, "NodeB", f"mc.bbs.sync.board.join {shared_id} MeshLab", "OK - board"))
 			_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {new_bid_b} {key_a}", "OK - peer added")
-			_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+			_enable_sync(peers, nodes, "NodeB")
 
 			_sim_advance(wb, 300)
 			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
-				step_s=60, max_sim_s=600, desc="NodeB recovers 2 posts after reset (R06)")
+				step_s=60, max_sim_s=SYNC_START_S + SYNC_ROUND_S, desc="NodeB recovers 2 posts after reset (R06)")
 
 			_command(peers, nodes, "NodeB", f"mc.bbs.post {new_bid_b} Post after reset", "OK - post")
 			_sim_advance(wb, 300)
 			_poll_until(wb, lambda: _post_count(peers, nodes, "NodeA") == 3,
-				step_s=60, max_sim_s=360, desc="NodeA receives 3rd post after NodeB reset (R06)")
+				step_s=60, max_sim_s=2 * SYNC_WINDOW_S + SYNC_ROUND_S, desc="NodeA receives 3rd post after NodeB reset (R06)")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
@@ -326,25 +338,25 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {keys['NodeC']}", "OK - peer added")
 		_command(peers, nodes, "NodeC", f"mc.bbs.sync.peer.add {bid_c} {keys['NodeB']}", "OK - peer added")
 
-		_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
-		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+		_enable_sync(peers, nodes, "NodeA")
+		_enable_sync(peers, nodes, "NodeB")
 		# Pause sync on C while A and C each post.
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} From A", "OK - post")
 		_command(peers, nodes, "NodeC", f"mc.bbs.post {bid_c} From C", "OK - post")
-		_command(peers, nodes, "NodeC", "mc.bbs.sync.enable on", "OK - sync on")
+		_enable_sync(peers, nodes, "NodeC")
 
 		_poll_until(wb, lambda: (
 			_post_count(peers, nodes, "NodeA") == 2
 			and _post_count(peers, nodes, "NodeB") == 2
 			and _post_count(peers, nodes, "NodeC") == 2
-		), step_s=60, max_sim_s=900, desc="all 3 chain nodes converge to 2 posts")
+		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="all 3 chain nodes converge to 2 posts")
 
 		# Author withdrawal from origin (NodeA deletes post #1) propagates across B to C.
 		_command(peers, nodes, "NodeA", f"mc.bbs.del {bid_a} 1", "OK")
 		_poll_until(wb, lambda: (
 			_post_count(peers, nodes, "NodeB") == 1
 			and _post_count(peers, nodes, "NodeC") == 1
-		), step_s=60, max_sim_s=900, desc="withdrawal propagates from A through B to C")
+		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="withdrawal propagates from A through B to C")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
@@ -376,12 +388,12 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 		bid_b, _ = _parse_board_add(_command(peers, nodes, "NodeB", f"mc.bbs.sync.board.join {shared_id} Diamond", "OK - board"))
 		_command(peers, nodes, "NodeA", f"mc.bbs.sync.peer.add {bid_a} {key_b}", "OK - peer added")
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {key_a}", "OK - peer added")
-		_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
-		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+		_enable_sync(peers, nodes, "NodeA")
+		_enable_sync(peers, nodes, "NodeB")
 
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Via Relay1", "OK - post")
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 1,
-			step_s=60, max_sim_s=480, desc="NodeB receives post 1 via Relay1")
+			step_s=60, max_sim_s=SYNC_START_S + SYNC_ROUND_S, desc="NodeB receives post 1 via Relay1")
 
 		# Cut Relay1 and bring up Relay2, then post again from A. link.pin would rebuild
 		# the engine and stop every node's firmware.
@@ -390,7 +402,7 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Via Relay2", "OK - post")
 
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
-			step_s=60, max_sim_s=1500, desc="NodeB recovers route via Relay2 and receives post 2")
+			step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="NodeB recovers route via Relay2 and receives post 2")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
@@ -419,21 +431,21 @@ def _run_sync_peer_revoke(wb, nodes, out, bbs_image):
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {keys['NodeC']}", "OK - peer added")
 		_command(peers, nodes, "NodeC", f"mc.bbs.sync.peer.add {bid_c} {keys['NodeB']}", "OK - peer added")
 		for name in peers:
-			_command(peers, nodes, name, "mc.bbs.sync.enable on", "OK - sync on")
+			_enable_sync(peers, nodes, name)
 
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Before revoke", "OK - post")
 		_poll_until(wb, lambda: (
 			_post_count(peers, nodes, "NodeB") == 1
 			and _post_count(peers, nodes, "NodeC") == 1
-		), step_s=60, max_sim_s=900, desc="all 3 nodes converge to 1 post before revoke")
+		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="all 3 nodes converge to 1 post before revoke")
 
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.remove {bid_b} {keys['NodeC']}", "OK")
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} After revoke", "OK - post")
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,
-			step_s=60, max_sim_s=480, desc="NodeB converges to 2 posts after revoking NodeC")
+			step_s=60, max_sim_s=SYNC_WINDOW_S + SYNC_ROUND_S, desc="NodeB converges to 2 posts after revoking NodeC")
 
-		# Advance simulated time past SWEEP_MS and verify NodeC stays at 1 post.
-		_sim_advance(wb, 360)
+		# Advance simulated time past one sync window and verify NodeC stays at 1 post.
+		_sim_advance(wb, SYNC_WINDOW_S + SYNC_ROUND_S)
 		assert _post_count(peers, nodes, "NodeC") == 1
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
@@ -461,8 +473,8 @@ def _run_sync_window_32(wb, nodes, out, bbs_image):
 
 		_command(peers, nodes, "NodeA", f"mc.bbs.sync.peer.add {bid_a} {key_b}", "OK - peer added")
 		_command(peers, nodes, "NodeB", f"mc.bbs.sync.peer.add {bid_b} {key_a}", "OK - peer added")
-		_command(peers, nodes, "NodeA", "mc.bbs.sync.enable on", "OK - sync on")
-		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
+		_enable_sync(peers, nodes, "NodeA")
+		_enable_sync(peers, nodes, "NodeB")
 
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 32,
 			step_s=60, max_sim_s=6600, desc="NodeB syncs 32-post window from NodeA")
@@ -501,7 +513,7 @@ def _run_sync_mesh_4bbs(wb, nodes, out, bbs_image):
 			_command(peers, nodes, u, f"mc.bbs.sync.peer.add {bids[u]} {keys[v]}", "OK - peer added")
 			_command(peers, nodes, v, f"mc.bbs.sync.peer.add {bids[v]} {keys[u]}", "OK - peer added")
 		for name in peers:
-			_command(peers, nodes, name, "mc.bbs.sync.enable on", "OK - sync on")
+			_enable_sync(peers, nodes, name)
 
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bids['NodeA']} Ring A", "OK - post")
 		_command(peers, nodes, "NodeD", f"mc.bbs.post {bids['NodeD']} Ring D", "OK - post")
@@ -509,7 +521,7 @@ def _run_sync_mesh_4bbs(wb, nodes, out, bbs_image):
 		_poll_until(wb, lambda: all(
 			_post_count(peers, nodes, n) == 2
 			for n in peers
-		), step_s=60, max_sim_s=900, desc="all 4 ring nodes converge to 2 posts")
+		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="all 4 ring nodes converge to 2 posts")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 

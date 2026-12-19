@@ -41,6 +41,7 @@
 #include <helpers/bbs/BbsEngine.h>
 #include <helpers/bbs/BbsAnnouncements.h>  // ZTC
 #include "../helpers/bbs/BbsSync.h"
+#include <helpers/meshtastic/MtNodeInfo.h>  // mt::ChannelUtil
 #endif
 
 struct RepeaterStats {
@@ -335,8 +336,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     uint8_t board;
     uint8_t path[MAX_PATH_SIZE];
     uint8_t path_len;
-    uint64_t next;
-    uint64_t discover_after;
+    bbs::sync::Timing timing;
     uint64_t last_ok;
   };
   struct BbsSyncState {
@@ -360,6 +360,8 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     uint64_t last_rx_nonce[bbs::SYNC_LINKS];
     uint32_t airtime;
     uint32_t sent;
+    uint32_t deferred;
+    mt::ChannelUtil util;
     unsigned next_link;
     const char* error;
     mesh::Packet* queued;
