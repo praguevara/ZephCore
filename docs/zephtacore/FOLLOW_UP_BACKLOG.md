@@ -60,6 +60,7 @@ Referencias principales:
 - [ ] Sincronización con upstream ZephCore siguiendo [ztc ADR 0031](../adr/ztc/0031-upstream-sync-and-fork-seams.md) y [UPSTREAM_SYNC.md](UPSTREAM_SYNC.md).
 - [ ] Evoluciones de radio Meshtastic / LR11xx / LR2021 (GFSK y múltiples SF).
 - [ ] Actualización por radio de repetidores nRF52 ([RADIO_OTA_STUDY.md](RADIO_OTA_STUDY.md), [ztc ADR 0043](../adr/ztc/0043-radio-firmware-update.md)): medir MCUboot + loader, versión real del bootloader Adafruit, PoC de enlace GFSK.
+- [ ] Empates de slot al reenviar ([FORWARD_SLOT_TIE_STUDY.md](FORWARD_SLOT_TIE_STUDY.md), liquidraver/ZephCore#137): suelo de ventana a 16, luego sorteo determinista con vecinos conocidos (NADD) con ztc ADR; medir cuánto preámbulo necesita el CAD; decidir sobre repetidores ocultos entre sí.
 - [ ] Revisar el comentario de `promicro_sx1262/board.conf` («10 dBm in, ~30 dBm at the antenna»): las medidas del E22-900M30S dan ≈17-21 dBm.
 - [ ] **T20**: revisar `TLS_PEER_VERIFY_NONE` en MQTT.
 - [ ] **T21**: tratamiento del fallo de entropía.
