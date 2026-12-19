@@ -77,6 +77,15 @@ LOG_MODULE_REGISTER(zephcore_main, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 #endif
 #endif
 
+/* ZTC: the companion's wire port (ZephyrCompanionUSB.cpp backend selection) is the console. */
+#if DT_HAS_CHOSEN(zephyr_console) && DT_HAS_CHOSEN(zephcore_companion_uart)
+#define COMPANION_PORT_IS_CONSOLE DT_SAME_NODE(DT_CHOSEN(zephyr_console), DT_CHOSEN(zephcore_companion_uart))
+#elif DT_HAS_CHOSEN(zephyr_console)
+#define COMPANION_PORT_IS_CONSOLE DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_console), zephyr_cdc_acm_uart)
+#else
+#define COMPANION_PORT_IS_CONSOLE 0
+#endif
+
 #if IS_ENABLED(CONFIG_ZEPHCORE_PACKET_LOGGING)
 /* helpers/PacketLog.h hook, a no-op here: packet_logging.conf is for the
  * repeater, room server and observer consoles. A companion's USB port carries
@@ -1133,6 +1142,8 @@ int main(void)
 	/* First boot generates the identity (ZephyrRNG::generateFirstBootIdentity). */
 	mesh::LocalIdentity self_identity;
 	if (!data_store.loadMainIdentity(self_identity)) {
+		/* ZTC: the seed report is printk text; keep it off a console that is the app's port. */
+		mesh::ZephyrRNG::setSeedHealthQuiet(COMPANION_PORT_IS_CONSOLE);
 		mesh::ZephyrRNG::generateFirstBootIdentity(self_identity);
 		data_store.saveMainIdentity(self_identity);
 	}
