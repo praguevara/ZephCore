@@ -15,7 +15,9 @@ namespace mesh {
 /* Smallest window in slots (120 ms at SF7/62.5 kHz): sized to the measured
  * gaps between repeated packets on a busy site, half of which close within
  * 100 ms (LLD 02 §20). Also the window before the estimate has warmed up. */
-#define LBT_BACKOFF_SLOTS            10
+/* ZTC: 16, upstream 10: forwarders released by one reception tie 1 in this
+ * many draws (ztc ADR 0044). */
+#define LBT_BACKOFF_SLOTS            16
 /* Largest window in slots, for dense sites (LLD 02 §21). */
 #define LBT_BACKOFF_SLOTS_MAX        64
 /* Slot when the radio cannot say (no symbol time known). */
