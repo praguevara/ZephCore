@@ -106,10 +106,15 @@ def _sim_advance(wb, seconds):
 
 # BBS sync waits 1000 x airtime between frames (RepeaterBbsSync.cpp AIRTIME_SCALE), about 5 minutes on
 # a mesh preset. A convergence then outlasts Renode's 512 s RTC1 wrap, so those cases run on FAST.
-def _boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio=radio_profile.PRESET):
-	from meshbench import Board
+# companions: name -> (node, image), started with the repeaters and left unconnected.
+def _boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio=radio_profile.PRESET, companions=None):
+	from meshbench import Board, Role
 
-	radio_profile.apply_engine(wb, len(peers), out, radio)
+	companions = companions or {}
+	radio_profile.apply_engine(wb, len(peers) + len(companions), out, radio)
+	for name, (node, image) in companions.items():
+		node.set_firmware(wb.firmware.import_(str(image), Role.COMPANION_RADIO_USB,
+			board=Board.RAK_4631, label=f"bbs-{name}", dialect="none"), apply=False)
 	builds = {}
 	for name, image in images.items():
 		key = str(image)
@@ -123,6 +128,9 @@ def _boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio=radio_pro
 	for name, image in images.items():
 		verify_flash(nodes / name, image)
 		expect(nodes / name / "console.log", "=== ZephCore Repeater ===")
+	for name, (_, image) in companions.items():
+		verify_flash(nodes / name, image)
+		expect(nodes / name / "console.log", "*** Booting Zephyr")
 	if wb.sim.state().now_ms < 52000:
 		wb.sim.wait_until(timedelta(seconds=52), timeout=timedelta(minutes=2))
 	for name in peers:
@@ -314,8 +322,25 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 
 
-def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
-	from meshbench import Board
+def _companion_state(wb, name, matches):
+	deadline = time.monotonic() + 120
+	info = {}
+	while time.monotonic() < deadline:
+		info = wb.call("companion.state", {"node": name})
+		if matches(info):
+			return info
+		time.sleep(0.25)
+	pytest.fail(f"{name} unexpected USB state: {info}")
+
+
+def _connect_companion(wb, name):
+	wb.call("companion.connect", {"node": name})
+	_companion_state(wb, name, lambda s: s.get("name") and s.get("freq_khz") == 869618
+		and (s["recent"] or []).count("frame 0") >= 3)
+
+
+def _run_sync_chain_3nodes(wb, nodes, out, bbs_image, companion_image):
+	from meshbench import Board, Kind
 
 	wb.project.new()
 	peers = {
@@ -324,11 +349,27 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 		"NodeC": wb.nodes.place("NodeC", board=Board.RAK_4631, lat=56.19, lon=-3.16),
 	}
 	images = {name: bbs_image for name in peers}
-	links = [("NodeA", "NodeB", 95), ("NodeB", "NodeC", 95), ("NodeA", "NodeC", 200)]
-	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST)
+	alice = wb.nodes.place("Alice", kind=Kind.COMPANION, board=Board.RAK_4631, lat=56.19, lon=-3.19)
+	links = [("NodeA", "NodeB", 95), ("NodeB", "NodeC", 95), ("NodeA", "NodeC", 200),
+		("Alice", "NodeA", 95), ("Alice", "NodeB", 200), ("Alice", "NodeC", 200)]
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST,
+		companions={"Alice": (alice, companion_image)})
+
+	def alice_sends(text):
+		wb.call("console.cli", {"node": "Alice", "command": f"msg {keys['NodeA']} {text}"})
+		_companion_state(wb, "Alice", lambda s: any("delivered to " in line and line.endswith(f"ms: {text}")
+			for line in s["recent"] or []))
 
 	try:
 		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
+		# Alice, a chat client in range of NodeA only, and the BBS of NodeA learn each other.
+		_connect_companion(wb, "Alice")
+		wb.call("companion.raw", {"node": "Alice", "bytes": [7, 1]})
+		_command(peers, nodes, "NodeA", "mc.bbs.advert", "OK")
+		_sim_advance(wb, 4)
+		wb.call("companion.refresh", {"node": "Alice"})
+		_companion_state(wb, "Alice", lambda s: any("contact: " in line for line in s["recent"] or []))
+
 		bid_a, shared_id = _parse_board_add(_command(peers, nodes, "NodeA", "mc.bbs.sync.board.add ChainNet", "OK - board"))
 		bid_b, _ = _parse_board_add(_command(peers, nodes, "NodeB", f"mc.bbs.sync.board.join {shared_id} ChainNet", "OK - board"))
 		bid_c, _ = _parse_board_add(_command(peers, nodes, "NodeC", f"mc.bbs.sync.board.join {shared_id} ChainNet", "OK - board"))
@@ -340,8 +381,9 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 
 		_enable_sync(peers, nodes, "NodeA")
 		_enable_sync(peers, nodes, "NodeB")
-		# Pause sync on C while A and C each post.
-		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} From A", "OK - post")
+		# Pause sync on C while Alice posts on A, and C posts.
+		alice_sends(f"/post {bid_a} From Alice")
+		assert _post_count(peers, nodes, "NodeA") == 1
 		_command(peers, nodes, "NodeC", f"mc.bbs.post {bid_c} From C", "OK - post")
 		_enable_sync(peers, nodes, "NodeC")
 
@@ -351,14 +393,16 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 			and _post_count(peers, nodes, "NodeC") == 2
 		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="all 3 chain nodes converge to 2 posts")
 
-		# Author withdrawal from origin (NodeA deletes post #1) propagates across B to C.
-		_command(peers, nodes, "NodeA", f"mc.bbs.del {bid_a} 1", "OK")
+		# Only the author withdraws a post everywhere; the sysop's mc.bbs.del hides it on one BBS.
+		alice_sends(f"/del {bid_a} 1")
+		assert _post_count(peers, nodes, "NodeA") == 1
 		_poll_until(wb, lambda: (
 			_post_count(peers, nodes, "NodeB") == 1
 			and _post_count(peers, nodes, "NodeC") == 1
 		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="withdrawal propagates from A through B to C")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
+		(out / "usb.json").write_text(json.dumps({"Alice": wb.call("companion.state", {"node": "Alice"})}, indent=2))
 
 
 def _run_sync_route_recovery(wb, nodes, out, bbs_image):
@@ -583,26 +627,13 @@ def _run_companion_dm(wb, nodes, out, bbs_image, companion_image):
 	_enable_bbs(peers, nodes, "BbsNode")
 	_sim_advance(wb, 3)
 
-	wb.call("companion.connect", {"node": "Alice"})
-
-	def wait_state(matches):
-		deadline = time.monotonic() + 120
-		info = {}
-		while time.monotonic() < deadline:
-			info = wb.call("companion.state", {"node": "Alice"})
-			if matches(info):
-				return info
-			time.sleep(0.25)
-		pytest.fail(f"Alice unexpected USB state: {info}")
-
 	try:
-		wait_state(lambda s: s.get("name") and s.get("freq_khz") == 869618
-			and (s["recent"] or []).count("frame 0") >= 3)
+		_connect_companion(wb, "Alice")
 		wb.call("companion.raw", {"node": "Alice", "bytes": [7, 1]})
 		_command(peers, nodes, "BbsNode", "mc.bbs.advert", "OK")
 		_sim_advance(wb, 4)
 		wb.call("companion.refresh", {"node": "Alice"})
-		wait_state(lambda s: any("contact: " in line for line in s["recent"] or []))
+		_companion_state(wb, "Alice", lambda s: any("contact: " in line for line in s["recent"] or []))
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
 		(out / "usb.json").write_text(json.dumps({"Alice": wb.call("companion.state", {"node": "Alice"})}, indent=2))
@@ -677,7 +708,7 @@ needs_companion = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="
 	"bbs_lifecycle_isolation",
 	"bbs_sync_pair",
 	"bbs_sync_reset_rejoin",
-	"bbs_sync_chain_3nodes",
+	pytest.param("bbs_sync_chain_3nodes", marks=needs_companion),
 	"bbs_sync_route_recovery",
 	"bbs_sync_peer_revoke",
 	"bbs_sync_window_32",
@@ -693,7 +724,10 @@ def test_bbs(case, monkeypatch, tmp_path):
 		images = {"Alice": bbs_image, "Relay": bbs_image, "Bob": bbs_image}
 	elif case in ("bbs_sync_pair", "bbs_sync_reset_rejoin", "bbs_sync_window_32"):
 		images = {"NodeA": bbs_image, "NodeB": bbs_image}
-	elif case in ("bbs_sync_chain_3nodes", "bbs_sync_peer_revoke"):
+	elif case == "bbs_sync_chain_3nodes":
+		comp_image = Path(os.environ["ZTC_COMPANION"]).resolve()
+		images = {"NodeA": bbs_image, "NodeB": bbs_image, "NodeC": bbs_image, "Alice": comp_image}
+	elif case == "bbs_sync_peer_revoke":
 		images = {"NodeA": bbs_image, "NodeB": bbs_image, "NodeC": bbs_image}
 	elif case == "bbs_sync_route_recovery":
 		images = {"NodeA": bbs_image, "Relay1": bbs_image, "Relay2": bbs_image, "NodeB": bbs_image}
@@ -718,7 +752,7 @@ def test_bbs(case, monkeypatch, tmp_path):
 				elif case == "bbs_sync_reset_rejoin":
 					_run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=True)
 				elif case == "bbs_sync_chain_3nodes":
-					_run_sync_chain_3nodes(wb, nodes, out, bbs_image)
+					_run_sync_chain_3nodes(wb, nodes, out, bbs_image, comp_image)
 				elif case == "bbs_sync_route_recovery":
 					_run_sync_route_recovery(wb, nodes, out, bbs_image)
 				elif case == "bbs_sync_peer_revoke":
