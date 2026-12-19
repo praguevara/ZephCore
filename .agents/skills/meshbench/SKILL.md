@@ -53,10 +53,11 @@ Run sequentially (never parallelize across cases; each case launches 2–4 Renod
 
 ```bash
 source "$ZTC_LAB/venv/bin/activate"
+python -m pytest --collect-only -q tests/meshbench/test_relay.py > "$ZTC_LAB/collected.txt"
 python -m pytest -v tests/meshbench/test_relay.py --junitxml="$ZTC_LAB/report.xml"
-# Or filter specific cases:
+# Or filter specific cases (then collect with the same -k):
 # -k "candidate or persistence or chain or mixed_chain or companion or relayed_interop or remote_admin"
-python tests/meshbench/report.py "$ZTC_LAB"
+python tests/meshbench/report.py --check --expect-skip 'test_relay.py::test_relay[soak]' "$ZTC_LAB"
 ```
 
 ### nRF52840 Gotchas & Limits
@@ -143,3 +144,42 @@ export ZTC_ESP32S3_BUILD="$ZTC_LAB/v43"
 ```
 
 Report the verified memory regions and the image hash. Keep the original loader, logs and signed image together. This check covers the emulated upgrade path only.
+
+## 6. Reading a failure
+
+A failure is a finding until it is classified. Decide which of three it is, with evidence, before changing anything:
+
+| Class | Action |
+|---|---|
+| ZephtaCore firmware | Fix the firmware, with host tests and the case before/after |
+| Upstream behaviour (ZephCore, MeshCore, Meshtastic) | File an issue or PR upstream; a fork change only with an ADR |
+| Simulator artefact | Prove it, fix the measurement (never the expectation) and report it to MeshBench |
+
+Never reorder, relax or retry a test to avoid a collision or a hard case that can happen on a real mesh.
+`report.py --check` gives each case a verdict (functional failure, infrastructure error, expected or
+unexpected skip, missing); a functional failure is still not proof of a firmware bug.
+
+Known causes, 2026-12:
+
+- **Clocks disagree.** Free-running Renode nodes keep their own clock: firmware time against engine time
+  measured 0.09x-3.7x, Arduino images 6-27x behind, worse on a loaded host. Engine-time gaps between two
+  nodes' transmissions do not show what the firmware timing would do on air. Bound windows by the node's
+  own `uptime_secs` from `stats-core` (`test_relay.py`); upstream: MeshBench/meshbench#774.
+- **An engine `rx` is not a firmware reception.** virtual-sx1262 drops a frame if the chip is not back in RX
+  within about 50 ms of its end; a slow firmware misses it. Compare with `stats-packets` counters;
+  `node.radio` returns no chip counters for Renode nodes.
+- **CAD is modelled** (virtual-sx1262 `src/cad.cpp`): two nodes in different LBT slots do not collide,
+  two in the same slot do.
+- **Forward slot ties are real.** Two repeaters that hear the same flood and draw the same LBT slot collide
+  at their common neighbour (about 1 in 10 at the 10-slot floor). `diamond` and `route_recovery` fail at
+  that rate: liquidraver/ZephCore#137, docs/zephtacore/FORWARD_SLOT_TIE_STUDY.md when merged.
+- **Host load causes failures.** One MeshBench lab at a time on a laptop; with several running (load average
+  above 30) official nodes miss boot banners or do not transmit an accepted advert. Repeat on a quiet host
+  before drawing a conclusion.
+
+## 7. Local first, CI once
+
+Iterate locally on the affected cases, several runs each. Dispatch `tests.yml` once per PR when it is
+ready, for Linux evidence (the Linux runner shows failures macOS does not, e.g. a console socket
+`Address already in use`). Merging a PR that changes `.github/workflows/` with `gh` needs the
+`workflow` token scope (`gh auth refresh -h github.com -s workflow`).
