@@ -355,13 +355,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
       bbs::sync::Fragments fragments;
     } pulls[bbs::SYNC_LINKS];
     int active;
-    struct {
-      int link;
-      bbs::sync::Op op;
-      uint64_t nonce;
-      size_t size;
-      uint8_t data[bbs::sync::MAX_BODY];
-    } reply;
+    bbs::sync::Replies replies;
     uint64_t radio_due;
     uint64_t last_rx_nonce[bbs::SYNC_LINKS];
     uint32_t airtime;

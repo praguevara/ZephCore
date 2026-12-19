@@ -3597,6 +3597,29 @@ TEST(bbs_shared_bytes, "ZTC-BBS-083", "Shared boards use byte lengths without re
 	CHECK(restored.getPost(board, 33, post) && !strcmp(post.text, "tiny"));
 }
 
+TEST(bbs_sync_replies, "ZTC-BBS-SYNC-007", "A peer's request waits while another peer's reply is held by the airtime budget")
+{
+	bbs::sync::Replies replies{};
+	CHECK(replies.due() == -1);
+	auto request = [&](unsigned link, bbs::sync::Op op, uint64_t nonce) {
+		CHECK(!replies.links[link].pending);
+		replies.links[link].pending = true;
+		replies.links[link].op = op;
+		replies.links[link].nonce = nonce;
+	};
+	request(1, bbs::sync::Route, 11);
+	request(0, bbs::sync::Summary, 10);
+	CHECK(replies.due() == 0 && replies.links[0].nonce == 10);
+	replies.done(0);
+	// The peer just served asks again; the other one still goes first.
+	request(0, bbs::sync::Page, 12);
+	CHECK(replies.due() == 1 && replies.links[1].nonce == 11);
+	replies.done(1);
+	CHECK(replies.due() == 0 && replies.links[0].nonce == 12);
+	replies.done(0);
+	CHECK(replies.due() == -1);
+}
+
 TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")
 {
 	MemBackend b[3];
