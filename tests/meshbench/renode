@@ -18,6 +18,13 @@ if script.name == "node.resc" and script.parent.name in os.environ["ZTC_ZEPHYR_N
 		"sysbus Unregister sysbus.spi2\nsysbus Unregister sysbus.twi1")
 	replace(script.with_suffix(".repl"), "0x4002F000\n    easyDMA: true",
 		"0x40004000\n    easyDMA: false\n    -> nvic@4")
+	# RTC model with the OVRFLW event (docs/zephtacore/upstream-reports/renode-nrf52840-rtc-overflow.md).
+	here = Path(__file__).resolve().parent
+	replace(script, "\nmach create ", f"\ni @{here / 'ZtcNRF52840_RTC.cs'}\nmach create ")
+	replace(script, "machine LoadPlatformDescription @platforms/cpus/nrf52840.repl\n",
+		"machine LoadPlatformDescription @platforms/cpus/nrf52840.repl\n"
+		"sysbus Unregister sysbus.rtc0\nsysbus Unregister sysbus.rtc1\nsysbus Unregister sysbus.rtc2\n"
+		f"machine LoadPlatformDescription @{here / 'rtc.repl'}\n")
 official_companions = {n for n in os.environ.get("ZTC_OFFICIAL_COMPANIONS", "").split(",") if n}
 if script.name == "node.resc" and script.parent.name in official_companions:
 	# Official USB companion reads the active-low user button on P0.09.

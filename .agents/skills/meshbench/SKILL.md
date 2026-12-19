@@ -64,7 +64,7 @@ python tests/meshbench/report.py --check --expect-skip 'test_relay.py::test_rela
 - **Persistence**: `NRF52840_NVMC.Keep()` only preserves `0xED000..0xF4000` across separate Renode launches, missing ZephtaCore `NVS` (`0xD0000`) and `LittleFS` (`0xD4000`). Use CLI `reboot` inside the same Renode instance (`persistence` case).
 - **No bootloader/OTA coverage**: Renode loads the `.uf2` directly at `0x26000`; it does **not** exercise Adafruit DFU (single/dual-bank), GDFU, or BLE OTA.
 - **Timing**: Do not set `MESHBENCH_RENODE_LOCKSTEP=1` (14x slower, breaks official MeshCore `TxDone`).
-- **24-bit `RTC1` wrap-around (`~512 s` after boot / `~536 s` sim time)**: `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched.
+- **RTC overflow**: Renode's bundled `NRF52840_RTC` has no OVRFLW event, so Zephyr's uptime jumps and timers stop after 512 s. `tests/meshbench/renode` loads `tests/meshbench/ZtcNRF52840_RTC.cs` for ZephtaCore nodes; official nodes keep the bundled model. See `docs/zephtacore/upstream-reports/renode-nrf52840-rtc-overflow.md`.
 
 ---
 
@@ -134,7 +134,7 @@ export ZTC_COMPANION="$ZTC_LAB/comp/zephyr/zephyr.uf2"
 "$ZTC_LAB/venv/bin/python" -m pytest -v tests/meshbench/test_bbs.py -k 'lite_rotation or lifecycle_isolation or sync_pair or private_no_public_leak or companion_dm' --junitxml="$ZTC_LAB/bbs.xml"
 ```
 
-Inspect selected, skipped and failed cases independently. The six long multi-sweep cases are outside this smoke set because of the RTC1 limitation above. Recheck that limitation when upgrading Renode. The Lite test posts 140 messages to a 160 KiB volume and can take over ten minutes. An empty redirected pytest log alone gives no evidence of a hang. Check the per-case engine log, process lifetime and console traces before intervening.
+Inspect selected, skipped and failed cases independently. The six long multi-sweep cases are outside this smoke set because each takes 15 to 50 minutes. Check whether Renode still needs the RTC model when upgrading it. The Lite test posts 140 messages to a 160 KiB volume and can take over ten minutes. An empty redirected pytest log alone gives no evidence of a hang. Check the per-case engine log, process lifetime and console traces before intervening.
 
 For the V4.3 sysbuild root containing both mcuboot and zephcore directories, use the repository test instead of manually editing a flash dump.
 

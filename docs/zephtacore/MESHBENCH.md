@@ -183,7 +183,7 @@ belongs to exactly one profile:
 | Profile (job) | Images | Cases |
 |---|---|---|
 | relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 21 cases; `soak` is an expected skip unless requested |
-| bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The six multi-sweep sync cases (`reset_rejoin`, `chain_3nodes`, `route_recovery`, `peer_revoke`, `window_32`, `mesh_4bbs`) failed locally on 2026-12-18, so the job is red until they are fixed; see the RTC1 note below |
+| bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The job is red. With the RTC fix below, `reset_rejoin` passes locally. The other multi-sweep cases need the engine on the firmware's radio; on it, `route_recovery` passes once it stops re-pinning links mid-run, `mesh_4bbs` passes with one pending sync reply per link and fails without it, `chain_3nodes` and `peer_revoke` stall for up to 15 min after one lost frame, and `window_32` needs about 5300 s at the 0.1 % airtime budget against its 3000 s limit (2026-12-19) |
 | esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 1 case |
 | bench (no job) | Physical nodes, [HIL_BENCH.md](HIL_BENCH.md) | `test_hil.py`, 2 cases |
 
@@ -461,7 +461,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * `bbs_companion_dm` (requires `ZTC_COMPANION`): companion discovery of a BBS repeater.
 * `test_bbs_lite_rotation` (requires `ZTC_BBS_LITE_UF2`): `160 KiB` `bbs_lite` lifecycle (`lite /bbs`, `mount-failed` on blank flash, `sync` excluded, `140 -> 134` rotation at the `8,192 B` file budget, `reboot` persistence, and `mc.bbs.repair checked=134 err=0`).
 
-> **Renode nRF52840 24-bit `RTC1` wrap-around limit (`~512 s` after boot / `~536 s` sim time):** `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched. Reproduction and the missing OVRFLW event: [upstream report draft](upstream-reports/renode-nrf52840-rtc-overflow.md).
+> **Renode nRF52840 RTC overflow:** the bundled `NRF52840_RTC` model has no OVRFLW event, which Zephyr's RTC1 system timer counts to extend its 24-bit counter, so after the first wrap (`2^24 / 32,768 Hz = 512 s` of uptime) a node's uptime jumps by about `2^32` RTC cycles and its timers and console stop. [The wrapper](../../tests/meshbench/renode) gives ZephtaCore nodes the model in [`ZtcNRF52840_RTC.cs`](../../tests/meshbench/ZtcNRF52840_RTC.cs), which adds the event, its interrupt and `TASKS_TRIGOVRFLW`; official MeshCore nodes keep the bundled model and its limit. Evidence and the patch: [upstream report draft](upstream-reports/renode-nrf52840-rtc-overflow.md).
 
 Build the BBS-enabled RAK4631 repeater UF2 in a seeded workspace and run:
 
