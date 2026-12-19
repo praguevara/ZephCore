@@ -185,6 +185,7 @@ belongs to exactly one profile:
 | relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 21 cases; `soak` is an expected skip unless requested |
 | bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The job is red. With the RTC fix below, `reset_rejoin` passes locally. The other multi-sweep cases need the engine on the firmware's radio; on it, `route_recovery` passes once it stops re-pinning links mid-run, `mesh_4bbs` passes with one pending sync reply per link and fails without it, `chain_3nodes` and `peer_revoke` stall for up to 15 min after one lost frame, and `window_32` needs about 5300 s at the 0.1 % airtime budget against its 3000 s limit (2026-12-19) |
 | esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 1 case |
+| official Meshtastic (no job) | Official Meshtastic 2.7.26 UF2 (`ZTC_MT_OFFICIAL_UF2`) and, for `relay`, the candidate repeater; [MESHTASTIC_OFFICIAL_SIM.md](MESHTASTIC_OFFICIAL_SIM.md) | `test_meshtastic_official.py`, 2 cases, local only |
 | bench (no job) | Physical nodes, [HIL_BENCH.md](HIL_BENCH.md) | `test_hil.py`, 2 cases |
 
 Publication in build.yml has no dependency on any of these jobs, so a red MeshBench run does not block a
