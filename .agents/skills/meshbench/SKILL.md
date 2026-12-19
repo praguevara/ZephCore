@@ -133,7 +133,7 @@ export ZTC_COMPANION="$ZTC_LAB/comp/zephyr/zephyr.uf2"
 "$ZTC_LAB/venv/bin/python" -m pytest -v tests/meshbench/test_bbs.py -k 'lite_rotation or lifecycle_isolation or sync_pair or private_no_public_leak or companion_dm' --junitxml="$ZTC_LAB/bbs.xml"
 ```
 
-Inspect selected, skipped and failed cases independently. The six long multi-sweep cases are outside this smoke set because of the RTC1 limitation above. Recheck that limitation when upgrading Renode. The Lite test posts 140 messages to a 160 KiB volume and can take over ten minutes. An empty redirected pytest log alone gives no evidence of a hang. Check the per-case engine log, process lifetime and console traces before intervening.
+Inspect selected, skipped and failed cases independently. The six long multi-sweep cases are outside this smoke set because each takes 15 to 50 minutes. Check whether Renode still needs the RTC model when upgrading it. The Lite test posts 140 messages to a 160 KiB volume and can take over ten minutes. An empty redirected pytest log alone gives no evidence of a hang. Check the per-case engine log, process lifetime and console traces before intervening.
 
 For the V4.3 sysbuild root containing both mcuboot and zephcore directories, use the repository test instead of manually editing a flash dump.
 

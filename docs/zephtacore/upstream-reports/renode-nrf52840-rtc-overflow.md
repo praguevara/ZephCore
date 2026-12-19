@@ -44,6 +44,8 @@ TRIGOVRFLW task sets the counter to 0xFFFFF0 (nRF52840 Product Specification, RT
   `tests/meshbench/test_bbs.py`, five of the six multi-sweep sync cases (`bbs_sync_reset_rejoin`,
   `bbs_sync_chain_3nodes`, `bbs_sync_peer_revoke`, `bbs_sync_window_32`, `bbs_sync_mesh_4bbs`) failed
   on 2026-12-18 with a console reply cut mid-line, the same signature as the probe.
+* With the fix below, `bbs_sync_reset_rejoin` passes (2026-12-18, 24 min) and sync traffic continues past 512 s in the
+  others. They stop for other reasons, not the RTC (MESHBENCH.md).
 * `bbs_sync_route_recovery` failed differently: it timed out waiting for NodeB's first post, its consoles
   replied to the end, and the recorded radio events stop at 164 s of engine time, before the wrap. It is a
   different simulator gap: [meshbench-runtime-radio-airtime.md](meshbench-runtime-radio-airtime.md).

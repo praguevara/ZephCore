@@ -113,7 +113,7 @@ belongs to exactly one profile:
 | Profile (job) | Images | Cases |
 |---|---|---|
 | relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 21 cases; `soak` is an expected skip unless requested |
-| bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The six multi-sweep sync cases (`reset_rejoin`, `chain_3nodes`, `route_recovery`, `peer_revoke`, `window_32`, `mesh_4bbs`) failed locally on 2026-12-18, so the job is red until they are fixed; see the RTC1 note below |
+| bbs (`meshbench-bbs`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases. The job is red. With the RTC fix below, `reset_rejoin` passes locally. The other multi-sweep cases need the engine on the firmware's radio; on it, `chain_3nodes` and `peer_revoke` stall for up to 15 min after one lost frame, and `window_32` needs about 5300 s at the 0.1 % airtime budget against its 3000 s limit (2026-12-19) |
 | esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 1 case |
 | bench (no job) | Physical nodes, [HIL_BENCH.md](HIL_BENCH.md) | `test_hil.py`, 2 cases |
 
