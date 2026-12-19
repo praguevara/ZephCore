@@ -29,6 +29,7 @@
 #include "lr11xx_regmem.h"
 #include "lora_radio.h"
 #include "lora_radio_zc.h"
+#include "ztc_lr_sync.h"
 
 LOG_MODULE_REGISTER(lr11xx_lora, CONFIG_LORA_LOG_LEVEL);
 
@@ -90,6 +91,9 @@ struct lr11xx_data {
 	struct lora_radio_data common;
 	/* ZephCore operations; must be second (LORA_RADIO_ZC) */
 	struct lora_radio_zc zc;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	struct ztc_lr_sync dual; /* ZTC */
+#endif
 
 	struct lr11xx_hal_context hal_ctx;
 
@@ -223,6 +227,16 @@ static inline int lr11xx_status(lr11xx_status_t st)
 	return st == LR11XX_STATUS_OK ? 0 : -EIO;
 }
 
+/* ZTC: sync changes must leave the detector in RX. */
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+static int lr11xx_write_sync(const struct device *dev, uint8_t word)
+{
+	struct lr11xx_data *data = dev->data;
+
+	return lr11xx_status(lr11xx_radio_set_lora_sync_word(&data->hal_ctx, word));
+}
+#endif
+
 static inline bool op_is_rx(enum lora_radio_op op)
 {
 	return op == LORA_RADIO_OP_RX || op == LORA_RADIO_OP_RX_DUTY_CYCLE;
@@ -332,6 +346,12 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 
 	/* ZTC: per-direction sync word (0 = from modem_cfg) */
 	uint8_t sync = tx_mode ? data->tx_sync_word : data->rx_sync_word;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_config(&data->dual, data->rx_sync_word, mc);
+	if (!tx_mode && data->dual.switch_us) {
+		sync = 0x2b;
+	}
+#endif
 
 	lr11xx_radio_set_lora_sync_word(ctx, sync ? sync : (mc->public_network ? 0x34 : 0x12));
 
@@ -354,13 +374,14 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 
 	lr11xx_system_set_dio_irq_params(
 		ctx,
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+		(data->dual.switch_us ? LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED : 0) |
+#endif
 		LR11XX_SYSTEM_IRQ_RX_DONE | LR11XX_SYSTEM_IRQ_TX_DONE |
 		LR11XX_SYSTEM_IRQ_TIMEOUT | LR11XX_SYSTEM_IRQ_CRC_ERROR |
 		LR11XX_SYSTEM_IRQ_HEADER_ERROR |
-		/* HEADER_VALID on DIO1: the only thing that can stamp header_seen_at_ms
-		 * while a duty cycle forbids the poll any bus access. Safe to route (at
-		 * most once per real packet, after sync word + header CRC), unlike
-		 * PREAMBLE_DETECTED; same split as the SX126x. */
+		/* ZTC: HEADER_VALID reports busy during duty cycling.
+		 * Only timed dual RX needs preamble interrupts. */
 		LR11XX_SYSTEM_IRQ_SYNC_WORD_HEADER_VALID |
 		/* CAD_DONE/DETECTED on DIO1, or the blocking LBT CAD never completes (its
 		 * semaphore is given by the DIO1 handler). Inert outside a CAD. */
@@ -472,6 +493,13 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
 		irq &= ~LR11XX_SYSTEM_IRQ_HEADER_ERROR;
 	}
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int sync_rc = ztc_lr_irq(&data->dual, &data->zc, irq);
+
+	if (sync_rc < 0) {
+		return sync_rc;
+	}
+#endif
 	lora_radio_zc_irq_note(dev, irq);
 	*irq_out = irq;
 	return 0;
@@ -628,6 +656,15 @@ static int lr11xx_rx_start(const struct device *dev, bool continuous)
 		return ret;
 	}
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_cancel(&data->dual);
+	if (data->dual.switch_us) {
+		ret = lr11xx_write_sync(dev, 0x2b);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+#endif
 	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
 	lora_radio_zc_rx_reset(dev);
 
@@ -672,6 +709,15 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
 		return ret;
 	}
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_cancel(&data->dual);
+	if (data->dual.switch_us) {
+		ret = lr11xx_write_sync(dev, 0x22);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+#endif
 	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
 	lora_radio_zc_rx_reset(dev);
 
@@ -1671,6 +1717,11 @@ static int lr11xx_lora_init(const struct device *dev)
 			   K_PRIO_COOP(7),
 			   &(const struct k_work_queue_config){ .name = "lr11xx_dio1" });
 	data->common.irq_workq = &data->dio1_wq;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	data->dual.dev = dev;
+	data->dual.write = lr11xx_write_sync;
+	k_work_init_delayable(&data->dual.work, ztc_lr_work);
+#endif
 
 	/* Wedge-recovery watchdog on its own queue (see handler).  Same priority
 	 * as DIO1 so it never preempts RX; its confirm poll yields every 2 ms. */

@@ -1,0 +1,57 @@
+# Recepción dual en LR11xx y LR20xx
+
+## Qué provoca la pérdida
+
+En la T1000‑E, una señal fuerte puede activar la detección de preámbulo sin que el LR1110 entregue el paquete. A 869,618 MHz, SF7, 62,5 kHz y CR 4/6, el receptor fijo en 0x22 favoreció a MeshCore. Cambiar a 0x1B invirtió el problema. La evidencia sitúa la pérdida en la adquisición o la cabecera, antes del parser. Se desconoce el comportamiento interno del demodulador que origina la asimetría.
+
+Usamos una T1000‑E con LR1110 y un ThinkNode M1 con SX1262, Companion de laboratorio sobre 0347b714. Las sondas de 48 bytes llevan identificador y patrón comprobable. Exigimos confirmación de TX, RX_DONE sin error de cabecera ni CRC procesado, longitud exacta y coincidencia de todos los bytes desde el puntero del chip. Las potencias son las configuradas en TX. No hubo aislamiento RF ni atenuación calibrada.
+
+- En la primera serie de 64 emisiones hubo 52 lecturas, incluidas 29 con HEADER_ERROR. En las 29, los 256 bytes del buffer eran cero antes de limpiarlo. No apareció ningún fragmento de ocho bytes en los fallos. Algunas pérdidas solo dejaron un preámbulo. El tráfico ambiental impide asociar cada IRQ a la sonda. Se conservan el filtro de cabecera válida y las comprobaciones de integridad.
+- Barrido SF7 a 62,5 kHz y −9 dBm con preámbulos nativos. Se enviaron 256 pares más seis pares de control. Las 524 ventanas registraron preámbulo y los 14 controles con palabra idéntica en RX y TX coincidieron. De las 256 palabras, 20 captaron MeshCore, 40 Meshtastic y 196 ninguna. La intersección quedó vacía. Una muestra por combinación puede omitir candidatos. El barrido a 125 kHz tampoco encontró intersección, pero usó 869,550 MHz y 16 símbolos para ambos.
+- En SF6 a 62,5 kHz, 0xC3 recibió 10/10 de cada tipo con 32/16 símbolos a +22 dBm. En SF7, manteniendo el resto, recibió 1/4 y 0/4. En SF6 a 125 kHz, 0x22 recibió 12/12 de cada tipo con 32/16. En el SDK Semtech a8ddc54, fine_synch aparece en lr11xx_radio_get_lora_time_on_air_numerator. El cálculo de tiempo en aire no habilita esa sincronización en SF7. SetLoRaModulationParams expone SF, BW, CR y LDRO.
+- A +22 dBm con RX 0x22 y CR receptor 4/6, los CR de TX 4/5, 4/6, 4/7 y 4/8 dieron respectivamente 2/2, 3/3, 2/2 y 2/2 en MeshCore y cero aciertos en Meshtastic. Los controles nativos sí recuperaron los cuatro CR. La cabecera explícita usa 4/8 y anuncia el CR del payload. Véanse §§7.2.13, 8.2.2 y 8.3.1 del [manual del LR1110](https://manualzz.com/doc/89606222/semtech-lr1110-lora%C2%AE-transceiver-user-manual).
+
+## Ventana y límites
+
+MeshCore transmite 0x12 con 32 símbolos hasta SF8 y 16 después. Meshtastic transmite 0x2B con 16. La diferencia de 16 símbolos da 32,768 ms en el perfil original. En RX dual continua empezamos con 0x2B para el preámbulo corto. Tras atender PREAMBLE_DETECTED, cambiamos a 0x12 sin salir de RX para el largo. Volvemos a 0x2B al rearmar o al terminar la ventana, incluso si el preámbulo era ruido. Un emisor MeshCore antiguo de 16 símbolos en SF7 puede perderse.
+
+La referencia de tiempo es la atención de la IRQ. Para Ts en microsegundos, Ts = 10⁶ × 2^SF / BW_Hz. Se redondean al microsegundo más próximo 40000 × Ts / 2048 para el primer cambio y 62000 × Ts / 2048 para la permanencia posterior.
+
+| SF | BW kHz | Cambio ms | Permanencia ms | Evidencia |
+|---|---|---|---|---|
+| 7 | 62,5 | 40 | 62 | Banco LR1110 |
+| 7 | 125 | 20 | 31 | Cálculo |
+| 8 | 62,5 | 80 | 124 | Cálculo |
+
+La latencia de IRQ, el tick y la cola del sistema no escalan necesariamente con Ts. Quedan por medir otros perfiles, señales débiles, consumo, colisiones y LR2021 físico. Los detectores auxiliares del LR2021 usan SF distintos y mantienen 0x22 en dual. Una IRQ de preámbulo en el LR20xx ya no provoca el reinicio por IRQ desconocida cuando se ha enrutado para esta función.
+
+El driver usa una tarea diferida por dispositivo en su cola DIO, con el mutex de radio. No se repite el disparo mientras hay una ventana activa. Se ignoran preámbulos con IRQ terminal o cabecera válida simultánea. El rearme y la configuración cancelan el trabajo pendiente. Las escrituras diferidas fallidas abortan la operación. Se conservan los parámetros de TX, el formato en aire, el modo MeshCore exclusivo y el SX126x. Con preámbulos iguales se mantiene 0x22. MeshCore Arduino 0679dbef, src/helpers/radiolib/CustomLR1110.h y CustomLR2021.h, gestiona la detección de actividad sin esta política dual del fork.
+
+## Resultados del prototipo
+
+A 28 ms se perdió la sonda corta. A 35 y 42 ms pasó un par por valor. A 40 ms pasaron 6/6 de cada clase. En automático, a +22 dBm pasaron 17/18 MeshCore y 18/18 Meshtastic. A −9 dBm pasaron 6/6 y 6/6. Total 47/48. La ventana fallida carecía de preámbulo y se desconoce el motivo. El control fijo en 0x2B dio 0/3 y 3/3.
+
+Con canales privados de Companion se recuperaron 15/16 textos directos de 46 a 117 bytes y 4/4 en una repetición dirigida. En la serie principal a +22 dBm se recibieron 4/4 por protocolo. A −9 dBm se recibieron 4/4 MeshCore y 3/4 Meshtastic. Se comprobó el texto descifrado en el host desde la captura del chip y se excluyeron los reenvíos. El CRC erróneo de la ventana fallida podría pertenecer a otra emisión. Esta prueba no verifica la cola de la app.
+
+## Reproducción en firmware integrado
+
+Compilar Companion con boards/common/zephtacore.conf, comparar fork/dev 13ac8642 y la rama con el cambio. Configurar el mismo perfil en ambos nodos, activar mt.enable y alternar textos identificables de dos canales privados. Excluir duplicados y copias con saltos. En sondas instrumentadas, confirmar cada envío y comparar el patrón completo. Las pruebas ZTC-LRSYNC de host simulan la cola y la escritura SPI. No modelan la adquisición RF.
+
+Con set rxduty 1 y reinicio, comprobar por separado el modo real. El cálculo de LoRaRadio usa el preámbulo mínimo P en dual. Con P=16 y D=8 en SF7 no se cumple P > 2D+1, por lo que la configuración normal sigue en RX continua. Al desactivar mt.enable, P=32 permite dormir. Si un perfil personalizado arma RX duty en dual, se conserva 0x22. No se programa una escritura SPI diferida durante el sueño porque el flanco NSS puede finalizar el ciclo. No se ha reducido el umbral de detección.
+
+En la primera carga integrada Companion sobre 13ac8642, la T1000‑E confirmó rxduty=1 y mt.enable=on tras reiniciar. Enviamos cuatro pares de textos privados desde el M1. Las cuatro tramas directas MeshCore coincidieron por contenido, MAC y timestamp en el registro Companion. En cada ventana Meshtastic subió el contador heard y llegó un aviso de mensaje. Había tráfico ambiental y el registro de paquetes MeshCore excluye tramas extranjeras. No se leyó la cola del usuario, por lo que estos avisos no demuestran cuatro coincidencias de contenido. Se retiraron los canales de prueba en ambos nodos.
+
+En la T1000‑E, con 5 ms de TCXO y 1,5 ms de transición adicional, el control MeshCore exclusivo calcula 35 762 µs de RX y 22 684 µs de sueño. Son valores calculados. La prueba de producción con el modo dual activo valida el funcionamiento con la preferencia habilitada, sin demostrar sueño físico ni ahorro de energía.
+
+## Ciclo dual experimental en la T1000‑E
+
+En una segunda prueba instrumentada se confirmó SetRxDutyCycle en lugar de la ruta continua. El [informe del banco, los parches y el script](lr-rx/README.md) detallan cómo repetirla. Con D = 5, sueño limitado por el preámbulo de 16 símbolos y escucha dimensionada para el de 32, se recuperaron 44/44 sondas de 48 bytes entre 30 y 40 ms, repartidas a partes iguales entre ambos protocolos. El control adicional a 24 ms perdió dos sondas Meshtastic. A 46 ms y al volver a 35 ms pasaron todos los pares. El total dual con ciclo fue 54/56 y el subconjunto a 35 ms fue 32/32. El primer cambio se disparó tras la IRQ de preámbulo. La vuelta a 0x2B se hizo al rearmar. La fracción de sueño nominal fue del 5,86 % en reposo. Este resultado corresponde al LR1110 y al perfil SF7/BW62,5. El umbral D = 8 continúa vigente en producción. No hay medición eléctrica ni caracterización de sensibilidad.
+
+## Verificación de la integración
+
+El build Companion dual de T1000‑E pasó de 443 380 a 444 276 bytes de flash y de 233 256 a 233 320 bytes de RAM frente a 13ac8642. Se comprobó que la imagen final coincide byte a byte con la de la prueba de textos. Se compilaron también MeshTracker X1 Companion dual, ThinkNode M1 Companion dual, T1000‑E Companion sin Meshtastic y T1000‑E repetidor dual. Solo se ejecutó el nuevo firmware en la T1000‑E Companion. El M1 emisor mantuvo la imagen de diagnóstico. La suite de host en macOS pasó 692/692 con `python3 tests/run.py run`.
+
+## Datos del banco
+
+- [Barrido SF7 a 62,5 kHz](lr-rx/sf7-bw62.csv). Una fila por palabra RX con totales enviados y coincidencias por protocolo.
+- [Control de CR, ventana única y modo automático](lr-rx/ventanas.csv). M indica MeshCore y T indica Meshtastic. match vale 1 si se recuperó la sonda íntegra. Los contadores de IRQ incluyen tráfico ambiental. En automático, trace contiene retardo, fase, cambios, restauraciones, tiempos de ambas escrituras desde el preámbulo y errores de comando y planificación.

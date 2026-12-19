@@ -1,0 +1,131 @@
+--- a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
++++ b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+@@ -229,10 +229,13 @@
+
+ /* ZTC: sync changes must leave the detector in RX. */
+ #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
++atomic_t bank[7];
++atomic_t dc_us = ATOMIC_INIT(35000);
+ static int lr11xx_write_sync(const struct device *dev, uint8_t word)
+ {
+ 	struct lr11xx_data *data = dev->data;
+
++	if(word==0x12) { atomic_inc(bank+6); }
+ 	return lr11xx_status(lr11xx_radio_set_lora_sync_word(&data->hal_ctx, word));
+ }
+ #endif
+@@ -669,7 +672,8 @@
+ 	lora_radio_zc_rx_reset(dev);
+
+ 	ret = lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(ctx, steps));
+-	data->in_standby = false;
++	if(!ret){atomic_set(bank,1);}
++data->in_standby = false;
+ 	if (ret < 0) {
+ 		return ret;
+ 	}
+@@ -712,7 +716,7 @@
+ #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+ 	ztc_lr_cancel(&data->dual);
+ 	if (data->dual.switch_us) {
+-		ret = lr11xx_write_sync(dev, 0x22);
++		ret = lr11xx_write_sync(dev, 0x2b);
+ 		if (ret < 0) {
+ 			return ret;
+ 		}
+@@ -723,7 +727,8 @@
+
+ 	ret = lr11xx_status(lr11xx_radio_set_rx_duty_cycle_with_timings_in_rtc_step(
+ 		ctx, rx_steps, slp_steps, LR11XX_RADIO_RX_DUTY_CYCLE_MODE_RX));
+-	data->in_standby = false;
++	if(!ret){atomic_set(bank,2); atomic_set(bank+1,rx_us); atomic_set(bank+2,sleep_us);}
++data->in_standby = false;
+ 	return ret;
+ }
+
+@@ -758,6 +763,10 @@
+
+ 			len = MIN(rx_stat.pld_len_in_bytes, size);
+ 			lr11xx_regmem_read_buffer8(ctx, buf, rx_stat.buffer_start_pointer, len);
++if(len==48 && !memcmp(buf,"ZLRA",4)){
++ int i=6;for(;i<48;i++) if(buf[i]!=(uint8_t)(buf[5]*73+i*37+i*i))break;
++ if(i==48){atomic_set(bank+3,buf[4]);atomic_set(bank+4,buf[5]);atomic_inc(bank+5);}
++}
+ 		} else {
+ 			LOG_WRN("RX: invalid length");
+ 		}
+--- a/zephcore/patches/zephyr-new/drivers/lora/native/common/ztc_lr_sync.h
++++ b/zephcore/patches/zephyr-new/drivers/lora/native/common/ztc_lr_sync.h
+@@ -3,6 +3,7 @@
+ #pragma once
+
+ #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
++extern atomic_t dc_us;
+ enum ztc_lr_phase { ZTC_IDLE, ZTC_WAIT, ZTC_HOLD };
+
+ struct ztc_lr_sync {
+@@ -58,13 +59,13 @@
+
+ 	k_mutex_lock(&radio->lock, K_FOREVER);
+ 	/* A cancelled invocation may have waited on the lock across a rearm. */
+-	if (radio->op == LORA_RADIO_OP_RX && s->phase != ZTC_IDLE &&
++	if ((radio->op == LORA_RADIO_OP_RX || radio->op == LORA_RADIO_OP_RX_DUTY_CYCLE) && s->phase != ZTC_IDLE &&
+ 	    !k_work_delayable_remaining_get(&s->work)) {
+ 		bool restore = s->phase == ZTC_HOLD;
+ 		int rc = s->write(s->dev, restore ? 0x2b : 0x12);
+
+ 		s->phase = ZTC_IDLE;
+-		if (!rc && !restore) {
++		if (!rc && !restore && radio->op == LORA_RADIO_OP_RX) {
+ 			s->phase = ZTC_HOLD;
+ 			rc = ztc_lr_schedule(s, s->hold_us);
+ 		}
+@@ -79,11 +80,11 @@
+ {
+ 	struct lora_radio_data *radio = (struct lora_radio_data *)s->dev->data;
+
+-	if (s->switch_us && radio->op == LORA_RADIO_OP_RX && s->phase == ZTC_IDLE &&
++	if (s->switch_us && (radio->op == LORA_RADIO_OP_RX || radio->op == LORA_RADIO_OP_RX_DUTY_CYCLE) && s->phase == ZTC_IDLE &&
+ 	    !zc->rx_packet_active && (irq & zc->ops->irq_preamble) &&
+ 	    !(irq & (zc->ops->irq_terminal | zc->ops->irq_header_valid))) {
+ 		s->phase = ZTC_WAIT;
+-		return ztc_lr_schedule(s, s->switch_us);
++		return ztc_lr_schedule(s, radio->op == LORA_RADIO_OP_RX ? s->switch_us : atomic_get(&dc_us));
+ 	}
+ 	return 0;
+ }
+--- a/zephcore/src/main_companion.cpp
++++ b/zephcore/src/main_companion.cpp
+@@ -859,10 +859,11 @@
+ #if ZEPHCORE_USB_STACK
+ /* A USB text-CLI line. The reply is framed like the repeater's serial CLI
+  * ("\r\n  -> <reply>\r\n") so web serial consoles render it the same. */
++extern "C" atomic_t bank[7], dc_us;
+ static void companion_cli_run(const char *line)
+ {
+ 	char reply[COMPANION_CLI_PREFIX_ROOM + CLI_REPLY_SIZE];
+-	companion_mesh.handleCommand(line, 0, reply);
++	if(!strncmp(line,"dcus ",5) && atoi(line+5)>=24000 && atoi(line+5)<=46000){atomic_set(&dc_us,atoi(line+5));snprintf(reply,sizeof reply,"DC %d",(int)atomic_get(&dc_us));}else if(!strcmp(line,"bank"))snprintf(reply,sizeof reply,"RX %d %d %d %d %d %d %d",(int)atomic_get(bank+0),(int)atomic_get(bank+1),(int)atomic_get(bank+2),(int)atomic_get(bank+3),(int)atomic_get(bank+4),(int)atomic_get(bank+5),(int)atomic_get(bank+6));else companion_mesh.handleCommand(line, 0, reply);
+ 	if (reply[0] != '\0') {
+ 		zephcore_usb_companion_write_text("\r\n  -> ", 7);
+ 		zephcore_usb_companion_write_text(reply, strlen(reply));
+--- a/zephcore/adapters/radio/LoRaRadio.cpp
++++ b/zephcore/adapters/radio/LoRaRadio.cpp
+@@ -690,14 +690,15 @@
+ 		const uint32_t bw_hz = bandwidth_to_hz(cfg.bandwidth);
+ 		const uint16_t P = atomic_get(&_mt_listen) && cfg.preamble_len > kMeshtasticPreambleLen
+ 					   ? kMeshtasticPreambleLen : cfg.preamble_len;
+-		const uint16_t D = rxDutyDetectSymbols(sf);
++		const bool split = P == 16 && cfg.preamble_len == 32 && sf == 7 && bw_hz == 62500;
++		const uint16_t D = split ? 5 : rxDutyDetectSymbols(sf);
+ 		const uint32_t trans_us = hwWakeupTimeUs();
+ 		const struct zc_lora_rx_duty w =
+ 			zc_lora_rx_duty_window(sf, bw_hz, P, D,
+ 					       CONFIG_ZEPHCORE_LORA_DC_MARGIN_PCT, trans_us);
+
+ 		if (w.reason == ZC_LORA_RX_DUTY_OK) {
+-			const uint32_t rx_us = w.rx_us;
++			const uint32_t rx_us = split ? (46U * 2048U - w.sleep_us + 1U) / 2U : w.rx_us;
+ 			const uint32_t sleep_us = w.sleep_us;
+
+ 			if (rx_us != _dc_last_rx_us ||

@@ -29,6 +29,7 @@ target_sources(zephcore_unit PRIVATE
   unit/ztc_dispatcher_tests.cpp
   unit/ztc_esp32_usb_tests.cpp
   unit/ztc_lora_timing_tests.cpp
+  unit/ztc_lr_sync_tests.cpp
   unit/ztc_mt_contact_key_tests.cpp
   unit/ztc_policy_tests.cpp
   unit/ztc_prefs_json_tests.cpp
