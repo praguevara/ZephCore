@@ -104,6 +104,59 @@ the emulator support files. Both all-official controls use the original emulator
 When upgrading MeshBench, recheck the platform template, INTEN implementation, pinned hashes,
 Python client, console provisioning and flash layout before trusting results.
 
+### Radio profile
+
+The engine takes a frame's airtime and the virtual SX1262 `TxDone` from each node's project radio, not from
+the modulation the firmware sets on the chip (MeshBench/meshbench#830). The default project radio is
+`EU/UK (Narrow)`: SF8, CR 4/8. `tests/meshbench/radio_profile.py` therefore applies one radio per run to both sides:
+
+* Engine: `radio.preset` after placing every node. Before that it answers `nodes: 0` and changes nothing.
+* Zephyr repeaters: `tempradio` with the same values.
+* Official repeaters: `set radio`, `reboot`, then `get radio` must report the values. With `tempradio` the
+  official Bob missed the relayed advert in 4 of 14 runs. Its counters show it had also missed the startup frame sent
+  about when 1.14.1 applies the settings. With the reboot it happened in 1 of 30. Not traced, nor checked on a real
+  SX1262.
+* USB companions: `companion.connect` sends them the engine's radio.
+
+`ZTC_RADIO_PRESET` selects `Portugal 868` (default: 869.618 MHz, SF7, 62.5 kHz, CR 4/6, ZephtaCore's own default)
+or `EU/UK (Narrow)`. `results/<case>/radio.json` records what was applied. The multi-node `bbs_sync_*` cases always run at
+500 kHz, SF7, CR 4/5 on both sides: BBS sync waits 1000 x airtime between frames, so on a mesh preset a
+convergence takes longer than the 512 s that Renode's RTC1 allows. MeshBench has no such preset; the harness writes it into
+a saved project and reopens it.
+
+Before this, firmware and engine disagreed in every case:
+
+| Nodes | Firmware radio | Engine radio | 116-byte frame, firmware / engine |
+| --- | --- | --- | --- |
+| ZephtaCore and ZephCore repeaters in `test_relay.py`, `bbs_lifecycle_isolation`, `bbs_companion_dm` | SF8, 62.5 kHz, CR 4/5 (`tempradio`) | SF8, 62.5 kHz, CR 4/8 | 796 / 1164 ms |
+| Official 1.14.1 repeaters | SF8, 62.5 kHz, CR 4/5 (image default), 16-symbol preamble | same | 730 / 1164 ms |
+| USB companions | SF8, 62.5 kHz, CR 4/8 (sent by MeshBench) | same | 1164 / 1164 ms |
+| `bbs_sync_*`, `bbs_private_no_public_leak`, BBS-Lite | SF7, 500 kHz, CR 4/5 (`tempradio`) | same | 55 / 1164 ms |
+| ZephtaCore before `tempradio` (startup NodeInfo) | SF7, 62.5 kHz, CR 4/6 | same | 508 / 1164 ms |
+
+The Zephyr driver aborts a transmission at 2 x its own airtime + 100 ms. Only the last two rows pass that limit
+(210 and 1116 ms for this frame); in the first two the frames were up to 1.6 times too long, without an abort. Timings
+measured before this change are not comparable with later ones.
+
+Local runs of 2026-12-19 (macOS, RAK4631 images of 6e69dea9, BBS image of 21f30858, harness of PR #64 plus this change):
+
+| Suite | Result |
+| --- | --- |
+| `test_relay.py`, 20 cases x 3, Portugal 868 | 58 of 60 pass |
+| `official`, `candidate`, `interop`, `diamond`, EU/UK (Narrow) | 4 of 4 pass |
+| Four short BBS cases x 2, matched radios | 8 of 8 pass |
+| Same four, previous mismatched radios, once | 4 of 4 pass |
+
+The matched radio removes the impossible overlaps: with the old settings `bbs_sync_pair` had two pairs of transmissions by the
+same node overlapping and one `receiver-busy` miss, now none. It does not remove two known failures. In `route_recovery`
+both relays drew the same forward slot and collided at Bob (liquidraver/ZephCore#137). In `upstream` the official Bob
+counted no reception although the engine delivered the frame. A separate run of this change without PR #64
+passed `candidate` and `remote_admin` and failed `relayed_interop`: the official companion Bob also missed Alice's
+relayed advert and received again only after its own transmission.
+
+Still not matched: the engine always counts a 32-symbol preamble at SF7 and SF8. Official 1.14.1 and the Meshtastic
+frames of ZephtaCore send 16, so at SF7 the engine adds 33 ms to each of them.
+
 ### Multi-hop and scale
 
 The chain pins the three adjacent pairs at 95 dB and all other pairs at 200 dB.
@@ -298,8 +351,8 @@ All candidate runs used this image unchanged. No physical board was flashed.
   the flash image for every node. In an earlier run asynchronous pinning left native processes running
   despite the reported firmware labels. Discard that run. An engine RX event alone does not prove that the
   Zephyr driver consumed a packet.
-* Default ZephtaCore was SF7 CR4/6, official peers SF8 CR4/5. Use the local CLI command
-  `tempradio 869.618,62.5,8,5,10`. The console reports the saved parameters on get radio. The SPI trace
+* Default ZephtaCore was SF7 CR4/6, official peers SF8 CR4/5. This experiment used the local CLI command
+  `tempradio 869.618,62.5,8,5,10`; the suite now follows [Radio profile](#radio-profile). The console reports the saved parameters on get radio. The SPI trace
   shows SetModulationParams changing from 8B 07 03 02 00 to 8B 08 03 01 00.
 
 ### Isolated relay result
@@ -358,7 +411,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 3. **Companion flood adverts, official `P0.09` hook, and `tempradio` settle:**
    * `companion.advert(..., flood=True)` emits zero-hop adverts in MeshBench 0.5.0; relayed companion discovery uses `companion.raw` `[7, 1]`.
    * `tests/meshbench/renode` gates the active-low `P0.09` user-button read hook (`value | 512`) on `ZTC_OFFICIAL_COMPANIONS` instead of `Alice` alone, unblocking multi-role `interop` and `relayed_interop`.
-   * `tempradio 869.618,62.5,8,5,10` schedules `set_radio_at = futureMillis(2000)` (`RepeaterMesh`), so provisioning waits `3 s` sim time before originating traffic; `diamond` and `route_recovery` place ZephtaCore on `Bob` too because official MeshCore defaults `rxdelay` differently.
+   * `tempradio` schedules `set_radio_at = futureMillis(2000)` (`RepeaterMesh`), so provisioning waits `3 s` sim time before originating traffic; `diamond` and `route_recovery` place ZephtaCore on `Bob` too because official MeshCore defaults `rxdelay` differently.
 4. **Flash persistence in Renode (`NRF52840_NVMC.cs` vs in-process `reboot`):**
    Inspecting MeshBench's `NRF52840_NVMC.cs` showed `Keep()` only persists `0xED000..0xF4000` (`MESHBENCH_FLASH_KEEP`) when crossing `ConfigMode != ReadOnly -> ReadOnly`, missing ZephtaCore's `NVS` (`0xD0000`) and `LittleFS` (`0xD4000..0xF4000`) across separate Renode launches. Issuing CLI `reboot` within the same running Renode instance preserves sysbus flash cleanly, allowing `persistence` to verify `set name`, `set repeat`, `password`, and `region denyf *` + `region save` (`-> *^`) end to end.
 5. **Collision stress and `Alice2` payload sizing (`collision_recovery`):**
@@ -386,7 +439,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 `tests/meshbench/test_bbs.py` extends the Renode (`RAK4631`) suite to cover BBS lifecycle, storage isolation, and multi-node LoRa sync without wearing hardware flash:
 
 * `bbs_lifecycle_isolation`: `cfg=0 state=off` default, `mc.bbs.enable on`, post persistence across CLI `reboot`, `mc.bbs.repair`, `mc.bbs.reset confirm`, and continued packet forwarding.
-* `bbs_sync_pair`: 2-node bidirectional shared-board sync (`NodeA <-> NodeB`) over virtual SX1262 (`869.618,500,7,5`), converging in the first sweep (`< 512 s`).
+* `bbs_sync_pair`: 2-node bidirectional shared-board sync (`NodeA <-> NodeB`) over virtual SX1262 (`869.618,500,7,5` on firmware and engine), converging in the first sweep (`< 512 s`).
 * `bbs_sync_reset_rejoin`: post-reset `mc.bbs.sync.board.join` recovery and 3rd post convergence without ID collisions (R06; requires multi-sweep sim time `> 512 s`, verified on real hardware `V4.3 <-> M1`).
 * `bbs_sync_chain_3nodes`: 3-node chain (`NodeA - NodeB - NodeC`) with `A-C` blocked (`loss_db=200`), pause/resume on `NodeC`, transitive convergence, and origin withdrawal (`mc.bbs.del`) propagation.
 * `bbs_sync_route_recovery`: diamond failover when `Relay1` is cut (`loss_db=200`) and traffic shifts to `Relay2`.

@@ -14,6 +14,8 @@ import time
 
 import pytest
 
+import radio_profile
+
 
 def verify_flash(node, image):
 	uf2 = image.read_bytes()
@@ -53,7 +55,7 @@ def _setup_env(case, monkeypatch, tmp_path, images):
 		cache = home / "Library/Caches/meshbench"
 	out = lab / "results" / case
 	out.mkdir(parents=True, exist_ok=True)
-	for pattern in ("events*.json", "usb.json", "sizes.json", "*-console.log", "*-emulator.log"):
+	for pattern in ("events*.json", "radio.json", "usb.json", "sizes.json", "*-console.log", "*-emulator.log"):
 		for old in out.glob(pattern):
 			old.unlink()
 	nodes = cache / "nodefs"
@@ -102,9 +104,12 @@ def _sim_advance(wb, seconds):
 	)
 
 
-def _boot_zephyr_repeaters(wb, nodes, peers, images, links, radio="869.618,500,7,5,60"):
+# BBS sync waits 1000 x airtime between frames (RepeaterBbsSync.cpp AIRTIME_SCALE), about 5 minutes on
+# a mesh preset. A convergence then outlasts Renode's 512 s RTC1 wrap, so those cases run on FAST.
+def _boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio=radio_profile.PRESET):
 	from meshbench import Board
 
+	radio_profile.apply_engine(wb, len(peers), out, radio)
 	builds = {}
 	for name, image in images.items():
 		key = str(image)
@@ -121,7 +126,7 @@ def _boot_zephyr_repeaters(wb, nodes, peers, images, links, radio="869.618,500,7
 	if wb.sim.state().now_ms < 52000:
 		wb.sim.wait_until(timedelta(seconds=52), timeout=timedelta(minutes=2))
 	for name in peers:
-		_command(peers, nodes, name, f"tempradio {radio}", "OK - temp params")
+		_command(peers, nodes, name, radio_profile.tempradio(radio), "OK - temp params")
 	_sim_advance(wb, 3)
 
 
@@ -165,7 +170,7 @@ def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 	}
 	images = {name: bbs_image for name in peers}
 	links = [("Alice", "Bob", 200), ("Alice", "Relay", 95), ("Relay", "Bob", 95)]
-	_boot_zephyr_repeaters(wb, nodes, peers, images, links, radio="869.618,62.5,8,5,10")
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out)
 
 	try:
 		_command(peers, nodes, "Relay", "set name BbsIso", "-> OK")
@@ -183,7 +188,7 @@ def _run_lifecycle_isolation(wb, nodes, out, bbs_image):
 		if wb.sim.state().now_ms < reboot_pos + 52000:
 			_sim_advance(wb, 52)
 
-		_command(peers, nodes, "Relay", "tempradio 869.618,62.5,8,5,10", "OK - temp params")
+		_command(peers, nodes, "Relay", radio_profile.tempradio(), "OK - temp params")
 		_sim_advance(wb, 3)
 		_command(peers, nodes, "Relay", "mc.bbs.status", "cfg=1 state=online")
 		_command(peers, nodes, "Relay", "mc.bbs.boards", "1:General(2)")
@@ -234,7 +239,7 @@ def _run_sync_pair(wb, nodes, out, bbs_image, test_reset_rejoin=False):
 		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.16),
 	}
 	images = {name: bbs_image for name in peers}
-	_boot_zephyr_repeaters(wb, nodes, peers, images, [("NodeA", "NodeB", 95)])
+	_boot_zephyr_repeaters(wb, nodes, peers, images, [("NodeA", "NodeB", 95)], out, radio_profile.FAST)
 
 	try:
 		key_a = _enable_bbs(peers, nodes, "NodeA")
@@ -308,7 +313,7 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image):
 	}
 	images = {name: bbs_image for name in peers}
 	links = [("NodeA", "NodeB", 95), ("NodeB", "NodeC", 95), ("NodeA", "NodeC", 200)]
-	_boot_zephyr_repeaters(wb, nodes, peers, images, links)
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST)
 
 	try:
 		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
@@ -360,7 +365,7 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 		("NodeA", "Relay1", 95), ("Relay1", "NodeB", 95),
 		("NodeA", "Relay2", 200), ("Relay2", "NodeB", 200),
 	]
-	_boot_zephyr_repeaters(wb, nodes, peers, images, links)
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST)
 
 	try:
 		key_a = _enable_bbs(peers, nodes, "NodeA")
@@ -400,7 +405,7 @@ def _run_sync_peer_revoke(wb, nodes, out, bbs_image):
 	}
 	images = {name: bbs_image for name in peers}
 	links = [("NodeA", "NodeB", 95), ("NodeB", "NodeC", 95), ("NodeA", "NodeC", 200)]
-	_boot_zephyr_repeaters(wb, nodes, peers, images, links)
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST)
 
 	try:
 		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
@@ -442,7 +447,7 @@ def _run_sync_window_32(wb, nodes, out, bbs_image):
 		"NodeB": wb.nodes.place("NodeB", board=Board.RAK_4631, lat=56.19, lon=-3.16),
 	}
 	images = {name: bbs_image for name in peers}
-	_boot_zephyr_repeaters(wb, nodes, peers, images, [("NodeA", "NodeB", 95)])
+	_boot_zephyr_repeaters(wb, nodes, peers, images, [("NodeA", "NodeB", 95)], out, radio_profile.FAST)
 
 	try:
 		key_a = _enable_bbs(peers, nodes, "NodeA")
@@ -481,7 +486,7 @@ def _run_sync_mesh_4bbs(wb, nodes, out, bbs_image):
 		("NodeC", "NodeD", 95), ("NodeD", "NodeA", 95),
 		("NodeA", "NodeC", 200), ("NodeB", "NodeD", 200),
 	]
-	_boot_zephyr_repeaters(wb, nodes, peers, images, links)
+	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST)
 
 	try:
 		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
@@ -517,7 +522,7 @@ def _run_private_no_public_leak(wb, nodes, out, bbs_image):
 		"Observer": wb.nodes.place("Observer", board=Board.RAK_4631, lat=56.19, lon=-3.17),
 	}
 	images = {name: bbs_image for name in peers}
-	_boot_zephyr_repeaters(wb, nodes, peers, images, [("BbsPriv", "Observer", 95)])
+	_boot_zephyr_repeaters(wb, nodes, peers, images, [("BbsPriv", "Observer", 95)], out)
 
 	try:
 		_enable_bbs(peers, nodes, "BbsPriv")
@@ -548,6 +553,7 @@ def _run_companion_dm(wb, nodes, out, bbs_image, companion_image):
 	bbs_build = wb.firmware.import_(str(bbs_image), "repeater", board=Board.RAK_4631,
 		label="bbs-node", dialect="none")
 	bbs.set_firmware(bbs_build, apply=False)
+	radio_profile.apply_engine(wb, 2, out)
 	wb.call("link.pin", {"a": "Alice", "b": "BbsNode", "loss_db": 95})
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	verify_flash(nodes / "Alice", companion_image)
@@ -559,7 +565,7 @@ def _run_companion_dm(wb, nodes, out, bbs_image, companion_image):
 		wb.sim.wait_until(timedelta(seconds=52), timeout=timedelta(minutes=2))
 
 	peers = {"BbsNode": bbs}
-	_command(peers, nodes, "BbsNode", "tempradio 869.618,62.5,8,5,10", "OK - temp params")
+	_command(peers, nodes, "BbsNode", radio_profile.tempradio(), "OK - temp params")
 	_command(peers, nodes, "BbsNode", "set name BbsLab", "-> OK")
 	_enable_bbs(peers, nodes, "BbsNode")
 	_sim_advance(wb, 3)
@@ -600,7 +606,7 @@ def _run_bbs_lite_rotation(wb, nodes, out, lite_image):
 
 	wb.project.new()
 	peers = {"LiteNode": wb.nodes.place("LiteNode", board=Board.RAK_4631, lat=56.19, lon=-3.18)}
-	_boot_zephyr_repeaters(wb, nodes, peers, {"LiteNode": lite_image}, [])
+	_boot_zephyr_repeaters(wb, nodes, peers, {"LiteNode": lite_image}, [], out)
 
 	try:
 		st0 = _command(peers, nodes, "LiteNode", "mc.bbs.status", "-> ")
