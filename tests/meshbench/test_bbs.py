@@ -363,9 +363,11 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 	links = [
 		("NodeA", "NodeB", 200),
 		("NodeA", "Relay1", 95), ("Relay1", "NodeB", 95),
-		("NodeA", "Relay2", 200), ("Relay2", "NodeB", 200),
+		("NodeA", "Relay2", 95), ("Relay2", "NodeB", 95),
+		("Relay1", "Relay2", 200),
 	]
 	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST)
+	_command(peers, nodes, "Relay2", "set repeat off", "OK - repeat is now OFF")
 
 	try:
 		key_a = _enable_bbs(peers, nodes, "NodeA")
@@ -381,11 +383,10 @@ def _run_sync_route_recovery(wb, nodes, out, bbs_image):
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 1,
 			step_s=60, max_sim_s=480, desc="NodeB receives post 1 via Relay1")
 
-		# Cut Relay1 and bring up Relay2, then post again from A.
-		wb.call("link.pin", {"a": "NodeA", "b": "Relay1", "loss_db": 200})
-		wb.call("link.pin", {"a": "Relay1", "b": "NodeB", "loss_db": 200})
-		wb.call("link.pin", {"a": "NodeA", "b": "Relay2", "loss_db": 95})
-		wb.call("link.pin", {"a": "Relay2", "b": "NodeB", "loss_db": 95})
+		# Cut Relay1 and bring up Relay2, then post again from A. link.pin would rebuild
+		# the engine and stop every node's firmware.
+		_command(peers, nodes, "Relay1", "set repeat off", "OK - repeat is now OFF")
+		_command(peers, nodes, "Relay2", "set repeat on", "OK - repeat is now ON")
 		_command(peers, nodes, "NodeA", f"mc.bbs.post {bid_a} Via Relay2", "OK - post")
 
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 2,

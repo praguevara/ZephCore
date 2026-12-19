@@ -442,7 +442,7 @@ Every finding below came from local Renode, QEMU, and MeshBench runs while build
 * `bbs_sync_pair`: 2-node bidirectional shared-board sync (`NodeA <-> NodeB`) over virtual SX1262 (`869.618,500,7,5` on firmware and engine), converging in the first sweep (`< 512 s`).
 * `bbs_sync_reset_rejoin`: post-reset `mc.bbs.sync.board.join` recovery and 3rd post convergence without ID collisions (R06; requires multi-sweep sim time `> 512 s`, verified on real hardware `V4.3 <-> M1`).
 * `bbs_sync_chain_3nodes`: 3-node chain (`NodeA - NodeB - NodeC`) with `A-C` blocked (`loss_db=200`), pause/resume on `NodeC`, transitive convergence, and origin withdrawal (`mc.bbs.del`) propagation.
-* `bbs_sync_route_recovery`: diamond failover when `Relay1` is cut (`loss_db=200`) and traffic shifts to `Relay2`.
+* `bbs_sync_route_recovery`: diamond failover when `Relay1` stops repeating and `Relay2` starts (`set repeat`). `link.pin` on a running simulation rebuilds the engine and stops all firmware, so it only sets links before the start.
 * `bbs_sync_peer_revoke`: revoking `NodeC` from `NodeB` stops further sync propagation to `NodeC` while `NodeA -> NodeB` continues.
 * `bbs_sync_window_32`: publishing 34 posts saturates and syncs the 32-post shared window cleanly (`error=-`).
 * `bbs_sync_mesh_4bbs`: 4-node ring (`NodeA - NodeB - NodeC - NodeD - NodeA`, diagonals blocked at `loss_db=200`) converges across multiple `SYNC_LINKS`.
