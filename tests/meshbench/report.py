@@ -309,6 +309,19 @@ def summarize_relay(lab):
 		for row in companion_rows:
 			print(f"| {row[0]} | {row[1]} | `{row[2]}` | {row[3]} | {row[4]} | {row[5]} | {row[6]} |")
 
+	soak_rows = [m["latencies"] for case, m, _, _ in message_rows if case == "soak" and len(m["latencies"]) >= 2]
+	if soak_rows:
+		lats = soak_rows[0]
+		half = len(lats) // 2
+		first_med = median(lats[:half])
+		second_med = median(lats[half:])
+		drift = second_med - first_med
+		sign = "+" if drift > 0 else ""
+		print("\n### Soak latency trend (engine ms)")
+		print("| Rounds | First-half median | Second-half median | Drift | Min / Max |")
+		print("|---:|---:|---:|---:|---|")
+		print(f"| {len(lats)} | {first_med:.0f} | {second_med:.0f} | {sign}{drift:.0f} | {min(lats)} / {max(lats)} |")
+
 	mem_path = lab / "memory.json"
 	if mem_path.exists():
 		mem = json.loads(mem_path.read_text())

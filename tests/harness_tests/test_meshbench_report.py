@@ -283,6 +283,25 @@ class MeshbenchReportTests(unittest.TestCase):
 		self.assertIn("Firmware memory (RAK4631 ELF vs UF2)", out)
 		self.assertIn("| repeater | 350000 | 108000 |", out)
 
+	def test_soak_trend_reports_first_and_second_half_medians(self):
+		import json
+		collected = "tests/meshbench/test_relay.py::test_relay[soak]\n\n1 test collected\n"
+		xml = junit(case("test_relay", "test_relay[soak]"))
+		lab = self.lab(xml, collected=collected, evidence=("soak",))
+		out = lab.path / "results/soak"
+		(out / "images.json").write_text(json.dumps({"Relay": "soak-sha"}))
+		for idx, latency in enumerate((1000, 1020, 1040, 1100)):
+			name = "events.json" if idx == 0 else f"events-{idx}.json"
+			(out / name).write_text(json.dumps([
+				{"kind": "tx", "from_": "Alice", "to": "", "at_ms": idx * 10000, "message_id": idx + 1, "detail": "116 bytes, 508 ms on air"},
+				{"kind": "tx", "from_": "Relay", "to": "", "at_ms": idx * 10000 + 600, "message_id": idx + 1, "detail": "117 bytes"},
+				{"kind": "rx", "from_": "Relay", "to": "Bob", "at_ms": idx * 10000 + latency, "message_id": idx + 1, "detail": "ok"},
+			]))
+		code, text = lab.run("--check")
+		self.assertEqual(code, 0)
+		self.assertIn("### Soak latency trend (engine ms)", text)
+		self.assertIn("| 4 | 1010 | 1070 | +60 | 1000 / 1100 |", text)
+
 
 if __name__ == "__main__":
 	unittest.main()
