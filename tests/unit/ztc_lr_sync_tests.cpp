@@ -56,6 +56,8 @@ TEST(lr_window, "ZTC-LRSYNC-001", "Only split preambles use a scaled dual window
 }
 
 TEST(lr_cycle, "ZTC-LRSYNC-002", "IRQ, restore, cancellation, sleeping radio and failed SPI") {
+	words.clear();
+	error = aborted = 0;
 	lora_radio_data radio{0, 1, 0};
 	device dev{&radio};
 	masks bits{1, 2, 4};
@@ -90,5 +92,36 @@ TEST(lr_cycle, "ZTC-LRSYNC-002", "IRQ, restore, cancellation, sleeping radio and
 	CHECK(!ztc_lr_irq(&s, &zc, 1));
 	fire();
 	CHECK(aborted == error && s.phase == ZTC_IDLE && !radio.lock);
+}
+
+TEST(lr_tx_claim, "ZTC-LRTX-002", "A queued switch or restore cannot write after TX claims the radio") {
+	words.clear();
+	error = aborted = 0;
+	lora_radio_data radio{0, LORA_RADIO_OP_RX, 0};
+	device dev{&radio};
+	masks bits{1, 2, 4};
+	lora_radio_zc zc{false, &bits};
+	ztc_lr_sync s{};
+	s.dev = &dev;
+	s.write = write_word;
+	lora_modem_config mc{62, 7, 32};
+	constexpr int tx = 2;
+	for (bool restore : {false, true}) {
+		radio.op = LORA_RADIO_OP_RX;
+		ztc_lr_config(&s, 0x22, &mc);
+		CHECK(!ztc_lr_irq(&s, &zc, 1) && s.phase == ZTC_WAIT);
+		if (restore) {
+			s.work.remaining = 0;
+			ztc_lr_work(&s.work.work);
+			CHECK(s.phase == ZTC_HOLD && words.back() == 0x12);
+		}
+		auto before = words.size();
+		radio.op = tx;
+		s.work.remaining = 0;
+		ztc_lr_work(&s.work.work);
+		CHECK(words.size() == before && !radio.lock && !aborted);
+		ztc_lr_config(&s, 0x22, &mc);
+		CHECK(s.phase == ZTC_IDLE);
+	}
 }
 }

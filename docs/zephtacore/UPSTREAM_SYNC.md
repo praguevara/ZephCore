@@ -65,7 +65,7 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/patches/zephyr-new/drivers/lora/native/common/lora_radio_zc.{h,c}` | `lora_radio_zc_abort_tx()` (`RADIO-1`) | Upstream PR candidate |
 | `zephcore/patches/zephyr-new/drivers/lora/native/sx126x/sx126x_zc.c` & `sx126x_ext.h` | `sx126x_abort_tx()`, `sx126x_set_sync_words()`, `sx126x_set_tx_preamble_len()` | `LoRaRadio.{h,cpp}` |
 | `zephcore/patches/zephyr-new/drivers/lora/native/common/ztc_lr_sync.h` | Dual RX preamble IRQ, timed sync word and rearm | LR11xx and LR20xx drivers, `ztc_lr_sync_tests.cpp` |
-| `zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.{h,c}` | Sync words, TX preamble, `lr11xx_abort_tx()`, `bool lr11xx_recalibrate()` (`RADIO-6`) | `LoRaRadio.{h,cpp}` |
+| `zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.{h,c}` | Checked modem/TX setup (ZTC-LRTX-001), sync words, TX preamble, `lr11xx_abort_tx()`, `bool lr11xx_recalibrate()` (`RADIO-6`) | `LoRaRadio.{h,cpp}` |
 | `zephcore/patches/zephyr-new/drivers/lora/lr20xx/lr20xx_lora.{h,c}` | Sync words (incl. `rx_rearm_prep` after CAD-busy), TX preamble, `lr20xx_abort_tx()`, `bool lr20xx_recalibrate()` (`RADIO-6`) | `LoRaRadio.{h,cpp}` |
 | `zephcore/patches/zephyr-new/include/zephyr/drivers/lora/zc_lora_timing.h` | `zc_lora_rx_duty` / `zc_lora_rx_duty_window()` | `LoRaRadio.cpp`, `ztc_*_tests.cpp` |
 | `zephcore/adapters/radio/LoRaRadioOps.h` & `radio_ops_{sx126x,lr1110,lr2021}.cpp` | `SyncKind`, `bool recalibrate`, `abort_tx`, `set_sync_words`, `set_tx_preamble_len` | `LoRaRadio.{h,cpp}` |
@@ -114,6 +114,8 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 ## 3. Upstream PR Backlog (`liquidraver/ZephCore`)
 
 Generic improvements currently carried in ZephtaCore that do not depend on Meshtastic and should be upstreamed as small, independent PRs to shrink the fork's footprint (note: ztc ADR 0018 `HEADER_ERR` rejection, `RADIO-5` LR20xx TCXO fallback and Zephyr `add26c03` `MMU_PAGE_SIZE=0x10000` are already resolved in `1.18.3-zephcore`):
+
+- **LR11xx TX setup** Propagate SDK errors before SetTx, including packet RAM and IRQ setup. See [TX experiments](lr-rx/TX.md).
 
 1. **`oled_power.c` devicetree identification (`9d433583` / `ce1d9275`):** Use `DT_HAS_COMPAT_STATUS_OKAY` + `I2C_DT_SPEC_GET` instead of hardcoded `0x3D` on `i2c0`.
 2. **Bounds & pool hygiene fixes (`429894aa`):** `RegionMap::putRegion` overflow check regardless of `id == 0` (`MESH-4`), `Mesh::routeRecvPacket` 6-bit hop cap (`n < 63`, `MESH-13`), `BaseChatMesh::importContact` pending loopback overwrite guard (`MESH-9`), and `StaticPoolPacketManager::allocNew` recycled-slot clearing (`MESH-7`).

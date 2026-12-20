@@ -83,3 +83,5 @@ Entre las dos últimas tandas enviamos cuatro textos privados desde la T1000‑E
 La [última prueba de tres horas](STABILITY.md#resultado-de-la-prueba-de-tres-horas) terminó sin bloqueos de BUSY ni recuperaciones. Se recibieron 27/28 sondas durante la prueba y 51/52 incluyendo los controles de la misma imagen. La prueba se limita al LR1110 del banco.
 
 El [análisis del bloqueo de BUSY](STABILITY.md) separa pérdidas aisladas de un parón persistente y recoge las pruebas de muestreo de ruido. La imagen de diagnóstico extendida usa receiver-stability.patch en lugar de receiver.patch. Los experimentos de esta sección se mantienen fuera del firmware de producción.
+
+[Diagnóstico de TX y repeticiones](TX.md) con pruebas de host, MeshBench y dos nodos físicos.

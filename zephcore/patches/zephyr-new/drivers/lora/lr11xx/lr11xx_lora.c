@@ -315,14 +315,17 @@ static uint16_t lr11xx_tx_preamble(const struct lr11xx_data *data)
 	return data->tx_preamble_len ? data->tx_preamble_len : data->modem_cfg.preamble_len;
 }
 
-static void lr11xx_apply_modem_config(struct lr11xx_data *data,
+/* ZTC: propagate setup failures before launching the packet. */
+static int lr11xx_apply_modem_config(struct lr11xx_data *data,
 				      const struct lr11xx_config *cfg,
 				      bool tx_mode)
 {
 	void *ctx = &data->hal_ctx;
 	struct lora_modem_config *mc = &data->modem_cfg;
 
-	lr11xx_radio_set_rf_freq(ctx, mc->frequency);
+	if (lr11xx_radio_set_rf_freq(ctx, mc->frequency) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	lr11xx_radio_mod_params_lora_t mod = {
 		.sf   = (lr11xx_radio_lora_sf_t)mc->datarate,
@@ -330,7 +333,9 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 		.cr   = cr_enum_to_lr11xx(mc->coding_rate),
 		.ldro = lr11xx_ldro(mc),
 	};
-	lr11xx_radio_set_lora_mod_params(ctx, &mod);
+	if (lr11xx_radio_set_lora_mod_params(ctx, &mod) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	lr11xx_radio_pkt_params_lora_t pkt = {
 		/* ZTC: per-frame TX preamble */
@@ -342,7 +347,9 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 		.iq = mc->iq_inverted ? LR11XX_RADIO_LORA_IQ_INVERTED
 				      : LR11XX_RADIO_LORA_IQ_STANDARD,
 	};
-	lr11xx_radio_set_lora_pkt_params(ctx, &pkt);
+	if (lr11xx_radio_set_lora_pkt_params(ctx, &pkt) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	/* ZTC: per-direction sync word (0 = from modem_cfg) */
 	uint8_t sync = tx_mode ? data->tx_sync_word : data->rx_sync_word;
@@ -353,7 +360,9 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 	}
 #endif
 
-	lr11xx_radio_set_lora_sync_word(ctx, sync ? sync : (mc->public_network ? 0x34 : 0x12));
+	if (lr11xx_radio_set_lora_sync_word(ctx, sync ? sync : (mc->public_network ? 0x34 : 0x12)) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	if (tx_mode) {
 		/* PA config BEFORE TX params — the power byte in SetTxParams
@@ -367,12 +376,16 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 			.pa_duty_cycle = cfg->pa_duty_cycle,
 			.pa_hp_sel = cfg->pa_hp_sel,
 		};
-		lr11xx_radio_set_pa_cfg(ctx, &pa);
-		lr11xx_radio_set_tx_params(ctx, mc->tx_power,
-					   LR11XX_RADIO_RAMP_48_US);
+		if (lr11xx_radio_set_pa_cfg(ctx, &pa) != LR11XX_STATUS_OK) {
+			return -EIO;
+		}
+		if (lr11xx_radio_set_tx_params(ctx, mc->tx_power,
+					   LR11XX_RADIO_RAMP_48_US) != LR11XX_STATUS_OK) {
+			return -EIO;
+		}
 	}
 
-	lr11xx_system_set_dio_irq_params(
+	return lr11xx_status(lr11xx_system_set_dio_irq_params(
 		ctx,
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
 		(data->dual.switch_us ? LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED : 0) |
@@ -386,7 +399,7 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 		/* CAD_DONE/DETECTED on DIO1, or the blocking LBT CAD never completes (its
 		 * semaphore is given by the DIO1 handler). Inert outside a CAD. */
 		LR11XX_SYSTEM_IRQ_CAD_DONE | LR11XX_SYSTEM_IRQ_CAD_DETECTED,
-		0);
+		0));
 }
 
 static uint32_t lr11xx_airtime(const struct device *dev, uint32_t data_len);
@@ -559,8 +572,11 @@ static int lr11xx_tx_start(const struct device *dev, const uint8_t *buf, uint32_
 
 	lr11xx_hal_disable_dio1_irq(&data->hal_ctx);
 
-	/* Apply TX config */
-	lr11xx_apply_modem_config(data, cfg, true);
+	/* ZTC: restore DIO1 on every exit, including a rejected setup. */
+	ret = lr11xx_apply_modem_config(data, cfg, true);
+	if (ret < 0) {
+		goto out;
+	}
 
 	/* Set TX packet length */
 	lr11xx_radio_pkt_params_lora_t pkt = {
@@ -575,14 +591,18 @@ static int lr11xx_tx_start(const struct device *dev, const uint8_t *buf, uint32_
 			? LR11XX_RADIO_LORA_IQ_INVERTED
 			: LR11XX_RADIO_LORA_IQ_STANDARD,
 	};
-	lr11xx_radio_set_lora_pkt_params(ctx, &pkt);
+	if (lr11xx_radio_set_lora_pkt_params(ctx, &pkt) != LR11XX_STATUS_OK ||
+	    lr11xx_regmem_write_buffer8(ctx, buf, data_len) != LR11XX_STATUS_OK ||
+	    lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK) != LR11XX_STATUS_OK) {
+		ret = -EIO;
+	}
 
-	/* Write TX buffer */
-	lr11xx_regmem_write_buffer8(ctx, buf, data_len);
-
-	/* Clear IRQ, enable DIO1 */
-	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
+out:
 	lr11xx_hal_enable_dio1_irq(&data->hal_ctx);
+
+	if (ret < 0) {
+		return ret;
+	}
 
 	/* Chip TX timeout (UM §7.2.3: it stops the transmission), saturated at
 	 * 24 bits: the SDK's ms helper overflows above 131 s. */
@@ -603,7 +623,11 @@ static int lr11xx_rx_prepare(const struct device *dev)
 	const struct lr11xx_config *cfg = dev->config;
 
 	lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
-	lr11xx_apply_modem_config(data, cfg, false);
+	/* ZTC: RX shares the checked modem configuration. */
+	int ret = lr11xx_apply_modem_config(data, cfg, false);
+	if (ret < 0) {
+		return ret;
+	}
 
 	if (data->rx_boost_enabled && !data->rx_boost_applied) {
 		lr11xx_radio_cfg_rx_boosted(&data->hal_ctx, true);
@@ -678,7 +702,11 @@ static int lr11xx_rx_start(const struct device *dev, bool continuous)
 	    s2.chip_mode != LR11XX_SYSTEM_CHIP_MODE_RX) {
 		LOG_WRN("RX entry: chip is in mode %d, not RX — full re-entry", (int)s2.chip_mode);
 		lr11xx_system_set_standby(ctx, LR11XX_SYSTEM_STANDBY_CFG_RC);
-		lr11xx_apply_modem_config(data, cfg, false);
+		/* ZTC: RX shares the checked modem configuration. */
+		ret = lr11xx_apply_modem_config(data, cfg, false);
+		if (ret < 0) {
+			return ret;
+		}
 		lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
 		ret = lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(ctx, steps));
 	}

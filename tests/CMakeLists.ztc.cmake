@@ -84,3 +84,10 @@ if(TARGET zephcore_fs_unit)
     ${PRODUCTION}/adapters/datastore/ContactChunks.c
   )
 endif()
+
+set(ZTC_LR_DRIVER "${PRODUCTION}/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c")
+set(ZTC_LR_EXTRACT "${CMAKE_CURRENT_LIST_DIR}/support/ztc_extract_lr_tx.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZTC_LR_DRIVER}" "${ZTC_LR_EXTRACT}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${ZTC_LR_EXTRACT}"
+  "${ZTC_LR_DRIVER}" "${CMAKE_CURRENT_BINARY_DIR}/ztc_lr_tx.inc" COMMAND_ERROR_IS_FATAL ANY)
+target_sources(zephcore_unit PRIVATE support/ztc_lr_bus.c unit/ztc_lr_tx_tests.cpp)

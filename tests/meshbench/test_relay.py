@@ -90,14 +90,14 @@ needs_usb = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requir
 
 @pytest.mark.skipif("ZTC_LAB" not in os.environ, reason="requires prepared MeshBench lab")
 @pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "previous", "upstream_sync", "chain", "mixed_chain", "diamond", "route_recovery",
-	pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
+	pytest.param("channel_echo", marks=needs_usb), pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
 	pytest.param("relayed_interop", marks=needs_usb), pytest.param("remote_admin", marks=needs_usb),
 	pytest.param("soak", marks=pytest.mark.skipif(os.getenv("ZTC_SOAK") != "true", reason="extended run"))])
 def test_relay(case, monkeypatch, tmp_path):
 	from meshbench import Workbench
 
 	lab = Path(os.environ["ZTC_LAB"]).resolve()
-	usb = case in ("companion", "interop", "relayed_interop", "remote_admin")
+	usb = case in ("channel_echo", "companion", "interop", "relayed_interop", "remote_admin")
 	candidate = Path(os.environ["ZTC_COMPANION" if usb else "ZTC_UF2"]).resolve()
 	if case in ("stable", "upstream", "previous", "upstream_sync"):
 		candidate = lab / f"{case}.uf2"
@@ -128,7 +128,10 @@ def test_relay(case, monkeypatch, tmp_path):
 	renode = Path(__file__).with_name("renode") if zephyr else emulator
 	monkeypatch.setenv("MESHBENCH_RENODE", str(renode))
 	monkeypatch.setenv("MESHBENCH_RENODE_SUPPORT", str(lab / "support" if zephyr else bin_dir / "renode-support"))
-	if case == "relayed_interop":
+	if case == "channel_echo":
+		images = {"Alice": candidate, "Relay": Path(os.environ["ZTC_UF2"]).resolve(), "Bob": candidate}
+		zephyr_nodes = "Alice,Relay,Bob"
+	elif case == "relayed_interop":
 		images = {"Alice": candidate, "Relay": Path(os.environ["ZTC_UF2"]).resolve(), "Bob": lab / "peer.uf2"}
 		zephyr_nodes = "Alice,Relay"
 	elif case == "remote_admin":
@@ -592,9 +595,37 @@ def run_companions(wb, nodes, images, out, record):
 				stats = json.loads(stats_out[stats_out.index("{"):].splitlines()[0])
 				assert stats["sent"] >= 2
 		else:
+			if has_relay:
+				# A valid first transmission can go unheard by the sender even when the relay decoded it.
+				pos = len(relay_log.read_text(errors="replace"))
+				relay_peer.console.send("set repeat off")
+				expect(relay_log, "repeat is now OFF", pos)
+				start = wb.sim.state().now_ms
+				wb.call("companion.send", {"node": "Alice", "channel": 0, "text": directions[0][2]})
+				wb.sim.wait_until(timedelta(milliseconds=start, seconds=4), timeout=timedelta(minutes=1))
+				events = [e for e in wb.events.recent(200) if e.at_ms >= start]
+				first, = [e for e in events if e.kind == "rx" and e.from_ == "Alice" and e.to == "Relay"]
+				assert not any(e.kind == "tx" and e.from_ == "Relay" and e.message_id == first.message_id
+					for e in events)
+				step("no_echo", packet=first.packet_id)
+				pos = len(relay_log.read_text(errors="replace"))
+				relay_peer.console.send("set repeat on")
+				expect(relay_log, "-> OK", pos)
 			for source, dest, text in directions:
+				start = wb.sim.state().now_ms
+				if has_relay:
+					recent = wb.call("companion.state", {"node": source})["recent"]
+					raw_count = recent.count("frame 136")
 				wb.call("companion.send", {"node": source, "channel": 0, "text": text})
 				expect(nodes / dest / "console.log", f"{names[source]}: {text}")
+				if has_relay:
+					events = [e for e in wb.events.recent(200) if e.at_ms >= start]
+					origin, = [e for e in events if e.kind == "rx" and e.from_ == source and e.to == "Relay"]
+					relay, = [e for e in events if e.kind == "tx" and e.from_ == "Relay"
+						and e.message_id == origin.message_id]
+					assert {e.to for e in events if e.kind == "rx" and e.packet_id == relay.packet_id} == {source, dest}
+					wait_state(source, lambda info: info["recent"].count("frame 136") > raw_count)
+					step("echo", source=source, dest=dest, packet=relay.packet_id)
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
 		usb = {name: wb.call("companion.state", {"node": name}) for name in companions}

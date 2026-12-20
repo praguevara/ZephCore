@@ -414,6 +414,10 @@ The three native drivers share `zc_lora_timing.h`: the true LoRa bandwidths (`zc
 
 ### 5.2 LoRaRadio State Machine
 
+The LR11xx driver propagates modem configuration errors and restores DIO1 before returning a failed TX setup.
+A failed payload or IRQ write prevents SetTx. [Channel echo tests](zephtacore/lr-rx/TX.md) distinguish
+local TX completion from a repeated packet reaching the Companion transport.
+
 **TX Flow** (LBT — current default; `cad.mode == LORA_CAD_MODE_LBT` is set unconditionally in `buildModemConfig`):
 1. `startSendRaw()` → `isReceiving()` final gate → `_tx_active = 1` → **skip** `hwCancelReceive()` and leave `_in_recv_mode = 1` so the driver sees state == RX → `configureTx()` → async send.
 2. SX126x `send_async` (`sx126x_zc.c`) claims the radio from rest or from the running reception, which it remembers in `rx_resume`. The LBT branch stops the reception (standby), runs the CAD as `LORA_RADIO_OP_CAD` and waits for the verdict. On CAD-busy or a failed CAD the radio goes back to that reception (`lora_radio_rx_restart()`) before `-EBUSY` returns; from rest it goes back to sleep. C++ failure path calls `startReceive()`, which the driver's `recv_async` short-circuits when a reception is already running.
