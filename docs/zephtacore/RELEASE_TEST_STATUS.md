@@ -1,14 +1,14 @@
 # Estado del plan de validación de releases
 
-Seguimiento del plan propuesto sobre master 607fec3b (1.19.1-ztc.1). Última actualización: 2026-12-19.
+Seguimiento del plan propuesto sobre master 607fec3b (1.19.1-ztc.1). Última actualización: 2026-12-20.
 Cómo ejecutar cada caso: [MESHBENCH.md](MESHBENCH.md). **Nada de lo de aquí se ha probado en placas.**
 
 ## Fases
 
 | Fase | Estado | Hecho | Falta |
 |---|---|---|---|
-| 7. Estabilizar MeshBench | Casi | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3) | Ejecutar R3 y anotar la dispersión; cerrar los rojos de `candidate` e `interop`; fallo de `bbs_lite_rotation` solo en CI; soak de master en Ubuntu |
-| 8. Todas las pruebas en CI | A medias | Jobs de BBS, BBS Lite y ESP32-S3 (#68) y de Meshtastic oficial | Una pasada completa en verde sobre `dev`; job propio para `diamond_known` (llega con #73 y no cabe en los 45 min de relay); límite de `bbs_sync_window_32` (necesita unos 5300 s y tiene 3000) |
+| 7. Estabilizar MeshBench | Casi | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3) | R3 ejecutado (ver abajo). Faltan los rojos de `interop`, `relayed_interop`, `diamond`, `route_recovery`, `mixed_chain` y el soak de master en Ubuntu |
+| 8. Todas las pruebas en CI | A medias | Jobs de BBS, BBS Lite y ESP32-S3 (#68) y de Meshtastic oficial | Una pasada completa en verde sobre `dev`; job propio para `diamond_known` (llega con #73 y no cabe en el job de relay); límite de `bbs_sync_window_32` (necesita unos 5300 s y tiene 3000) y del job de BBS |
 | 9. Meshtastic oficial | A medias | Texto en ambos sentidos, directo y a través del repetidor (#71) | Canal por defecto (el CC310 emulado no lo descifra), DM PKI, formatos, datos y enrutado |
 | 10. Cobertura MeshCore | Sin empezar | Solo los casos que ya había en `test_relay.py` | Filas MeshCore y Companion de la matriz |
 | 11. Convivencia de protocolos | Sin empezar | | Fila «Doble protocolo» |
@@ -35,6 +35,44 @@ El plan no los exigía.
 
 Recomendación: no fusionar #73 ni #80 antes de medirlos en placas.
 
+## Resultados de CI del 2026-12-19
+
+Pasadas [dev](https://github.com/xejarque/ZephtaCore/actions/runs/50542546631),
+[#79](https://github.com/xejarque/ZephtaCore/actions/runs/50542341676) y
+[#81 con `repeats`](https://github.com/xejarque/ZephtaCore/actions/runs/50542701375).
+
+Meshtastic oficial: 2/2 en Linux. `candidate` pasa. `bbs_lite_rotation` pasa (`dev` y #81).
+
+Diez arranques de relay: nueve completos (uno cortado a los 45 min; el límite sube a 60), y solo dos enteros en verde.
+
+| Caso | Pasa | Lo observado |
+|---|---|---|
+| `relayed_interop` | 4/9 | El companion oficial tarda en responder y la app da el primer mensaje por perdido (5,0 s). No depende de nuestro firmware (ver abajo) |
+| `interop` | 6/9 | Igual |
+| `diamond` | 7/9 | Los dos repetidores emiten con 0-10 ms de diferencia y se pisan: mismo hueco, sin NADD |
+| `route_recovery` | 7/9 | Igual |
+| `mixed_chain` | 8/9 | El repetidor oficial reenvía 5,4 s después de oír la trama; causa sin confirmar |
+| Los demás salvo soak | 9/9 | |
+
+En `dev` falló además `previous`, una vez: el arnés leyó una respuesta JSON cortada. Causa sin determinar.
+
+BBS:
+
+| Caso | `dev` y #81 | #79 (una pasada) |
+|---|---|---|
+| `chain_3nodes`, `peer_revoke` | Fallan: los dos nodos que no se oyen contestan a la vez a B | Pasan |
+| `window_32` | Agota los 3000 s | No termina: el job llega a las 4 h |
+| `reset_rejoin` | Pasa | Falla (ver abajo); reproducido en local |
+| `mesh_4bbs`, `private_no_public_leak`, `companion_dm`, `lite_rotation` | Pasan | Sin ejecutar |
+
+### `reset_rejoin` en #79
+
+Con trazas en el firmware: A tiene una petición a B sin contestar (B se ha reiniciado). B vuelve y hace `Discover`; A
+contesta y aprende la ruta. 0,84 s después caduca la petición antigua, `bbsSyncLoop` borra la ruta de ese par y A
+ignora el `Summary` de B. La ronda se pierde y no se repite hasta el intervalo siguiente (3 h por defecto). El
+borrado de la ruta ya está en `dev`; allí la ronda se repite al minuto y por eso no se ve. No se ha cambiado el
+firmware.
+
 ## Fallos del simulador, no del firmware
 
 | Síntoma | Causa | Aviso |
@@ -43,6 +81,7 @@ Recomendación: no fusionar #73 ni #80 antes de medirlos en placas.
 | Los nodos se cuelgan a los 512 s | El RTC de Renode no tenía OVRFLW; corregido en `tests/meshbench` | [renode-infrastructure#266](https://github.com/renode/renode-infrastructure/pull/266) |
 | Tiempos de aire y timeouts de TX falsos | El motor usa el preset del proyecto, no la modulación del chip | [meshbench#830](https://github.com/MeshBench/meshbench/issues/830) |
 | Canal Meshtastic por defecto sin descifrar | El modelo de CC310 no ejecuta SaSi | [meshbench#831](https://github.com/MeshBench/meshbench/issues/831) |
+| El companion oficial MeshCore 1.19.0 contesta un texto entre 1 y 7 s después de recibirlo | Sin determinar. Ocurre igual entre dos companions oficiales (2,7 s por mensaje en local), y no es el guardado de contactos (igual tras 25 s de silencio). Rompe `interop` y `relayed_interop`; no medido en placas | Sin avisar |
 | Reenvíos separados 100 ms que salen a 10 ms | En ejecución libre los relojes emulados derivan | Un solape en un caso no lockstep no prueba un empate de hueco |
 
 ## Decisiones (2026-12-19)
