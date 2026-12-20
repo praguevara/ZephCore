@@ -37,6 +37,35 @@ def expect(log, text, start=0):
 	pytest.fail(f"{log}: missing {text!r}")
 
 
+def extract_json_object(output, key):
+	"""Return the first complete JSON dict containing key from output, or None."""
+	decoder = json.JSONDecoder()
+	pos = 0
+	while True:
+		brace = output.find("{", pos)
+		if brace < 0:
+			return None
+		try:
+			data, end = decoder.raw_decode(output, brace)
+		except json.JSONDecodeError:
+			pos = brace + 1
+			continue
+		if isinstance(data, dict) and key in output[brace:end]:
+			return data
+		pos = end
+
+
+def expect_json(log, key, start=0, timeout=120):
+	deadline = time.monotonic() + timeout
+	while time.monotonic() < deadline:
+		if log.exists():
+			data = extract_json_object(log.read_text(errors="replace")[start:], key)
+			if data is not None:
+				return data
+		time.sleep(0.25)
+	pytest.fail(f"{log}: missing complete JSON containing {key!r}")
+
+
 def check_route(events, case):
 	# The pinned Alice advert is 116 bytes. Background traffic can also originate here.
 	origin, = [e for e in events if e.kind == "tx" and e.from_ == "Alice"
@@ -269,10 +298,16 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 
 	def sample(name, line, key):
 		# Firmware counters bracketed by the engine clock before the command and at its reply.
+		log = nodes / name / "console.log"
+		start = len(log.read_text(errors="replace"))
 		sent = wb.sim.state().now_ms
-		response = command(name, line, key)
-		return {"engine_sent_ms": sent, "engine_reply_ms": wb.sim.state().now_ms,
-			**json.loads(response[response.index("{"):].splitlines()[0])}
+		entry = {"node": name, "line": line, "reply": key, "sent_ms": sent}
+		commands.append(entry)
+		peers[name].console.send(line)
+		data = expect_json(log, key, start)
+		accepted = wb.sim.state().now_ms
+		entry["accepted_ms"] = accepted
+		return {"engine_sent_ms": sent, "engine_reply_ms": accepted, **data}
 
 	# Provision after each board has booted. The automatic script can precede USB readiness.
 	# Official images save the run's radio and reboot: after tempradio some stayed deaf until their next TX.

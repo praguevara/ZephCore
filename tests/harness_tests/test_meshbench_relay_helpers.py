@@ -1,0 +1,66 @@
+"""Unit tests for MeshBench console JSON extraction helpers."""
+
+import importlib.util
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MESH_DIR = str(ROOT / "tests/meshbench")
+if MESH_DIR not in sys.path:
+	sys.path.insert(0, MESH_DIR)
+
+# test_relay.py imports pytest at module level; provide a tiny stub when pytest is absent.
+if "pytest" not in sys.modules:
+	stub = types.ModuleType("pytest")
+	stub.mark = types.SimpleNamespace(
+		skipif=lambda *a, **kw: (lambda f: f),
+		parametrize=lambda *a, **kw: (lambda f: f),
+	)
+	stub.param = lambda *a, **kw: a[0]
+	stub.fail = lambda msg: (_ for _ in ()).throw(AssertionError(msg))
+	sys.modules["pytest"] = stub
+
+SPEC = importlib.util.spec_from_file_location("meshbench_test_relay", ROOT / "tests/meshbench/test_relay.py")
+test_relay = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(test_relay)
+
+
+class MeshbenchRelayHelperTests(unittest.TestCase):
+	def test_extract_json_rejects_truncated_line(self):
+		partial = 'stats-core\r\n  -> {"battery_mv":4199,"uptime_secs":59,"errors":0,'
+		self.assertIsNone(test_relay.extract_json_object(partial, '"uptime_secs"'))
+
+	def test_extract_json_skips_other_objects_and_parses_complete_line(self):
+		output = (
+			'stats-packets\r\n  -> {"recv":1,"sent":2}\r\n'
+			'stats-core\r\n  -> {"battery_mv":4199,"uptime_secs":59,"errors":0,"queue_len":0}\r\n'
+		)
+		self.assertEqual(
+			test_relay.extract_json_object(output, '"uptime_secs"'),
+			{"battery_mv": 4199, "uptime_secs": 59, "errors": 0, "queue_len": 0},
+		)
+
+	def test_extract_json_handles_malformed_prefix_brace(self):
+		output = 'log {not json} -> {"recv":0,"recv_errors":0}\r\n'
+		self.assertEqual(
+			test_relay.extract_json_object(output, '"recv_errors"'),
+			{"recv": 0, "recv_errors": 0},
+		)
+
+	def test_expect_json_reads_from_offset(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			log = Path(tmp) / "console.log"
+			old = 'stats-core\r\n  -> {"uptime_secs":1,"queue_len":9}\r\n'
+			new = 'stats-core\r\n  -> {"uptime_secs":2,"queue_len":0}\r\n'
+			log.write_text(old + new)
+			self.assertEqual(
+				test_relay.expect_json(log, '"uptime_secs"', len(old), timeout=1),
+				{"uptime_secs": 2, "queue_len": 0},
+			)
+
+
+if __name__ == "__main__":
+	unittest.main()

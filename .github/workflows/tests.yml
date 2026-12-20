@@ -277,7 +277,7 @@ jobs:
     needs: [meshbench-build, meshbench-build-bbs]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -304,9 +304,9 @@ jobs:
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
           mkdir -p "$ZTC_LAB"
-          python -m pytest --collect-only -q tests/meshbench/test_bbs.py > "$ZTC_LAB/collected.txt"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py -k 'not bbs_sync_window_32' > "$ZTC_LAB/collected.txt"
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
-          python -m pytest -v tests/meshbench/test_bbs.py --junitxml="$ZTC_LAB/report.xml"
+          python -m pytest -v tests/meshbench/test_bbs.py -k 'not bbs_sync_window_32' --junitxml="$ZTC_LAB/report.xml"
       - name: MeshBench verdict
         if: always()
         run: |
@@ -319,6 +319,53 @@ jobs:
         if: always()
         with:
           name: meshbench-bbs-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # Full 32-post window transfer runs separately (~90-110 min at the 0.1 % airtime budget).
+  meshbench-bbs-window:
+    needs: meshbench-build-bbs
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631-bbs
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run BBS 32-post window test
+        env:
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py -k 'bbs_sync_window_32' > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_bbs.py -k 'bbs_sync_window_32' --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-bbs-window-results
           path: |
             ${{ runner.temp }}/meshbench/report.xml
             ${{ runner.temp }}/meshbench/collected.txt

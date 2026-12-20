@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from test_relay import verify_flash
+from test_relay import expect_json, verify_flash
 
 # firmware-rak4631-2.7.26.54e0d8d.uf2 from prepare_mt_official.sh, and the
 # addresses of setup() and the useSoftDevice flag in its published ELF.
@@ -172,10 +172,10 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 						if relay:
 							check_relayed([e for e in wb.events.recent(200) if e.at_ms >= start], source, dest)
 					if relay:
-						mark = len(console("Relay"))
+						relay_log = nodes / "Relay" / "console.log"
+						mark = len(relay_log.read_text(errors="replace"))
 						peer.console.send("stats-packets")
-						wait("Relay stats", lambda: b"recv_errors" in console("Relay")[mark:], 30)
-						stats = json.loads(console("Relay")[mark:].split(b"-> ", 1)[1].splitlines()[0])
+						stats = expect_json(relay_log, '"recv_errors"', mark, timeout=30)
 						(out / "relay-stats.json").write_text(json.dumps(stats, indent=2))
 						# The driver counts every completed transmit, the two relayed texts included.
 						assert stats["sent"] >= 2
