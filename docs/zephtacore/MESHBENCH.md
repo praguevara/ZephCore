@@ -182,10 +182,10 @@ belongs to exactly one profile:
 
 | Profile (job) | Images | Cases |
 |---|---|---|
-| relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 21 cases; `soak` is an expected skip unless requested |
+| relay (`meshbench-relay`) | `meshbench-build`: `rak4631` repeater and companion manifest rows | `test_relay.py`, 23 cases (includes `region_hot_toggle` and `channel_echo`); `soak` is an expected skip unless requested |
 | bbs (`meshbench-bbs` / `meshbench-bbs-window`) | `meshbench-build-bbs`: RAK4631 repeater with full BBS in the `bbs_lite` reservation (`ZTC_BBS_UF2`) and with `bbs_lite.conf` (`ZTC_BBS_LITE_UF2`); companion from `meshbench-build` (`ZTC_COMPANION`) | `test_bbs.py`, 11 cases split 10 + 1 (`bbs_sync_window_32` runs in `meshbench-bbs-window` with `max_sim_s=6600` and a 180 min timeout). With the RTC fix below, `reset_rejoin` passes. With the three hour policy (ztc ADR 0047, cases at 15 min) `pair`, `reset_rejoin`, `chain_3nodes`, `route_recovery` and `peer_revoke` all pass in CI (`50641208409`); `window_32` reached `p=26/32` at 3000 s |
-| esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 1 case |
-| official Meshtastic (`meshbench-mt-official`) | Official Meshtastic 2.7.26 UF2 (`ZTC_MT_OFFICIAL_UF2`) and, for `relay`, the candidate repeater; [MESHTASTIC_OFFICIAL_SIM.md](MESHTASTIC_OFFICIAL_SIM.md) | `test_meshtastic_official.py`, 2 cases |
+| esp32s3 (`meshbench-esp32s3`) | `heltec_wifi_lora32_v43` repeater manifest row, `--sysbuild` (`ZTC_ESP32S3_BUILD`); QEMU bundled with MeshBench | `test_esp32s3_mcuboot.py`, 5 cases (`overwrite`, `corrupt`, `truncated`, `bad_header`, `second_boot_clean`) |
+| official Meshtastic (`meshbench-mt-official`) | Official Meshtastic 2.7.26 UF2 (`ZTC_MT_OFFICIAL_UF2`) and, for `relay`/`hop_limit_zero`/`dual_protocol`, the candidate repeater; [MESHTASTIC_OFFICIAL_SIM.md](MESHTASTIC_OFFICIAL_SIM.md) | `test_meshtastic_official.py`, 4 cases (`pair`, `relay`, `hop_limit_zero`, `dual_protocol`) |
 | bench (no job) | Physical nodes, [HIL_BENCH.md](HIL_BENCH.md) | `test_hil.py`, 2 cases |
 
 Publication in build.yml has no dependency on any of these jobs, so a red MeshBench run does not block a
