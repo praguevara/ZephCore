@@ -204,6 +204,85 @@ class MeshbenchReportTests(unittest.TestCase):
 		self.assertEqual(code, 1)
 		self.assertIn("Attempts with evidence: 1 of 2", out)
 
+	def test_percentile_interpolates_deterministically(self):
+		self.assertEqual(report.percentile([1200], 95), 1200)
+		self.assertEqual(report.percentile([100, 200, 300, 400], 50), 250)
+		self.assertAlmostEqual(report.percentile([100, 200, 300, 400], 95), 385.0)
+
+	def test_r6_compares_previous_and_upstream_sync_and_counts_dups_losses_and_companion(self):
+		import json
+		collected = "\n".join([
+			"tests/meshbench/test_relay.py::test_relay[candidate]",
+			"tests/meshbench/test_relay.py::test_relay[previous]",
+			"tests/meshbench/test_relay.py::test_relay[upstream_sync]",
+			"tests/meshbench/test_relay.py::test_relay[diamond]",
+			"tests/meshbench/test_relay.py::test_relay[off]",
+			"tests/meshbench/test_relay.py::test_relay[interop]",
+		]) + "\n\n6 tests collected\n"
+		xml = junit(
+			case("test_relay", "test_relay[candidate]"),
+			case("test_relay", "test_relay[previous]"),
+			case("test_relay", "test_relay[upstream_sync]"),
+			case("test_relay", "test_relay[diamond]"),
+			case("test_relay", "test_relay[off]"),
+			case("test_relay", "test_relay[interop]"),
+		)
+		lab = self.lab(xml, collected=collected, evidence=("candidate", "previous", "upstream_sync", "diamond", "off", "interop"))
+		def write_relay(name, events, uf2_size, timing=None):
+			out = lab.path / "results" / name
+			(out / "images.json").write_text(json.dumps({"Relay": f"{name}-sha"}))
+			(out / "sizes.json").write_text(json.dumps({"Relay": uf2_size}))
+			(out / "events.json").write_text(json.dumps(events))
+			if timing is not None:
+				(out / "timing.json").write_text(json.dumps(timing))
+		tx_origin = {"kind": "tx", "from_": "Alice", "to": "", "at_ms": 1000, "message_id": 1, "detail": "116 bytes, 508 ms on air"}
+		write_relay("candidate", [
+			tx_origin,
+			{"kind": "tx", "from_": "Relay", "to": "", "at_ms": 1600, "message_id": 1, "detail": "117 bytes"},
+			{"kind": "rx", "from_": "Relay", "to": "Bob", "at_ms": 2100, "message_id": 1, "detail": "ok"},
+		], 700000, [{
+			"reference_before_advert": {"engine_sent_ms": 1000, "uptime_secs": 10},
+			"clock_checks": [{"engine_reply_ms": 11000, "uptime_secs": 15}],
+		}])
+		write_relay("previous", [
+			tx_origin,
+			{"kind": "tx", "from_": "Relay", "to": "", "at_ms": 1500, "message_id": 1, "detail": "117 bytes"},
+			{"kind": "rx", "from_": "Relay", "to": "Bob", "at_ms": 2000, "message_id": 1, "detail": "ok"},
+		], 695000)
+		write_relay("upstream_sync", [
+			tx_origin,
+			{"kind": "tx", "from_": "Relay", "to": "", "at_ms": 1550, "message_id": 1, "detail": "117 bytes"},
+			{"kind": "rx", "from_": "Relay", "to": "Bob", "at_ms": 2050, "message_id": 1, "detail": "ok"},
+		], 570000)
+		write_relay("diamond", [
+			tx_origin,
+			{"kind": "tx", "from_": "Relay", "to": "", "at_ms": 1500, "message_id": 1, "detail": "117 bytes"},
+			{"kind": "tx", "from_": "Relay2", "to": "", "at_ms": 1700, "message_id": 1, "detail": "117 bytes"},
+			{"kind": "rx", "from_": "Relay", "to": "Bob", "at_ms": 2000, "message_id": 1, "detail": "ok"},
+			{"kind": "rx", "from_": "Relay2", "to": "Bob", "at_ms": 2200, "message_id": 1, "detail": "ok"},
+		], 700000)
+		write_relay("off", [tx_origin], 700000)
+		interop_out = lab.path / "results/interop"
+		(interop_out / "images.json").write_text(json.dumps({"Alice": "alice-sha"}))
+		(interop_out / "messages.json").write_text(json.dumps([
+			{"step": "message", "source": "Alice", "dest": "Bob", "text": "ztc-ping", "engine_ms": 1000, "received_ms": 1700, "ack_ms": 2500},
+			{"step": "message", "source": "Bob", "dest": "Alice", "text": "ztc-pong", "engine_ms": 3000, "received_ms": 3600},
+		]))
+		(lab.path / "memory.json").write_text(json.dumps({
+			"repeater": {"flash": 350000, "ram": 108000, "text": 346000, "data": 4000, "bss": 104000, "uf2": 700000},
+		}))
+		code, out = lab.run("--check")
+		self.assertEqual(code, 0)
+		self.assertIn("| previous | passed | passed | 1 / 1 | 1100 vs 1000 (+100) | 700000 vs 695000 (+5000) |", out)
+		self.assertIn("| upstream_sync | passed | passed | 1 / 1 | 1100 vs 1050 (+50) | 700000 vs 570000 (+130000) |", out)
+		self.assertIn("| candidate | 1 | 0 | 0 | 1 | 1100 / 1100 / 1100 | 0.50x |", out)
+		self.assertIn("| diamond | 1 | 1 | 0 | 2 | 1000 / 1000 / 1000 |", out)
+		self.assertIn("| off | 0 | 0 | 1 | 0 | — |", out)
+		self.assertIn("| interop | Alice -> Bob | `ztc-ping` | yes | yes | 700 | 1500 |", out)
+		self.assertIn("| interop | Bob -> Alice | `ztc-pong` | yes | no | 600 | — |", out)
+		self.assertIn("Firmware memory (RAK4631 ELF vs UF2)", out)
+		self.assertIn("| repeater | 350000 | 108000 |", out)
+
 
 if __name__ == "__main__":
 	unittest.main()
