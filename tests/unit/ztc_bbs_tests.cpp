@@ -3760,6 +3760,39 @@ TEST(bbs_sync_route_delay, "ZTC-BBS-SYNC-011", "The answer to a flood starts aft
 	CHECK(routeDelayMs(60000, 60000) == UINT16_MAX);
 }
 
+TEST(bbs_sync_discover_restart, "ZTC-BBS-SYNC-012", "Restarting a pull on peer Discover clears stale paging and fragment state")
+{
+	using namespace bbs::sync;
+	for (Op op : {Discover, Summary, Page, Post}) {
+		Pull pull{};
+		pull.link = 2;
+		pull.op = op;
+		pull.nonce = 0x123456789abcdefULL;
+		pull.deadline = 999999;
+		pull.cursor.counter = 42;
+		pull.cursor.origin[0] = 0xaa;
+		pull.keys[0].counter = 41;
+		pull.count = PAGE_KEYS;
+		pull.index = 1;
+		pull.wanted = 0x3;
+		pull.scanned = 8;
+		pull.fragments.received = 12;
+		pull.fragments.total = 40;
+		pull.fragments.post[0] = 0x55;
+
+		pull.restart(2);
+
+		CHECK(pull.link == 2);
+		CHECK(pull.op == Summary);
+		CHECK(pull.nonce == 0);
+		CHECK(pull.deadline == 0);
+		CHECK(pull.cursor.counter == 0 && pull.cursor.origin[0] == 0);
+		CHECK(pull.keys[0].counter == 0);
+		CHECK(pull.count == 0 && pull.index == 0 && pull.wanted == 0 && pull.scanned == 0);
+		CHECK(pull.fragments.received == 0 && pull.fragments.total == 0 && pull.fragments.post[0] == 0);
+	}
+}
+
 TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")
 {
 	MemBackend b[3];

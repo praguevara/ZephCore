@@ -378,10 +378,9 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 			}
 		}
 		if (_bbs_sync.active >= 0) {
-			auto& active_pull = _bbs_sync.pulls[_bbs_sync.active];
-			if (active_pull.op == Discover && _bbs_sync.links[_bbs_sync.active].id.matches(link.id)) {
-				active_pull.op = Summary;
-				active_pull.nonce = 0;
+			const int active = _bbs_sync.active;
+			if (_bbs_sync.links[active].id.matches(link.id)) {
+				_bbs_sync.pulls[active].restart(active);
 				_bbs_sync.active = -1;
 			}
 		}

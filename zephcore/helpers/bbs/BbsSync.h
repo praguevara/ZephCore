@@ -155,6 +155,27 @@ struct Replies {
 	}
 };
 
+struct Pull {
+	int link;
+	Op op;
+	uint64_t nonce;
+	uint64_t deadline;
+	SharedKey cursor;
+	SharedKey keys[PAGE_KEYS];
+	unsigned count;
+	unsigned index;
+	unsigned wanted;
+	unsigned scanned;
+	Fragments fragments;
+
+	void restart(int link_index)
+	{
+		*this = {};
+		link = link_index;
+		op = Summary;
+	}
+};
+
 // Least wait before Route: SERVER_RESPONSE_DELAY in MeshCore.
 constexpr uint32_t ROUTE_DELAY_MS = 300;
 

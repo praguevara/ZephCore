@@ -341,19 +341,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   };
   struct BbsSyncState {
     BbsSyncLink links[bbs::SYNC_LINKS];
-    struct Pull {
-      int link;
-      bbs::sync::Op op;
-      uint64_t nonce;
-      uint64_t deadline;
-      bbs::SharedKey cursor;
-      bbs::SharedKey keys[bbs::sync::PAGE_KEYS];
-      unsigned count;
-      unsigned index;
-      unsigned wanted;
-      unsigned scanned;
-      bbs::sync::Fragments fragments;
-    } pulls[bbs::SYNC_LINKS];
+    bbs::sync::Pull pulls[bbs::SYNC_LINKS];
     int active;
     bbs::sync::Replies replies;
     uint64_t radio_due;

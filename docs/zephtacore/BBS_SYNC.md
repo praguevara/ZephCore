@@ -47,6 +47,7 @@ Secuencia de intercambio para cada enlace:
 1. **`Discover` (`ROUTE_TYPE_FLOOD` / `TRANSPORT_FLOOD`) → `Route` (`ROUTE_TYPE_DIRECT`)**
    - Si el nodo iniciador no conoce ruta directa (`path_len == OUT_PATH_UNKNOWN`), envía un `Discover` en *flood*.
    - El par responde con `Route` en **directo** devolviendo la lista inversa de saltos recorridos. A partir de ese instante, la ruta se comparte entre todos los enlaces que apuntan a la misma identidad remota y **todo el tráfico posterior viaja en `ROUTE_TYPE_DIRECT`**.
+   - Al recibir un `Discover` de un par, cualquier petición activa hacia esa misma identidad (`Discover`, `Summary`, `Page` o `Post`) se descarta y su *pull* se reinicia desde `Summary` con el estado de paginación y fragmentos a cero, para que su *timeout* no borre la ruta recién aprendida.
 2. **`Summary` (directo)**
    - El iniciador solicita el **resumen SHA-256 (16 B)** de la lista canónica descendente de claves (`SharedKey`) del tablón.
    - Si el resumen coincide con el local, **el ciclo termina inmediatamente (`ok`, sin transferir publicaciones)**.
