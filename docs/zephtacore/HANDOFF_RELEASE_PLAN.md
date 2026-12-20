@@ -25,7 +25,7 @@ ni hacer commit de él. La numeración 7-17 es la de la tabla de fases de RELEAS
 
 | PR | Rama (worktree en `.claude/worktrees/`) | Cabeza | Estado |
 |---|---|---|---|
-| #81 | `ci/meshbench-phases-7-8` (`meshbench-ci-artifacts`) | este commit | Job de Meshtastic oficial, 10 arranques, estado y relevo |
+| #81 | `ci/meshbench-phases-7-8` (`meshbench-ci-artifacts`) | este commit (local; remoto en 9d56899a) | `expect_json()`, split `meshbench-bbs-window`, métricas R6 en `report.py`, tests negativos MCUboot V4.3, evidencia R9 y estado |
 | #79 | `feat/bbs-sync-low-priority` (`bbs-sync-low-priority`) | 6da6f168 (local, sin subir; remoto en eea521a9) | Sincronización BBS cada 3 h + arreglo `reset_rejoin` y `ZTC-BBS-SYNC-012` |
 | #73 | `feat/forward-slot-nadd` (su worktree local sigue en 9f0dad2c, desfasado) | f50acfca | NADD. Solo simulación |
 | #80 | `feat/hidden-pair-deferral` (`hidden-pair-deferral`), borrador sobre #73 | b37c4273 | HPD: falla su propio caso. No fusionar |
@@ -52,24 +52,23 @@ cero paginación y fragmentos y reinicia en `Summary`. `bbsSyncRequest()` lo lla
 el par que envía `Discover`. Test `ZTC-BBS-SYNC-012` en `tests/unit/ztc_bbs_tests.cpp` (`703/703 passed`) y
 `bbs_sync_reset_rejoin` en local (`1 passed`, 42 min, sin trazas `ZTCDBG` ni prueba en placas).
 
-## Qué falta para cerrar las fases 7 y 8
+## Qué se ha completado de forma autónoma (2026-12-20)
 
-- La decisión de `interop` y `relayed_interop` (dejada para el final).
-- `bbs_sync_window_32`: necesita ~5300 s y el test da 3000 (`tests/meshbench/test_bbs.py`, que #79 reescribe).
-  En `dev` llegó a `p=18/32` a los 3000 s (53 min reales) y los otros 10 casos suman ~2 h; en #79 llega al límite de
-  240 min: separarlo en su propio job de CI.
-- `previous` (JSON cortado en `dev`): confirmado en `tests/meshbench/test_relay.py`, `sample()` llama a
-  `expect(log, '"uptime_secs"')` antes de terminar la línea (en `Relay-console.log` está completa). Pendiente de
-  arreglar en el arnés.
-- `mixed_chain` (`r6`): confirmado que el TX a `64510 ms` era el advert de arranque de 127 B de `Relay2`
-  (`direct_tx=1`, `queue_len: 1 -> 0`) y tenía `recv=0` antes y después (`virtual-sx1262#14`).
-- El límite de 60 min del job relay (este PR) aún no se ha ejecutado.
-- `diamond`, `route_recovery`: dos repetidores en el mismo hueco; es lo que aborda #73. `diamond_known` (#73) necesita
-  job propio (33-50 min) antes de fusionar.
-- `chain_3nodes`, `peer_revoke`: fallan en `dev`, pasan en #79 (una sola pasada; no darlo por cerrado).
-- Soak de master en Ubuntu, sin verificar.
-- Después: fases 10-17; `discover` al arrancar tras probar NADD en aire; pruebas con las 3 placas al final; en las notas
-  de release, que los repetidores instalados conservan sus intervalos de anuncio; limpiar worktrees y `build*/`.
+- `#79` (`6da6f168`, local): arreglo `reset_rejoin` con `bbs::sync::Pull::restart()`, `ZTC-BBS-SYNC-012` (`703/703` host) y `bbs_sync_reset_rejoin` local en verde (`2535,17 s`, UF2 `98ea0ea2…43be6`).
+- `#81` (`27382145`): `extract_json_object()`/`expect_json()` en `test_relay.py` (y reutilizado en `test_meshtastic_official.py`) con tests unitarios; `bbs_sync_window_32` separado en `meshbench-bbs-window` (`timeout-minutes: 180`, `max_sim_s=6600`, reparto `10 + 1 = 11` y YAML validados). Humo local: `candidate` y `previous` pasan; `upstream_sync` reprodujo `virtual-sx1262#14` en Bob oficial (`recv=0`).
+- `#81` (`b3d5279a`): métricas **R6** en `report.py` (`previous`/`upstream_sync` en comparativa, `Unique / Dups / Losses / Forwards / P50-P95-P99 / FW-engine clock / Wall s`, tabla por mensaje/dirección de companion, ELF vs UF2 explícito), `33/33` tests de harness y probado sobre `r9` y la pasada de humo.
+- `#81` (`e6282e3b`): tests negativos de MCUboot ESP32-S3 (`corrupt`, `truncated`, `second_boot_clean_slot1`), `4 passed in 11.27 s` en Heltec V4.3 `--sysbuild`.
+- Causas confirmadas en artefactos de CI: `previous` (truncado por `expect(log, '"uptime_secs"')`) y `mixed_chain` `r6` (TX de `Relay2` a `64510 ms` fue su advert de arranque de 127 B con `recv=0`: `virtual-sx1262#14`).
+- Evidencia **R9** (wraps de RTC1): `window_32` (`3159 s`, 6 wraps), `reset_rejoin` fix (`2520 s`, 4 wraps), `bbs6631 reset_rejoin` (`1421 s`, 2 wraps).
+- Checks en `#81`: `48 manifests, 0 errors`, `33/33` harness, `133/133` web, `698/698` host.
+
+## Qué falta / decisiones para revisar con el usuario
+
+- **Decisión `interop` y `relayed_interop`:** aplazada para el final (seguir exigiendo entrega + marcar timeout de confirmación como fallo conocido e issue en MeshBench, o dejar en rojo, o perfilar el companion oficial 1.19.0 en Renode).
+- **Push y CI de `#79` (`6da6f168`) y `#81`:** aún en local; decidir si subirlos, rebasarlos sobre `fork/dev` (`6305f8dc`, sin conflictos) y lanzar una pasada de `tests.yml` en cada uno (`meshbench-bbs-window` + `meshbench-bbs` + `meshbench-relay` de 60 min + `meshbench-esp32s3` de 4 tests).
+- **Solape menor `#79` vs `#81`:** `#81` cambia `max_sim_s=6600` en `tests/meshbench/test_bbs.py` (que `#79` también modifica). Avisar en las descripciones de las PR.
+- **Soak de `master` en Ubuntu** y **`diamond`/`route_recovery`** (NADD `#73`, `diamond_known` necesita job propio antes de fusionar).
+- **Sin cubrir en simulación:** CPU/máximo de pila en R6, pruebas de 8/24/72 h, redes de 20+ nodos (R8), criterios obligatorios R4/R5, y las pruebas con las 3 placas físicas al final.
 
 ## CI y diagnóstico local
 

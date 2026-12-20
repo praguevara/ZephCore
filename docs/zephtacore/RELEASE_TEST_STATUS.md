@@ -7,15 +7,15 @@ Cómo ejecutar cada caso: [MESHBENCH.md](MESHBENCH.md). **Nada de lo de aquí se
 
 | Fase | Estado | Hecho | Falta |
 |---|---|---|---|
-| 7. Estabilizar MeshBench | Casi | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3) | R3 ejecutado (ver abajo). Faltan los rojos de `interop`, `relayed_interop`, `diamond`, `route_recovery`, `mixed_chain` y el soak de master en Ubuntu |
-| 8. Todas las pruebas en CI | A medias | Jobs de BBS, BBS Lite y ESP32-S3 (#68) y de Meshtastic oficial | Una pasada completa en verde sobre `dev`; job propio para `diamond_known` (llega con #73 y no cabe en el job de relay); límite de `bbs_sync_window_32` (necesita unos 5300 s y tiene 3000) y del job de BBS |
+| 7. Estabilizar MeshBench | Casi | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3), lectura JSON completa `expect_json()` en `test_relay.py` y `test_meshtastic_official.py` (`27382145`), causa de `mixed_chain` (`r6`) confirmada como `virtual-sx1262#14` | Faltan la decisión de `interop`/`relayed_interop` (aplazada), `diamond`/`route_recovery` (NADD #73) y el soak de master en Ubuntu |
+| 8. Todas las pruebas en CI | Casi listo (sin ejecutar) | Jobs de BBS, BBS Lite y ESP32-S3 (#68), Meshtastic oficial, y `bbs_sync_window_32` separado en `meshbench-bbs-window` (`timeout-minutes: 180`, `max_sim_s=6600`, reparto verificado `10 + 1 = 11`, `27382145`) | Ejecutar pasada de CI en `#79`/`#81` tras push y aprobación; job propio para `diamond_known` (#73) |
 | 9. Meshtastic oficial | A medias | Texto en ambos sentidos, directo y a través del repetidor (#71) | Canal por defecto (el CC310 emulado no lo descifra), DM PKI, formatos, datos y enrutado |
-| 10. Cobertura MeshCore | Sin empezar | Solo los casos que ya había en `test_relay.py` | Filas MeshCore y Companion de la matriz |
-| 11. Convivencia de protocolos | Sin empezar | | Fila «Doble protocolo» |
-| 12. Comparación entre releases | Sin empezar | Imágenes de referencia fijadas por SHA-256 (#62) | Métricas por mensaje y dirección (R6) |
-| 13. Persistencia y actualización | Sin empezar | Casos previos `persistence` y MCUboot | Migración, cortes de energía, flash llena, BLE DFU |
+| 10. Cobertura MeshCore | Host cubierto; sim parcial | 698/698 host en `#81` (703/703 en `#79`); casos de `test_relay.py` en MeshBench | Casos adicionales en simulación para políticas/companion/gestión |
+| 11. Convivencia de protocolos | Host cubierto | 21 tests `ZTC-DISPATCH-*` en host (prioridad, airtime, LBT, colas, tramas largas, expiración) | Pruebas en aire/simulación con ambos protocolos activos simultáneamente |
+| 12. Comparación entre releases | Casi | Referencias fijadas por SHA-256 (#62); `report.py` actualizado con R6 (`b3d5279a`): compara `stable`, `upstream`, `previous` y `upstream_sync`, entrega única/duplicados/pérdidas/reenvíos, P50/P95/P99, relación reloj FW/motor vs tiempo real, tabla por mensaje y dirección de companion, y etiqueta explícita ELF vs UF2 | CPU y máximo de pila (el arnés aún no los emite) |
+| 13. Persistencia y actualización | En progreso | `persistence` y MCUboot válido; añadidos `slot1` corrupto, truncado y segundo arranque limpio en `test_esp32s3_mcuboot.py` (`e6282e3b`, `4 passed in 11.27 s` en Heltec V4.3) | Migración desde estable, cortes de energía en escritura, flash llena, BLE DFU |
 | 14. Redes grandes | Sin empezar | | R8, 20 o más nodos |
-| 15. Pruebas largas | Sin empezar | El RTC corregido permite pasar de 512 s | 8, 24 y 72 h, programación nocturna |
+| 15. Pruebas largas | Parcial (R9 verificado) | Múltiples wraps de RTC1 de 512 s comprobados en artefactos: `window_32` (`3159 s`, 6 wraps), `reset_rejoin` con arreglo (`2520 s`, 4 wraps), `bbs6631 reset_rejoin` (`1421 s`, 2 wraps) | Soak continuo de 8, 24 y 72 h y programación nocturna |
 | 16. Banco de hardware | Sin empezar | Hay tres placas; se dejan para el final | NADD y repetidores ocultos en aire, canal Meshtastic por defecto, consumo |
 | 17. Criterios de calidad | Sin empezar | | Qué es obligatorio para publicar (R4/R5) |
 
@@ -76,6 +76,16 @@ Arreglo en local en #79 (`6da6f168`, sin subir): `bbs::sync::Pull::restart()` en
 paginación/fragmentos y reinicia desde `Summary`; `bbsSyncRequest()` lo llama para cualquier `op` activa hacia el par
 que envía `Discover`. Test de host `ZTC-BBS-SYNC-012` (`703/703 passed`) y `bbs_sync_reset_rejoin` local en verde
 (`2535,17 s`, UF2 `98ea0ea26e34e7acc97a8d9462a8191c1163f732baf19790f49cf70f5d443be6`, sin trazas). No probado en placas.
+
+## Cobertura de la matriz funcional (resumen de solo lectura, 2026-12-20)
+
+- **Host (698/698 en `#81`, 703/703 en `#79`):** 108 tests `ztc_bbs_tests.cpp`, 100 `meshtastic_tests.cpp`, 51 `dispatcher` + `ztc_dispatcher`, 21 `ping`, 19 `rescue`, 14 `timesync`, 14 `sx126x_zc`, 13 `chat_contacts`, 19 `prefs_json` + `ztc_prefs_json`, 10 `prefs_codec`, 7 `offline_queue`, 7 `ztc_contact_chunks`, 4 `ztc_advert_default`, 12 `zcommand`, 14 `policy` + `ztc_policy`, 8 `identity`, 8 `packet`.
+- **Harness y web (`#81`):** `33/33` tests de harness (`report.py` R6, `references`, `expect_json`, `oled_gate`), `133/133` tests web, `48 manifests, 0 errors`.
+- **Emulación local verificada en esta sesión:**
+  - `#79` `bbs_sync_reset_rejoin`: `1 passed in 2535.17 s` (UF2 `98ea0ea2…43be6`, sin `ZTCDBG`).
+  - `#81` `test_esp32s3_mcuboot.py` (Heltec V4.3 `--sysbuild`): `4 passed in 11.27 s` (`overwrite`, `corrupt`, `truncated`, `second_boot_clean`).
+  - `#81` humo `test_relay.py` (`candidate`, `previous`, `upstream_sync`): `candidate` y `previous` en verde sin truncado de JSON (`1068` vs `1128 ms`); `upstream_sync` entregó en motor (`1068 ms`), pero Bob oficial tuvo `recv=0` antes y después de su primera TX (`virtual-sx1262#14`).
+- **Pendiente de placas físicas (no cubierto por emulación):** WiFi HTTP OTA, BLE OTA, bootloaders USB/UF2/DFU/GDFU reales, cortes de energía en QSPI NOR, sensibilidad RF/PA/consumo, NADD/HPD en aire y canal Meshtastic por defecto.
 
 ## Fallos del simulador, no del firmware
 
