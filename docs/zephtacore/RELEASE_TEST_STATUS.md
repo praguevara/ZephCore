@@ -51,10 +51,10 @@ Diez arranques de relay: nueve completos (uno cortado a los 45 min; el límite s
 | `interop` | 6/9 | Igual |
 | `diamond` | 7/9 | Los dos repetidores emiten con 0-10 ms de diferencia y se pisan: mismo hueco, sin NADD |
 | `route_recovery` | 7/9 | Igual |
-| `mixed_chain` | 8/9 | El repetidor oficial reenvía 5,4 s después de oír la trama; causa sin confirmar |
+| `mixed_chain` | 8/9 | En `r6`, el TX de `Relay2` a los `64510 ms` fue su propio advert de arranque de 127 B (`direct_tx=1`, `queue_len: 1 -> 0`); sus contadores tienen `recv=0` antes y después (se perdió las 5 tramas previas a su primera TX): `virtual-sx1262#14` |
 | Los demás salvo soak | 9/9 | |
 
-En `dev` falló además `previous`, una vez: el arnés leyó una respuesta JSON cortada. Causa sin determinar.
+En `dev` falló además `previous`, una vez: `sample()` en `tests/meshbench/test_relay.py` llamó a `expect(log, '"uptime_secs"')` y devolvió la línea antes de que Renode terminara de escribirla (en `Relay-console.log` sí aparece completa).
 
 BBS:
 
@@ -62,7 +62,7 @@ BBS:
 |---|---|---|
 | `chain_3nodes`, `peer_revoke` | Fallan: los dos nodos que no se oyen contestan a la vez a B | Pasan |
 | `window_32` | Agota los 3000 s | No termina: el job llega a las 4 h |
-| `reset_rejoin` | Pasa | Falla (ver abajo); reproducido en local |
+| `reset_rejoin` | Pasa | Falla en `eea521a9` (reproducido en local); con el arreglo `6da6f168` (local, sin subir) pasa (`1 passed`, 42 min) |
 | `mesh_4bbs`, `private_no_public_leak`, `companion_dm`, `lite_rotation` | Pasan | Sin ejecutar |
 
 ### `reset_rejoin` en #79
@@ -70,8 +70,12 @@ BBS:
 Con trazas en el firmware: A tiene una petición a B sin contestar (B se ha reiniciado). B vuelve y hace `Discover`; A
 contesta y aprende la ruta. 0,84 s después caduca la petición antigua, `bbsSyncLoop` borra la ruta de ese par y A
 ignora el `Summary` de B. La ronda se pierde y no se repite hasta el intervalo siguiente (3 h por defecto). El
-borrado de la ruta ya está en `dev`; allí la ronda se repite al minuto y por eso no se ve. No se ha cambiado el
-firmware.
+borrado de la ruta ya está en `dev`; allí la ronda se repite al minuto y por eso no se ve.
+
+Arreglo en local en #79 (`6da6f168`, sin subir): `bbs::sync::Pull::restart()` en `BbsSync.h` pone a cero el estado de
+paginación/fragmentos y reinicia desde `Summary`; `bbsSyncRequest()` lo llama para cualquier `op` activa hacia el par
+que envía `Discover`. Test de host `ZTC-BBS-SYNC-012` (`703/703 passed`) y `bbs_sync_reset_rejoin` local en verde
+(`2535,17 s`, UF2 `98ea0ea26e34e7acc97a8d9462a8191c1163f732baf19790f49cf70f5d443be6`, sin trazas). No probado en placas.
 
 ## Fallos del simulador, no del firmware
 

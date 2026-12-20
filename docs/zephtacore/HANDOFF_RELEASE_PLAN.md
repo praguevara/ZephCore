@@ -26,7 +26,7 @@ ni hacer commit de él. La numeración 7-17 es la de la tabla de fases de RELEAS
 | PR | Rama (worktree en `.claude/worktrees/`) | Cabeza | Estado |
 |---|---|---|---|
 | #81 | `ci/meshbench-phases-7-8` (`meshbench-ci-artifacts`) | este commit | Job de Meshtastic oficial, 10 arranques, estado y relevo |
-| #79 | `feat/bbs-sync-low-priority` (`bbs-sync-low-priority`) | eea521a9 | Sincronización BBS cada 3 h. Tiene el bug de abajo |
+| #79 | `feat/bbs-sync-low-priority` (`bbs-sync-low-priority`) | 6da6f168 (local, sin subir; remoto en eea521a9) | Sincronización BBS cada 3 h + arreglo `reset_rejoin` y `ZTC-BBS-SYNC-012` |
 | #73 | `feat/forward-slot-nadd` (su worktree local sigue en 9f0dad2c, desfasado) | f50acfca | NADD. Solo simulación |
 | #80 | `feat/hidden-pair-deferral` (`hidden-pair-deferral`), borrador sobre #73 | b37c4273 | HPD: falla su propio caso. No fusionar |
 
@@ -35,32 +35,38 @@ releer el diff.
 
 ## Decisiones pendientes (preguntadas, sin respuesta)
 
-1. **¿Arreglar en #79 la ronda BBS perdida tras reiniciar un par?** Recomendado: sí.
-2. **¿Qué hacer con `interop` y `relayed_interop`?** Recomendado: seguir exigiendo la entrega, marcar como fallo
-   conocido solo la confirmación a tiempo y abrir issue en MeshBench (pública: necesita permiso). Alternativas: dejarlos
-   en rojo, o perfilar el firmware oficial en Renode antes de decidir.
+1. **Arreglar en #79 la ronda BBS perdida tras reiniciar un par:** aprobado por el usuario y hecho en local (`6da6f168`,
+   `703/703` host tests, `bbs_sync_reset_rejoin` `1 passed` en 2535,17 s). Pendiente de push/CI.
+2. **¿Qué hacer con `interop` y `relayed_interop`?** Aplazado por el usuario para el final. Opciones originales: seguir
+   exigiendo la entrega y marcar como fallo conocido solo la confirmación a tiempo con issue en MeshBench, dejarlos en
+   rojo, o perfilar el firmware oficial en Renode antes de decidir.
 
-## Bug de firmware sin arreglar (#79, `reset_rejoin`)
+## Bug de firmware arreglado en local (#79, `reset_rejoin`, `6da6f168`)
 
 En `zephcore/app/RepeaterBbsSync.cpp`: A tiene una petición a B sin contestar (B se reinicia). B vuelve y envía
 `Discover`; A contesta y aprende la ruta. Después caduca la petición vieja, `bbsSyncLoop` pone `path_len` a
 `OUT_PATH_UNKNOWN` y A ignora el `Summary` de B. Con #79 la ronda no se repite hasta 15 min-3 h.
 
-Arreglo propuesto, **sin escribir ni probar**: en el caso `Discover` de `bbsSyncRequest`, si la petición activa es a
-ese par (hoy solo se mira cuando su op es `Discover`), descartarla también con las demás ops y reiniciar la ronda desde
-`Summary` con el estado de `pull` a cero (si no, queda un cursor viejo). Añadir test de host `ZTC-*` en
-`tests/unit/ztc_bbs_tests.cpp`, contrastar con upstream y repetir `bbs_sync_reset_rejoin` en local (~40 min).
+Arreglo en `6da6f168` (sin subir): `Pull` pasa a `bbs::sync::Pull` (`BbsSync.h`) con `restart(link_index)`, que pone a
+cero paginación y fragmentos y reinicia en `Summary`. `bbsSyncRequest()` lo llama para cualquier petición activa hacia
+el par que envía `Discover`. Test `ZTC-BBS-SYNC-012` en `tests/unit/ztc_bbs_tests.cpp` (`703/703 passed`) y
+`bbs_sync_reset_rejoin` en local (`1 passed`, 42 min, sin trazas `ZTCDBG` ni prueba en placas).
 
 ## Qué falta para cerrar las fases 7 y 8
 
-- Las dos decisiones de arriba.
+- La decisión de `interop` y `relayed_interop` (dejada para el final).
 - `bbs_sync_window_32`: necesita ~5300 s y el test da 3000 (`tests/meshbench/test_bbs.py`, que #79 reescribe).
-  El job de BBS dura 2 h 50 en `dev` y en #79 llega al límite de 240 min: subirlo o separar `window_32`.
+  En `dev` llegó a `p=18/32` a los 3000 s (53 min reales) y los otros 10 casos suman ~2 h; en #79 llega al límite de
+  240 min: separarlo en su propio job de CI.
+- `previous` (JSON cortado en `dev`): confirmado en `tests/meshbench/test_relay.py`, `sample()` llama a
+  `expect(log, '"uptime_secs"')` antes de terminar la línea (en `Relay-console.log` está completa). Pendiente de
+  arreglar en el arnés.
+- `mixed_chain` (`r6`): confirmado que el TX a `64510 ms` era el advert de arranque de 127 B de `Relay2`
+  (`direct_tx=1`, `queue_len: 1 -> 0`) y tenía `recv=0` antes y después (`virtual-sx1262#14`).
 - El límite de 60 min del job relay (este PR) aún no se ha ejecutado.
 - `diamond`, `route_recovery`: dos repetidores en el mismo hueco; es lo que aborda #73. `diamond_known` (#73) necesita
   job propio (33-50 min) antes de fusionar.
 - `chain_3nodes`, `peer_revoke`: fallan en `dev`, pasan en #79 (una sola pasada; no darlo por cerrado).
-- Sin causa: `mixed_chain` (repetidor oficial reenvía 5,4 s tarde) y `previous` (JSON cortado, una vez).
 - Soak de master en Ubuntu, sin verificar.
 - Después: fases 10-17; `discover` al arrancar tras probar NADD en aire; pruebas con las 3 placas al final; en las notas
   de release, que los repetidores instalados conservan sus intervalos de anuncio; limpiar worktrees y `build*/`.
