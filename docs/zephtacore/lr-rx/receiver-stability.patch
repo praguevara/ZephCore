@@ -152,16 +152,18 @@ index 05273f5f..48e5faa0 100644
  	if (check_device_ready(ctx) != LR11XX_HAL_STATUS_OK) {
  		return LR11XX_HAL_STATUS_ERROR;
 diff --git a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
-index 1d2ce445..20d3c313 100644
+index 1d2ce445..9a2847bb 100644
 --- a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
 +++ b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
-@@ -229,10 +229,29 @@ static inline int lr11xx_status(lr11xx_status_t st)
+@@ -229,10 +229,53 @@ static inline int lr11xx_status(lr11xx_status_t st)
  
  /* ZTC: sync changes must leave the detector in RX. */
  #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
 +static struct lr11xx_data *lab;
 +atomic_t lab_safe = ATOMIC_INIT(3);
 +static int64_t armed;
++static bool acquired;
++atomic_t acquisitions;
 +int lab_sample(void);
 +int lab_sample(void)
 +{
@@ -177,15 +179,37 @@ index 1d2ce445..20d3c313 100644
 +extern atomic_t diag[20];
 +atomic_t bank[7];
 +atomic_t dc_us = ATOMIC_INIT(35000);
++static void lr11xx_recover(const struct device *dev);
++atomic_t guarded[4];
  static int lr11xx_write_sync(const struct device *dev, uint8_t word)
  {
  	struct lr11xx_data *data = dev->data;
  
-+	if(word==0x12) { atomic_inc(bank+6); atomic_set(diag+15,k_uptime_get_32()-data->last_dio1_ms); }
++	if (word == 0x12 && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE) {
++		if (data->zc.rx_packet_active || gpio_pin_get_dt(&data->hal_ctx.dio1)) {
++			atomic_inc(guarded);
++			return 0;
++		}
++		if (gpio_pin_get_dt(&data->hal_ctx.busy)) {
++			atomic_inc(guarded+1);
++			return 0;
++		}
++		atomic_inc(bank+6);
++		atomic_set(diag+15,k_uptime_get_32()-data->last_dio1_ms);
++		atomic_val_t failures = atomic_get(diag+8);
++		int rc = lr11xx_status(lr11xx_radio_set_lora_sync_word(&data->hal_ctx, word));
++		if (rc && failures != atomic_get(diag+8)) {
++			atomic_inc(guarded+2);
++			atomic_inc(diag+13);
++			lr11xx_recover(dev);
++			return data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE ? 0 : rc;
++		}
++		return rc;
++	}
  	return lr11xx_status(lr11xx_radio_set_lora_sync_word(&data->hal_ctx, word));
  }
  #endif
-@@ -419,7 +438,7 @@ static void lr11xx_dio1_callback(void *user_data)
+@@ -419,12 +462,14 @@ static void lr11xx_dio1_callback(void *user_data)
  	const struct device *dev = user_data;
  	struct lr11xx_data *data = dev->data;
  
@@ -194,16 +218,68 @@ index 1d2ce445..20d3c313 100644
  	lora_radio_irq(dev);
  }
  
-@@ -473,7 +492,7 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ /* Standby wakes the chip from any sleep, and is the sanctioned end of a duty
+  * cycle (UM §7.2.6). A chip that will not take it gets a hardware reset. */
++static int lr11xx_rx_prepare(const struct device *dev);
++
+ static int lr11xx_wake(const struct device *dev)
+ {
+ 	struct lr11xx_data *data = dev->data;
+@@ -434,7 +479,11 @@ static int lr11xx_wake(const struct device *dev)
+ 	if (lr11xx_system_set_standby(&data->hal_ctx, LR11XX_SYSTEM_STANDBY_CFG_RC) !=
+ 	    LR11XX_STATUS_OK) {
+ 		LOG_ERR("standby failed — triggering HW reset");
++		atomic_inc(diag+13);
+ 		lr11xx_hardware_reset(data, cfg);
++		if (op_is_rx(data->common.op)) {
++			return lr11xx_rx_prepare(dev);
++		}
+ 	}
+ 	data->in_standby = true;
+ 	return 0;
+@@ -468,14 +517,38 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ {
+ 	struct lr11xx_data *data = dev->data;
+ 	lr11xx_system_irq_mask_t raw = 0;
++	atomic_val_t failures = atomic_get(diag+8);
+ 	lr11xx_status_t rc = lr11xx_system_get_irq_status(&data->hal_ctx, &raw);
+ 	uint32_t irq;
  
- 	lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
+-	lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
++	bool duty = data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE && data->dual.switch_us;
++	bool first_pre = duty && !acquired && (raw & LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED) &&
++		!(raw & (data->zc.ops->irq_terminal | data->zc.ops->irq_header_valid));
++
++	if (rc == LR11XX_STATUS_OK && first_pre) {
++		rc = lr11xx_system_set_standby(&data->hal_ctx, LR11XX_SYSTEM_STANDBY_CFG_XOSC);
++	}
++	if (rc == LR11XX_STATUS_OK) {
++		rc = lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
++	}
++	if (rc == LR11XX_STATUS_OK && first_pre) {
++		uint32_t us = 2 * data->common.duty_cycle.rx_us + data->common.duty_cycle.sleep_us;
++		rc = lr11xx_radio_set_rx_with_timeout_in_rtc_step(&data->hal_ctx,
++				((uint64_t)us * 32768U + 999999U) / 1000000U);
++		if (rc == LR11XX_STATUS_OK) {
++			acquired = true;
++			atomic_inc(&acquisitions);
++		}
++	}
  	if (rc != LR11XX_STATUS_OK) {
 -		LOG_ERR("Failed to read IRQ status (rc=%d)", rc);
-+		atomic_inc(diag+17); LOG_ERR("Failed to read IRQ status (rc=%d)", rc);
++		atomic_inc(diag+17);
  		*irq_out = 0;
- 		return 0;
+-		return 0;
++		if (duty && failures != atomic_get(diag+8)) {
++			atomic_inc(diag+13);
++			lr11xx_recover(dev);
++			return 0;
++		}
++		return -EIO;
  	}
-@@ -486,6 +505,13 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ 
+ 	/* CMD_ERROR is benign on this firmware; ERROR (bit 23) is a real fault. */
+@@ -486,6 +559,13 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
  		data->dio1_stuck_count = 0;
  	}
  
@@ -217,10 +293,19 @@ index 1d2ce445..20d3c313 100644
  	data->last_irq_raw = raw;
  	irq = raw;
  	if ((irq & LR11XX_SYSTEM_IRQ_HEADER_ERROR) &&
-@@ -500,6 +526,12 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+@@ -494,18 +574,25 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ 	}
+ 
+ #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+-	int sync_rc = ztc_lr_irq(&data->dual, &data->zc, irq);
++	int sync_rc = duty && !first_pre ? 0 : ztc_lr_irq(&data->dual, &data->zc, irq);
+ 
+ 	if (sync_rc < 0) {
  		return sync_rc;
  	}
  #endif
++	if (data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE && (irq & LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED) &&
++	    atomic_get(&data->zc.preamble_seen_at_ms)) atomic_inc(guarded+3);
 +	if (atomic_get(&lab_safe) && data->dual.switch_us &&
 +	    data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE &&
 +	    (irq & LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED) &&
@@ -230,7 +315,13 @@ index 1d2ce445..20d3c313 100644
  	lora_radio_zc_irq_note(dev, irq);
  	*irq_out = irq;
  	return 0;
-@@ -543,7 +575,7 @@ static void lr11xx_irq_rearm(const struct device *dev)
+ }
+ 
+-static int lr11xx_rx_prepare(const struct device *dev);
+ 
+ /* Hardware reset, then back to the operation in flight: a reception is
+  * re-entered, anything else ends. Lock held. */
+@@ -543,7 +630,7 @@ static void lr11xx_irq_rearm(const struct device *dev)
  		LOG_ERR("DIO1 stuck HIGH for %d cycles — hardware reset",
  			data->dio1_stuck_count);
  		data->dio1_stuck_count = 0;
@@ -239,7 +330,7 @@ index 1d2ce445..20d3c313 100644
  	} else {
  		lora_radio_irq(dev);
  	}
-@@ -669,7 +701,8 @@ static int lr11xx_rx_start(const struct device *dev, bool continuous)
+@@ -669,7 +756,8 @@ static int lr11xx_rx_start(const struct device *dev, bool continuous)
  	lora_radio_zc_rx_reset(dev);
  
  	ret = lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(ctx, steps));
@@ -249,7 +340,7 @@ index 1d2ce445..20d3c313 100644
  	if (ret < 0) {
  		return ret;
  	}
-@@ -712,7 +745,7 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
+@@ -712,7 +800,7 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
  #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
  	ztc_lr_cancel(&data->dual);
  	if (data->dual.switch_us) {
@@ -258,10 +349,11 @@ index 1d2ce445..20d3c313 100644
  		if (ret < 0) {
  			return ret;
  		}
-@@ -721,9 +754,11 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
+@@ -721,9 +809,12 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
  	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
  	lora_radio_zc_rx_reset(dev);
  
++	acquired = false;
 +	armed = k_uptime_ticks();
  	ret = lr11xx_status(lr11xx_radio_set_rx_duty_cycle_with_timings_in_rtc_step(
  		ctx, rx_steps, slp_steps, LR11XX_RADIO_RX_DUTY_CYCLE_MODE_RX));
@@ -271,7 +363,7 @@ index 1d2ce445..20d3c313 100644
  	return ret;
  }
  
-@@ -758,6 +793,10 @@ static int lr11xx_rx_read(const struct device *dev, uint32_t irq, uint8_t *buf,
+@@ -758,6 +849,10 @@ static int lr11xx_rx_read(const struct device *dev, uint32_t irq, uint8_t *buf,
  
  			len = MIN(rx_stat.pld_len_in_bytes, size);
  			lr11xx_regmem_read_buffer8(ctx, buf, rx_stat.buffer_start_pointer, len);
@@ -282,7 +374,7 @@ index 1d2ce445..20d3c313 100644
  		} else {
  			LOG_WRN("RX: invalid length");
  		}
-@@ -906,6 +945,12 @@ static bool lr11xx_dc_rx_in_flight(const struct device *dev)
+@@ -906,6 +1001,12 @@ static bool lr11xx_dc_rx_in_flight(const struct device *dev)
  	if (data->common.op != LORA_RADIO_OP_RX_DUTY_CYCLE) {
  		return false;
  	}
@@ -295,7 +387,7 @@ index 1d2ce445..20d3c313 100644
  	if (lr11xx_system_get_irq_status(&data->hal_ctx, &irq) != LR11XX_STATUS_OK) {
  		return false;
  	}
-@@ -941,8 +986,18 @@ static bool lr11xx_rssi_begin(const struct device *dev)
+@@ -941,8 +1042,18 @@ static bool lr11xx_rssi_begin(const struct device *dev)
  		return false;
  	}
  
@@ -316,7 +408,7 @@ index 1d2ce445..20d3c313 100644
  	data->in_standby = false;
  	return true;
  }
-@@ -1004,6 +1059,12 @@ int lr11xx_get_rssi_burst(const struct device *dev, int16_t *out, int n,
+@@ -1004,6 +1115,12 @@ int lr11xx_get_rssi_burst(const struct device *dev, int16_t *out, int n,
  		return -EBUSY;
  	}
  	dc = data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE;
@@ -329,7 +421,7 @@ index 1d2ce445..20d3c313 100644
  	if (!lr11xx_rssi_begin(dev)) {
  		k_mutex_unlock(&data->common.lock);
  		return 0;
-@@ -1047,6 +1108,7 @@ int lr11xx_get_rssi_burst(const struct device *dev, int16_t *out, int n,
+@@ -1047,6 +1164,7 @@ int lr11xx_get_rssi_burst(const struct device *dev, int16_t *out, int n,
  	lr11xx_rssi_end(dev);
  	k_mutex_unlock(&data->common.lock);
  
@@ -337,7 +429,7 @@ index 1d2ce445..20d3c313 100644
  	return got;
  }
  
-@@ -1688,7 +1750,7 @@ static void lr11xx_wedge_watchdog_handler(struct k_work *work)
+@@ -1688,7 +1806,7 @@ static void lr11xx_wedge_watchdog_handler(struct k_work *work)
  		LR11XX_WEDGE_IDLE_MS);
  	k_mutex_lock(&data->common.lock, K_FOREVER);
  	if (op_is_rx(data->common.op)) {
@@ -346,7 +438,7 @@ index 1d2ce445..20d3c313 100644
  	}
  	k_mutex_unlock(&data->common.lock);
  	data->last_dio1_ms = k_uptime_get_32();
-@@ -1718,7 +1780,7 @@ static int lr11xx_lora_init(const struct device *dev)
+@@ -1718,7 +1836,7 @@ static int lr11xx_lora_init(const struct device *dev)
  			   &(const struct k_work_queue_config){ .name = "lr11xx_dio1" });
  	data->common.irq_workq = &data->dio1_wq;
  #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
@@ -398,7 +490,7 @@ index 09f14ce1..66a2bc10 100644
  	return 0;
  }
 diff --git a/zephcore/src/main_companion.cpp b/zephcore/src/main_companion.cpp
-index c45bf392..d39c1c6b 100644
+index c45bf392..a2457f0b 100644
 --- a/zephcore/src/main_companion.cpp
 +++ b/zephcore/src/main_companion.cpp
 @@ -859,10 +859,13 @@ static void companion_cli_exec(const char *line, uint32_t sender_timestamp,
@@ -407,12 +499,12 @@ index c45bf392..d39c1c6b 100644
   * ("\r\n  -> <reply>\r\n") so web serial consoles render it the same. */
 +extern "C" atomic_t bank[7], dc_us, diag[20], first[20];
 +extern "C" int lab_state(void), lab_sample(void);
-+extern "C" atomic_t lab_safe;
++extern "C" atomic_t lab_safe, guarded[4], acquisitions;
  static void companion_cli_run(const char *line)
  {
  	char reply[COMPANION_CLI_PREFIX_ROOM + CLI_REPLY_SIZE];
 -	companion_mesh.handleCommand(line, 0, reply);
-+	if(!strcmp(line,"floors")){snprintf(reply,sizeof reply,"R %d %d %d",(int)atomic_get(diag+18),(int)atomic_get(diag+19),(int)atomic_get(&lab_safe));}else if(!strcmp(line,"sample")){snprintf(reply,sizeof reply,"S %d %d",lab_sample(),(int)atomic_get(diag+8));}else if(!strcmp(line,"safe 3")||!strcmp(line,"safe 2")||!strcmp(line,"safe 1")||!strcmp(line,"safe 0")){atomic_set(&lab_safe,line[5]-'0');snprintf(reply,sizeof reply,"SAFE %d",(int)atomic_get(&lab_safe));}else if(!strcmp(line,"first")){snprintf(reply,sizeof reply,"F %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",lab_state(),(int)atomic_get(first+0),(int)atomic_get(first+1),(int)atomic_get(first+2),(int)atomic_get(first+3),(int)atomic_get(first+4),(int)atomic_get(first+5),(int)atomic_get(first+6),(int)atomic_get(first+7),(int)atomic_get(first+8),(int)atomic_get(first+9),(int)atomic_get(first+10),(int)atomic_get(first+11),(int)atomic_get(first+12),(int)atomic_get(first+13),(int)atomic_get(first+14),(int)atomic_get(first+15),(int)atomic_get(first+16),(int)atomic_get(first+17),(int)atomic_get(first+18));}else if(!strcmp(line,"hist")){snprintf(reply,sizeof reply,"H %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",(int)k_uptime_get_32(),(int)atomic_get(diag+0),(int)atomic_get(diag+1),(int)atomic_get(diag+2),(int)atomic_get(diag+3),(int)atomic_get(diag+4),(int)atomic_get(diag+5),(int)atomic_get(diag+6),(int)atomic_get(diag+7),(int)atomic_get(diag+8),(int)atomic_get(diag+9),(int)atomic_get(diag+10),(int)atomic_get(diag+11),(int)atomic_get(diag+12),(int)atomic_get(diag+13),(int)atomic_get(diag+14),(int)atomic_get(diag+15),(int)atomic_get(diag+16),(int)atomic_get(diag+17));}else if(!strncmp(line,"dcus ",5) && atoi(line+5)>=24000 && atoi(line+5)<=46000){atomic_set(&dc_us,atoi(line+5));snprintf(reply,sizeof reply,"DC %d",(int)atomic_get(&dc_us));}else if(!strcmp(line,"bank"))snprintf(reply,sizeof reply,"RX %d %d %d %d %d %d %d",(int)atomic_get(bank+0),(int)atomic_get(bank+1),(int)atomic_get(bank+2),(int)atomic_get(bank+3),(int)atomic_get(bank+4),(int)atomic_get(bank+5),(int)atomic_get(bank+6));else companion_mesh.handleCommand(line, 0, reply);
++	if(!strcmp(line,"acq")){snprintf(reply,sizeof reply,"A %d",(int)atomic_get(&acquisitions));}else if(!strcmp(line,"guard")){snprintf(reply,sizeof reply,"G %d %d %d %d",(int)atomic_get(guarded),(int)atomic_get(guarded+1),(int)atomic_get(guarded+2),(int)atomic_get(guarded+3));}else if(!strcmp(line,"floors")){snprintf(reply,sizeof reply,"R %d %d %d",(int)atomic_get(diag+18),(int)atomic_get(diag+19),(int)atomic_get(&lab_safe));}else if(!strcmp(line,"sample")){snprintf(reply,sizeof reply,"S %d %d",lab_sample(),(int)atomic_get(diag+8));}else if(!strcmp(line,"safe 3")||!strcmp(line,"safe 2")||!strcmp(line,"safe 1")||!strcmp(line,"safe 0")){atomic_set(&lab_safe,line[5]-'0');snprintf(reply,sizeof reply,"SAFE %d",(int)atomic_get(&lab_safe));}else if(!strcmp(line,"first")){snprintf(reply,sizeof reply,"F %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",lab_state(),(int)atomic_get(first+0),(int)atomic_get(first+1),(int)atomic_get(first+2),(int)atomic_get(first+3),(int)atomic_get(first+4),(int)atomic_get(first+5),(int)atomic_get(first+6),(int)atomic_get(first+7),(int)atomic_get(first+8),(int)atomic_get(first+9),(int)atomic_get(first+10),(int)atomic_get(first+11),(int)atomic_get(first+12),(int)atomic_get(first+13),(int)atomic_get(first+14),(int)atomic_get(first+15),(int)atomic_get(first+16),(int)atomic_get(first+17),(int)atomic_get(first+18));}else if(!strcmp(line,"hist")){snprintf(reply,sizeof reply,"H %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",(int)k_uptime_get_32(),(int)atomic_get(diag+0),(int)atomic_get(diag+1),(int)atomic_get(diag+2),(int)atomic_get(diag+3),(int)atomic_get(diag+4),(int)atomic_get(diag+5),(int)atomic_get(diag+6),(int)atomic_get(diag+7),(int)atomic_get(diag+8),(int)atomic_get(diag+9),(int)atomic_get(diag+10),(int)atomic_get(diag+11),(int)atomic_get(diag+12),(int)atomic_get(diag+13),(int)atomic_get(diag+14),(int)atomic_get(diag+15),(int)atomic_get(diag+16),(int)atomic_get(diag+17));}else if(!strncmp(line,"dcus ",5) && atoi(line+5)>=24000 && atoi(line+5)<=46000){atomic_set(&dc_us,atoi(line+5));snprintf(reply,sizeof reply,"DC %d",(int)atomic_get(&dc_us));}else if(!strcmp(line,"bank"))snprintf(reply,sizeof reply,"RX %d %d %d %d %d %d %d",(int)atomic_get(bank+0),(int)atomic_get(bank+1),(int)atomic_get(bank+2),(int)atomic_get(bank+3),(int)atomic_get(bank+4),(int)atomic_get(bank+5),(int)atomic_get(bank+6));else companion_mesh.handleCommand(line, 0, reply);
  	if (reply[0] != '\0') {
  		zephcore_usb_companion_write_text("\r\n  -> ", 7);
  		zephcore_usb_companion_write_text(reply, strlen(reply));

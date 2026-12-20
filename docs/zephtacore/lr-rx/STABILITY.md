@@ -35,7 +35,7 @@ Una petición de banco llama al propio lr11xx_get_rssi_burst con ocho lecturas s
 - [Ventana inicial](duty-stress-window.csv). El driver limita el acceso a la primera mitad de la escucha iniciada por el host. No extrapola los ciclos autónomos. Con 1 a 12 ms entre intentos no hubo nuevos fallos, pero solo se completaron 6 de 4000 peticiones. El contador de fallos ya estaba a 1 al empezar.
 - [Mantenimiento periódico](duty-scheduled.csv). En Companion se aplazaron 85 peticiones sin completar ninguna ráfaga. El evento de RX despierta el bucle principal, pero el mantenimiento solo se ejecuta en HOUSEKEEPING. Se interrumpió la serie y se añadió la entrega de la petición pendiente desde recvRaw en el hilo principal.
 
-## Candidata de laboratorio
+## Muestreo de la candidata de laboratorio
 
 En modo 3 se registra el tick anterior a SetRxDutyCycle. Una medición de ruido solo puede interrumpir el ciclo en la primera mitad de la primera ventana de escucha (unos 22,75 ms en esta prueba). Es un margen experimental. Se respeta BUSY y el preámbulo o la cabecera en curso mediante DIO1 y las marcas de tiempo del driver. Así se elimina la lectura directa previa a SetStandby para esta ruta. Si se perdió la ventana, el adaptador guarda el número de secuencia de RX. Un nuevo fin de recepción permite atender la medición pendiente al procesar RX en el hilo principal. La confirmación del estimador y la prueba CAD siguen dependiendo de la frescura de la muestra. Con muy poco tráfico se pueden espaciar las muestras. El contador bursts mide ráfagas completas, no actualizaciones aceptadas por el estimador.
 
@@ -52,3 +52,59 @@ python3 endurance.py "$RX" --send "$TX" --probes probes.csv > endurance.csv
 ```
 
 El tercer comando emite cuatro sondas MTTM al principio y cada media hora, incluida la última tanda al final de las tres horas. Cada tanda tiene su propia cabecera CSV. No se debe mezclar esta serie con el estrés acelerado. El comando hist devuelve los campos de monitor.py, con los contadores acumulados desde arranque. switch_age mide el tiempo desde el último flanco DIO1, que puede haber cambiado desde el preámbulo. Un fallo detiene la prueba para preservar first. El comando floors devuelve aplazamientos, ráfagas completadas y modo. El comando sample fuerza una petición. Los modos safe 0, 1 y 2 sirven solo para reproducir los controles de laboratorio.
+
+## Segundo bloqueo, durante el cambio de sync
+
+Con el muestreo diferido atendido desde recvRaw, la [serie de 49 minutos](duty-sync-stall.csv) completó 105 ráfagas y aplazó 176. Coincidieron [6/8 sondas](duty-sync-stall-probes.csv) y se observaron 542 RX_DONE en el canal, incluidos errores de CRC. El primer fallo apareció con el siguiente registro.
+
+```text
+F 0 0 276 555 0 276 555 0 276 555 0 276 555 3 106 2937952 2934916 16 0 1
+```
+
+Los doce accesos fueron cuatro secuencias de lectura directa, ClearIrq (0x0114) y SetLoRaSyncWord (0x022B), sin rearme entre ellas. La última IRQ fue PREAMBLE_DETECTED (16). El primer timeout se registró 3036 ms después de ese flanco. La operación al fallo era 106 (RX duty en fase WAIT) y al consultar era 0. Es coherente con la escritura a 35 ms y la espera de BUSY del HAL de 3000 ms. El error devuelto por la escritura lleva a lora_radio_op_abort en la versión inicial. El mecanismo de recuperación periódica deja de ser aplicable cuando la operación termina. Esto distingue el parón de la pérdida de un solo paquete.
+
+Después de reactivar Meshtastic hubo además otro timeout en 0x011C y 181 rearmes entre 3 009 099 y 3 058 426 ms sin nuevos flancos DIO1. El código de lr11xx_wake puede reiniciar el chip sin restaurar los parámetros del módem cuando se reclama RX para otra operación. No se instrumentó ese reinicio en esta versión y la causa de los rearmes queda sin confirmar. Una segunda reconfiguración recuperó DIO1.
+
+La variante siguiente comprueba la cabecera en curso, DIO1 y BUSY antes de la escritura temporizada en RX duty. Si la escritura falla y el HAL registró un timeout de BUSY durante esa llamada, usa la recuperación del driver bajo su propio bloqueo. También restaura la configuración RX al salir del reset de wake durante una recepción. El comando guard informa de omisiones por cabecera o DIO1, omisiones por BUSY, recuperaciones durante el cambio y preámbulos repetidos. Es instrumentación de banco.
+
+## Tercer bloqueo, en la IRQ
+
+La [serie con comprobación previa](duty-guard.csv) duró unos 94 minutos. Se completaron 208 ráfagas y coincidieron [12/16 sondas](duty-guard-probes.csv), 8/8 M y 4/8 T. Las cuatro pérdidas T se concentraron en las dos primeras tandas. En las dos últimas llegaron todas. Al detener la serie, guard dio 40 omisiones por cabecera o DIO1, tres por BUSY, cero recuperaciones en la escritura y 498 preámbulos repetidos.
+
+```text
+F 6 0 276 555 0 276 0 276 276 267 555 276 532 7 106 5671118 5668118 16 1 1
+```
+
+El último acceso fue ClearIrq (0x0114), precedido por una lectura directa. La espera venció a los 3000 ms del flanco, con DIO1 y BUSY altos. La IRQ anterior era de preámbulo. El controlador acabó procesando HEADER_ERROR y la operación pasó de 6 a 0. El primer fallo precedió a la escritura diferida. Proteger solo la escritura no cubre los accesos del propio manejador de IRQ. Se reactivó Meshtastic para recuperar RX.
+
+## Resultado de la prueba de tres horas
+
+La última versión de [receiver-stability.patch](receiver-stability.patch) combina las protecciones anteriores con una transición en el primer preámbulo. Solo se ha ensayado en la T1000‑E del banco con el perfil indicado arriba. Se aplicó sobre los fuentes de radio de 2a5e760d. El paquete DFU ensayado tiene SHA-256 `e3e6ea371bb34b38a9d983a6f466c7bb91f7199649443ea408c1d212c824044c`. La instrumentación es para un único receptor, no se distribuye con el firmware normal.
+
+1. En reposo se arma SetRxDutyCycle con 45 502 µs de escucha, 3235 µs de sueño y sync 0x2B. El indicador bank registra el último rearme. No distingue las fases internas posteriores.
+2. En la primera IRQ de preámbulo sin cabecera ni fin de paquete se pasa a STDBY_XOSC, se limpia la IRQ y se inicia SetRx con límite de 2 × RX + sueño (94 239 µs, redondeados hacia arriba a pasos RTC). Es el mismo presupuesto de adquisición que contempla el SDK para la extensión de escucha. Esta vez lo controla una recepción individual sin vuelta autónoma al sueño. No se toca el formato en el aire.
+3. Se programa un solo cambio de sync a 0x12 a 35 ms de la atención del primer preámbulo. Las nuevas detecciones durante esta adquisición no programan otro cambio. Si la cabecera ya es válida, DIO1 tiene otra interrupción pendiente o BUSY está alto, se omite la escritura. Al finalizar el paquete o vencer la adquisición se vuelve a armar el ciclo. Los timeouts normales de adquisición se cuentan aparte de los fallos del bus.
+4. Si el HAL agota BUSY dentro del procesamiento de la IRQ, se intenta la recuperación existente bajo el bloqueo del driver. El monitor considera cualquier intervención un fallo, aunque la radio vuelva a recibir. No hubo que ejercer esa ruta durante la serie final.
+
+| Ensayo | MeshCore | Meshtastic | Total |
+|---|---:|---:|---:|
+| [Comprobación inicial](duty-acquisition.csv) | 4/4 | 4/4 | 8/8 |
+| [Siete tandas de cuatro a +22 dBm](duty-endurance-probes.csv) | 13/14 | 14/14 | 27/28 |
+| [Control posterior a −9 dBm](duty-endurance-low.csv) | 8/8 | 8/8 | 16/16 |
+| Total con la misma imagen | 25/26 | 26/26 | 51/52 |
+
+El [registro del monitor](duty-endurance.csv) va de 01:17:00 a 04:17:04 UTC del 20 de diciembre de 2026. La última consulta del CSV precede a la séptima tanda. La siguiente lectura manual, tras esa tanda, dio estos valores.
+
+```text
+hist H 10869328 8071 10868486 256 3991 1579 85 468 1579 0 0 0 0 0 0 2834 27 296 0
+acq A 2116
+guard G 11 0 0 1875
+floors R 652 366 3
+bank RX 2 45502 3235 18 93 35 2103
+```
+
+Durante la serie no se agotó BUSY, no falló ninguna lectura de IRQ y no se registraron recuperaciones. La primera sonda M193 no coincidió. Las 27 siguientes sí. Los 1579 RX_DONE son acumulados desde el arranque e incluyen tráfico ambiental y tramas con CRC incorrecto. No son un recuento de paquetes válidos. El contador acq registra entradas a recepción individual. El contador timeout de hist incluye también expiraciones que la capa común clasifica aparte, por ejemplo CAD_RX.
+
+Esta prueba acota la estabilidad observada. No aísla el efecto de cada cambio ni permite atribuir todas las pérdidas anteriores a una sola causa. Faltan medidas de consumo, sensibilidad y comportamiento con preámbulos que llegan al final de la ventana. Volver a adquirir el preámbulo puede perjudicar especialmente a los de 16 símbolos. El ensayo no valida otros SF, otros anchos de banda ni LR20xx.
+
+El M1 volvió a +22 dBm después del control. Reducir la potencia sin atenuación calibrada no simula una recepción al límite de sensibilidad. Al terminar, bank registraba 51 coincidencias y el contador de fallos de BUSY seguía en cero.
