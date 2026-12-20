@@ -25,7 +25,10 @@ extern void hwtimer_set_real_time_mode(bool new_rt);
 
 static void zephcore_native_force_realtime(void)
 {
+// ZTC: virtual-sx1262 drives simulated ticks from the RF engine.
+#ifndef CONFIG_ZEPHTACORE_VIRTUAL_SX1262
 	hwtimer_set_real_time_mode(true);
+#endif
 }
 
 /* PRE_BOOT_2: runs after command-line parsing but before the HW models

@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: MIT */
+#include "test.h"
+#include "vsx/VsxProtocol.h"
+
+TEST(vsx_abi_and_framing, "ZTC-VSX-001", "ABI bounds and frame header encode/decode match VirtualSX1262Engine.cs")
+{
+	using namespace ztc::vsx;
+	CHECK(!abiSupported(0, 9));
+	CHECK(!abiSupported(1, 2));
+	CHECK(abiSupported(1, 3));
+	CHECK(abiSupported(1, 9));
+	CHECK(!abiSupported(1, 10));
+
+	uint8_t buf[16]{};
+	const uint8_t payload[3] = {0xAA, 0xBB, 0xCC};
+	CHECK(encodeMessage(buf, 5, KIND_FRAME, payload, 3) == 0);
+	CHECK(encodeMessage(buf, sizeof(buf), KIND_FRAME, nullptr, 3) == 0);
+	const size_t n = encodeMessage(buf, sizeof(buf), KIND_FRAME, payload, 3);
+	CHECK(n == 6);
+	CHECK(buf[0] == 0x01 && buf[1] == 0x00 && buf[2] == 0x03);
+	CHECK(buf[3] == 0xAA && buf[4] == 0xBB && buf[5] == 0xCC);
+
+	uint8_t kind = 0;
+	uint16_t len = 0;
+	CHECK(!decodeHeader(buf, 2, kind, len));
+	CHECK(decodeHeader(buf, n, kind, len));
+	CHECK(kind == KIND_FRAME && len == 3);
+}
+
+TEST(vsx_tick_ack_signal, "ZTC-VSX-002", "Tick, Ack and quarter-dB Signal decode big-endian signed values")
+{
+	using namespace ztc::vsx;
+	uint8_t ack[16]{};
+	CHECK(encodeAck(ack, sizeof(ack), 0x01020304U) == 7);
+	CHECK(ack[0] == KIND_ACK && ack[1] == 0 && ack[2] == 4);
+	uint32_t to_ms = 0;
+	CHECK(!decodeTick(ack + 3, 3, to_ms));
+	CHECK(decodeTick(ack + 3, 4, to_ms));
+	CHECK(to_ms == 0x01020304U);
+
+	// -95.25 dBm = -381 quarter-dB (0xFE83), +7.50 dB = +30 quarter-dB (0x001E).
+	const uint8_t sig[4] = {0xFE, 0x83, 0x00, 0x1E};
+	float rssi = 0, snr = 0;
+	CHECK(!decodeSignal(sig, 3, rssi, snr));
+	CHECK(decodeSignal(sig, 4, rssi, snr));
+	CHECK(rssi == -95.25f && snr == 7.5f);
+}
+
+TEST(vsx_stats_layout, "ZTC-VSX-003", "RadioStats payload matches VirtualSX1262Engine.cs offsets for ABI 1.3 and 1.7")
+{
+	using namespace ztc::vsx;
+	State s{};
+	s.freq_hz = 869618000U;
+	s.bandwidth_hz = 62500U;
+	s.preamble_syms = 16;
+	s.irq_mask = 0x0203;
+	s.irq_flags = 0x0002;
+	s.spreading_factor = 7;
+	s.coding_rate = 6;
+	s.mode = 1;
+	s.tx_power_dbm = -9;
+	s.rx_gain_reg = 0x96;
+	s.fem_at_tx = 2;
+	s.dio1_mask = 0x0201;
+
+	Counters c{};
+	c.irq_reads = 11;
+	c.busy_reads = 22;
+	c.busy_ms = 33;
+	c.spurious_raises = 44;
+	c.irq_suppressed = 55;
+
+	uint8_t out[STATS_SIZE]{};
+	CHECK(encodeStatsPayload(out, STATS_LEGACY_SIZE - 1, 3, s, c, true, 1000, 2000, false) == 0);
+	CHECK(encodeStatsPayload(out, sizeof(out), 3, s, c, true, 1000, 2000, false) == STATS_LEGACY_SIZE);
+	CHECK(encodeStatsPayload(out, STATS_SIZE - 1, 7, s, c, true, 1000, 2000, true) == 0);
+	CHECK(encodeStatsPayload(out, sizeof(out), 7, s, c, true, 1000, 2000, true) == STATS_SIZE);
+
+	CHECK(getBe32(out + 0) == 11);
+	CHECK(getBe32(out + 4) == 22);
+	CHECK(getBe32(out + 8) == 33);
+	CHECK(getBe32(out + 12) == 44);
+	CHECK(out[16] == 0x96 && static_cast<int8_t>(out[17]) == -9 && out[18] == 1);
+	CHECK(out[19] == 1 && out[20] == 7 && out[21] == 6);
+	CHECK(getBe32(out + 22) == 869618000U && getBe32(out + 26) == 62500U);
+	CHECK(getBe16(out + 30) == 16 && getBe16(out + 32) == 0x0203 && getBe16(out + 34) == 0x0002);
+	CHECK(out[36] == 2 && getBe16(out + 37) == 0x0201 && getBe32(out + 39) == 0);
+	CHECK(getBe32(out + 43) == 55 && out[47] == CAP_SIGNAL);
+	CHECK(getBe32(out + 48) == 1000U && getBe32(out + 52) == 2000U && out[56] == 1);
+}
