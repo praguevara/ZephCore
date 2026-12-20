@@ -7,8 +7,8 @@ Cómo ejecutar cada caso: [MESHBENCH.md](MESHBENCH.md). **Nada de lo de aquí se
 
 | Fase | Estado | Hecho | Falta |
 |---|---|---|---|
-| 7. Estabilizar MeshBench | En CI | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3), lectura JSON completa `expect_json()` (`27382145`), causa de `mixed_chain` (`r6`) confirmada como `virtual-sx1262#14` | Esperando CI (`#81` `50641212526`, `master` soak `50641218372`), `#73` NADD y prueba en placas de `interop`/`relayed_interop` |
-| 8. Todas las pruebas en CI | En CI | Jobs de BBS, BBS Lite y ESP32-S3 (#68), Meshtastic oficial, y `bbs_sync_window_32` separado en `meshbench-bbs-window` (`timeout-minutes: 180`, `max_sim_s=6600`, reparto `10 + 1 = 11`) | Esperando pasadas `#79` (`50641208409`) y `#81` (`50641212526`); job propio para `diamond_known` (#73) |
+| 7. Estabilizar MeshBench | Hecho en CI (salvo interop en placas) | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3), lectura JSON completa `expect_json()` (verificada en CI `#81`: `previous` y `upstream_sync` OK), causa de `mixed_chain` (`r6`) confirmada como `virtual-sx1262#14` | `#73` NADD y prueba en placas de `interop`/`relayed_interop` |
+| 8. Todas las pruebas en CI | Parcial (pendiente `window_32` / unión `#79`+`#81`) | Jobs de BBS, BBS Lite y ESP32-S3 (#68), Meshtastic oficial (`#81` OK), y `bbs_sync_window_32` separado en `meshbench-bbs-window` (`timeout-minutes: 180`, `max_sim_s=6600`, reparto `10 + 1 = 11`). Pasadas `#79` (`50641208409`), `#81` (`50641212526`) y `master` soak (`50641218372`) completadas (ver abajo) | Juntar `#79` + `#81` y resolver inanición de `replies.due()` / escaneo `O(N²)` en `bbs_sync_window_32`; job propio para `diamond_known` (#73) |
 | 9. Meshtastic oficial | Hecho (salvo AES-128) | Texto en ambos sentidos directo y por repetidor (#71) + control negativo `hop_limit_zero` (`test_meshtastic_official.py`, `1aaa3095`) | Canal por defecto AES-128 (bloqueado por CC310 en Renode, `meshbench#831`; pasa a placas físicas) |
 | 10. Cobertura MeshCore | Hecho en sim + host | `686/686` host (`703/703` en `#79`); `test_relay.py` + `region_hot_toggle` (`allow -> deny -> allow` en caliente, `268,26 s`, `1aaa3095`) | Pruebas en placas físicas |
 | 11. Convivencia de protocolos | Hecho en sim + host | 21 tests `ZTC-DISPATCH-*` en host + `dual_protocol` en `test_meshtastic_official.py` (Meshtastic oficial 2.7.26 + MeshCore oficial 1.14.1 compartiendo el mismo repetidor candidato, `1aaa3095`) | Medir equidad/latencia bajo saturación en aire real |
@@ -72,10 +72,31 @@ contesta y aprende la ruta. 0,84 s después caduca la petición antigua, `bbsSyn
 ignora el `Summary` de B. La ronda se pierde y no se repite hasta el intervalo siguiente (3 h por defecto). El
 borrado de la ruta ya está en `dev`; allí la ronda se repite al minuto y por eso no se ve.
 
-Arreglo en local en #79 (`6da6f168`, sin subir): `bbs::sync::Pull::restart()` en `BbsSync.h` pone a cero el estado de
+Arreglo subido en #79 (`b56c0f7b` tras rebase sobre `dev`): `bbs::sync::Pull::restart()` en `BbsSync.h` pone a cero el estado de
 paginación/fragmentos y reinicia desde `Summary`; `bbsSyncRequest()` lo llama para cualquier `op` activa hacia el par
-que envía `Discover`. Test de host `ZTC-BBS-SYNC-012` (`703/703 passed`) y `bbs_sync_reset_rejoin` local en verde
-(`2535,17 s`, UF2 `98ea0ea26e34e7acc97a8d9462a8191c1163f732baf19790f49cf70f5d443be6`, sin trazas). No probado en placas.
+que envía `Discover`. Test de host `ZTC-BBS-SYNC-012` (`703/703 passed`), `bbs_sync_reset_rejoin` local en verde
+(`2535,17 s`, UF2 `98ea0ea26e34e7acc97a8d9462a8191c1163f732baf19790f49cf70f5d443be6`, sin trazas) y **confirmado en CI (`50641208409`)**. No probado en placas.
+
+## Resultados de CI del 2026-12-20
+
+Pasadas [#79 (`50641208409`)](https://github.com/xejarque/ZephtaCore/actions/runs/50641208409),
+[#81 (`50641212526`)](https://github.com/xejarque/ZephtaCore/actions/runs/50641212526) y
+[`master` soak (`50641218372`)](https://github.com/xejarque/ZephtaCore/actions/runs/50641218372).
+
+| Run | Estado global | En verde | Fallos y causa raíz verificada |
+|---|---|---|---|
+| `#79` (`feat/bbs-sync-low-priority`) | `failure` | `quick`, builds, `esp32s3`; `relay` **19/20** (`previous`, `upstream_sync`, `interop` OK); `bbs` **6/6 no-window** (`reset_rejoin`, `chain_3nodes`, `route_recovery`, `peer_revoke`, `pair`, `lifecycle_isolation`) | `relayed_interop`: timeout ACK de Bob oficial 1.19.0 (`5012 ms`). `bbs_sync_window_32`: llegó a **`p=26/32`** a los `3000 s` sim (mejor que `dev`, `p=18/32`). Job `meshbench-bbs` cancelado a las 4 h (`19:09:17Z`) por no llevar aún el split de `#81`. |
+| `#81` (`ci/meshbench-phases-7-8`) | `failure` | `quick`, builds, `esp32s3`, `mt-official`, tablas R6 de `report.py`; `relay` **17/20** (`previous` `1158 ms` y `upstream_sync` `1118 ms` OK); `bbs` **8/10** | `bbs_sync_window_32`: **`p=30/32`** tras `6600 s` sim (`1h54m` wall). `chain_3nodes` (`900 s`, `NodeA` `p=1`) y `peer_revoke` (`480 s`, `NodeB` `p=1`): sin los cambios ni fix de `#79`. `route_recovery`: colisión exacta entre `Relay2` (`62110 ms`) y `Relay` (`62120 ms`). `interop`/`relayed_interop`: timeout ACK de Bob oficial 1.19.0. |
+| `master` soak (`607fec3b`) | `success` (non-blocking) | `quick`, `meshbench-build`; `relay` **18/19** | `test_relay[soak]` falló en la **ronda 4** (`events-4.json`): `Bob` lanzó su advert (`127 B`) en `221830 ms` y `Alice` su ping (`116 B`) en `222680 ms`, colisionando en `Relay` (`collision` + `receiver-busy`). |
+
+### Hallazgo estructural en `bbs_sync_window_32` (`events.json` de `#81` y `#79`)
+
+El retraso hasta `p=30/32` en `6600 s` sim **no** es un cuelgue, sino inanición de `replies.due()` combinada con escaneo `O(N²)`:
+1. `NodeB` aplica un enfriamiento `radio_due = now + 61 s` tras responder `Page` (`134 B`, `61 ms` × `AIRTIME_SCALE=1000`).
+2. `NodeA` vuelve a pedir la siguiente `Page` (`102 B`, `49 ms`) a los `49 s`, antes de que expire el `radio_due` de `NodeB`.
+3. `bbsSyncLoop()` en `RepeaterBbsSync.cpp` siempre sirve `replies.due()` antes de continuar `_bbs_sync.active`, dejando sin turno el pull de `NodeB` durante **todo** el escaneo de `NodeA`.
+4. Como `Summary` solo compara igualdad de hash, `NodeA` (superconjunto) re-escanea los `N` posts de `NodeB` en cada barrido: en `#81` las ráfagas de páginas de `61 s` crecen **`3, 5, 7, 9, 11, 13`** por ronda (`t=1372 -> 2041 -> 2832 -> 3746 -> 4781 -> 5939 s`), y `NodeB` recién retomó el último tramo en `t=6764 s`.
+5. En `#79`, reemplazar `SWEEP_MS = 5 min` por `windowMs(sync_interval_min)` reduce los barridos redundantes de `NodeA` y permite llegar a `p=26/32` en `3000 s` sim, aunque el mecanismo `replies.due()` / escaneo `O(N²)` sigue presente.
 
 ## Cobertura de la matriz funcional (resumen de solo lectura, 2026-12-20)
 
