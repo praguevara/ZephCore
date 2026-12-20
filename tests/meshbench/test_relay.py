@@ -118,7 +118,7 @@ needs_usb = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requir
 
 
 @pytest.mark.skipif("ZTC_LAB" not in os.environ, reason="requires prepared MeshBench lab")
-@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "previous", "upstream_sync", "chain", "mixed_chain", "diamond", "route_recovery",
+@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "region_hot_toggle", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "previous", "upstream_sync", "chain", "mixed_chain", "diamond", "route_recovery",
 	pytest.param("channel_echo", marks=needs_usb), pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
 	pytest.param("relayed_interop", marks=needs_usb), pytest.param("remote_admin", marks=needs_usb),
 	pytest.param("soak", marks=pytest.mark.skipif(os.getenv("ZTC_SOAK") != "true", reason="extended run"))])
@@ -368,13 +368,17 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 	else:
 		for line in ("set repeat on", "region allowf *", "region save"):
 			command("Relay", line, "-> OK")
-	rounds = 10 if case == "soak" else 2 if case in ("route_recovery", "collision_recovery") else 1
+	rounds = 10 if case == "soak" else 3 if case == "region_hot_toggle" else 2 if case in ("route_recovery", "collision_recovery") else 1
 	clock_node = "Relay" if case == "official" else "Relay2" if case == "mixed_chain" else None
 	seen = set()
 	for index in range(rounds):
 		if case == "route_recovery" and index == 1:
 			command("Relay", "set repeat off", "repeat is now OFF")
 			command("Relay", "get repeat", "-> > off")
+		elif case == "region_hot_toggle" and index == 1:
+			command("Relay", "region denyf *", "-> OK")
+		elif case == "region_hot_toggle" and index == 2:
+			command("Relay", "region allowf *", "-> OK")
 		before = {name: sample(name, "stats-packets", '"flood_rx"') for name in peers}
 		reference = sample(clock_node, "stats-core", '"uptime_secs"') if clock_node else None
 		start = wb.sim.state().now_ms
@@ -450,7 +454,12 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 				assert any(e.kind == "tx" and e.from_ == sender and e.detail.startswith(prefix)
 					for e in events)
 			continue
-		round_case = "diamond" if (case == "route_recovery" and index == 0) else "candidate" if case == "collision_recovery" else case
+		round_case = (
+			"diamond" if (case == "route_recovery" and index == 0)
+			else "region_deny" if (case == "region_hot_toggle" and index == 1)
+			else "candidate" if (case in ("collision_recovery", "region_hot_toggle"))
+			else case
+		)
 		message = check_route(events, round_case)
 		assert message not in seen
 		seen.add(message)
@@ -459,6 +468,13 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 			assert stats["flood_rx"] >= 1
 			if name == "Relay":
 				assert stats["flood_tx"] >= 1
+			continue
+		if case == "region_hot_toggle":
+			if name == "Relay":
+				assert stats["flood_rx"] >= 3
+				assert stats["flood_tx"] == 2
+			else:
+				assert stats["flood_rx"] == 2
 			continue
 		if case == "route_recovery":
 			assert stats["flood_rx"] >= 2
@@ -626,8 +642,7 @@ def run_companions(wb, nodes, images, out, record):
 				assert not any(e.kind == "rx" and {e.from_, e.to} == {"Alice", "Bob"} for e in events)
 				start_pos = len(relay_log.read_text(errors="replace"))
 				relay_peer.console.send("stats-packets")
-				stats_out = expect(relay_log, '"flood_rx"', start_pos)
-				stats = json.loads(stats_out[stats_out.index("{"):].splitlines()[0])
+				stats = expect_json(relay_log, '"flood_rx"', start_pos)
 				assert stats["sent"] >= 2
 		else:
 			if has_relay:
