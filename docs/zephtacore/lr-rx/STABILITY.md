@@ -142,3 +142,27 @@ python3 irq_race.py "$RX" "$TX" --inject new --send
 El ensayo espera 130 ms una vez tras leer un segundo preámbulo en RX individual. No usar la entrega del paquete interrumpido como criterio. La fila X da inyección pendiente, máscara parcial activa, IRQ original, ms, resultado GetStatus, IRQ pendientes, modo, estado del comando, DIO1, BUSY, máscara de borrado, resultado GetStatus posterior, IRQ restantes, modo posterior, DIO1 posterior e inyecciones completadas. Si el contador no avanza no se ha ejecutado la prueba.
 
 En [la primera inyección](irq-old.txt), al leer 0x10 apareció 0x400450 antes del borrado (CMD_ERROR, TIMEOUT, HEADER_ERROR y preámbulo). El LR1110 ya estaba en STBY_RC. Tras borrar todo quedó IRQ=0, DIO1=0 y se perdieron ambas sondas posteriores. El mecanismo reproduce el silencio, sin demostrar la secuencia exacta de la tarde anterior. La primera imagen disparaba solo con 0x10. La segunda admite también el bit incidental CMD_ERROR. El borrado parcial de laboratorio permite observar ese bit. El driver dispone de lr11xx_zc_irq_clear para incluirlo siempre en la máscara.
+
+## Comparación física del 22 de diciembre de 2026
+
+[Ocho inyecciones consecutivas](irq-ab.csv) en la misma T1000-E y el mismo arranque de la segunda imagen, con el M1 en 869,618 MHz, SF7, BW 62,5 kHz y CR 4/6. Se anotan los segundos Unix del host al inicio de cada prueba y los ms de placa al inyectar. No contar la trama interrumpida. Cuatro inyecciones solo encontraron cabecera válida (0x400030) y el transceptor seguía en RX. Son filas sin post_matches, excluidas de la comparación por irq_race.py.
+
+| Evento terminal durante la pausa | Máscara | IRQ después | DIO1 | Sondas T, M posteriores |
+| --- | --- | --- | --- | --- |
+| Borrado global, una vez | 0xBFFCFFC | 0 | 0 | 0/2 |
+| Borrado selectivo, tres veces | 0x400010 | 0x440 | 1 | 6/6 |
+
+En los cuatro casos válidos, el LR1110 ya estaba en STBY_RC y 0x400450 estaba pendiente antes del borrado. Con la máscara parcial sobrevivieron HEADER_ERROR y TIMEOUT. Con la global se detuvieron los flancos en 62 y el último evento lógico fue 16. Se restauró la escucha con mt.enable off y mt.enable on tras documentar ese control. El resultado demuestra la carrera forzada. No existe registro de IRQ en el instante exacto del incidente original.
+
+### Candidata sin instrumentación
+
+Companion dual d7633c14, SHA-256 del UF2 92ff70f266596c9143ca4459739848a78d396e18974ecc7d7dc98f17db5ea06a. Al arrancar se comprobó rxduty=1 y mt.enable=on. Se usaron dos canales privados temporales por equipo, retirados y verificados al terminar. Orden MTTMMTTM. Los cuatro textos MeshCore directos coincidieron en MAC, contenido y marca temporal. Hubo aviso 0x83 y aumento de mt.stats heard en las cuatro ventanas Meshtastic (incrementos 1, 1, 1, 3). La última cifra muestra tráfico concurrente. Esta prueba no lee la cola del usuario y no identifica cada texto MT de forma inequívoca.
+
+Para [comprobar la actividad](candidate-smoke.csv) sin comandos de laboratorio en el receptor, usar pyserial y el M1 de transmitter.patch. El modo sin --send solo consulta contadores. El puerto USB del receptor queda ocupado. No cambiar el perfil durante la prueba.
+
+```sh
+python3 -m unittest test_candidate_soak test_irq_race test_endurance
+python3 candidate_soak.py "$RX" --send "$TX" --seconds 86400 > candidate-day.csv
+```
+
+El M1 confirma TX de cuatro patrones ZLRA cada media hora. Su forma no corresponde a un texto válido. Con el perfil dual, MtRelayPort::onFrame suma cada patrón recibido a dropped cuando unopened devuelve RX_IGNORED. La señal buscada es el aumento de dropped tras cada emisión y el progreso de recv. No es pérdida RF ni una coincidencia por ID. Otros paquetes descartados podrían enmascarar un fallo. El script registra los deltas y detiene el ensayo ante regresión de contadores o una tanda sin progreso de dropped. Confirmar por separado los silencios, los envíos locales que podrían recuperar RX y los huecos USB. Los reinicios de ciclo por timeout (restarts) son independientes del uptime del equipo.

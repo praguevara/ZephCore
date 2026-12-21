@@ -1,4 +1,5 @@
 """Reject inconclusive LR1110 hardware comparisons."""
+import csv
 from pathlib import Path
 import unittest
 
@@ -12,6 +13,22 @@ class IrqRaceTest(unittest.TestCase):
 
     def test_control_from_hardware(self):
         verify(self.before, self.after, "old")
+
+    def test_hardware_ab(self):
+        with Path(__file__).with_name("irq-ab.csv").open() as stream:
+            rows = list(csv.reader(stream))[1:]
+        self.assertEqual(len(rows), 8)
+        prior = [0] * 16
+        for _, mode, *fields, matches in rows:
+            row = [0, int(mode == "new"), *map(int, fields)]
+            with self.subTest(injection=row[-1]):
+                if matches:
+                    verify(prior, row, mode)
+                    self.assertEqual(int(matches), 2 if mode == "new" else 0)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "No late terminal"):
+                        verify(prior, row, mode)
+            prior = row
 
     def test_selective_requires_dio_and_both_late_bits(self):
         # Synthetic expected status based on the control, not a hardware result.
