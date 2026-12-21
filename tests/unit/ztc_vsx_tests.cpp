@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "test.h"
-#include "vsx/VsxLoader.h"
+#include "vsx/VsxTcpClient.h"
 #include <stdlib.h>
 
 TEST(vsx_abi_and_framing, "ZTC-VSX-001", "ABI bounds and frame header encode/decode match VirtualSX1262Engine.cs")
@@ -137,4 +137,82 @@ TEST(vsx_loader_and_chip, "ZTC-VSX-004", "POSIX dlopen loader fails cleanly on m
 	CHECK(st.freq_hz >= 869617990U && st.freq_hz <= 869618010U);
 	CHECK(rx[1] != 0);
 	CHECK(chip.takeTx(rx, sizeof(rx)) == 0);
+}
+
+TEST(vsx_tcp_engine_loopback, "ZTC-VSX-005", "TcpEngineClient handles ChannelBusy, Signal, unknown kinds, Tick->Ack and RadioStats")
+{
+#if defined(__unix__) || defined(__APPLE__)
+	using namespace ztc::vsx;
+	Library lib;
+	Chip chip;
+	int fds[2]{-1, -1};
+	CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+	int settles = 0;
+	TcpEngineClient::Hooks hooks{};
+	hooks.user = &settles;
+	hooks.settle = [](void* u) { ++(*static_cast<int*>(u)); };
+	hooks.fem_level = [](void*) { return true; };
+	TcpEngineClient client(lib, chip, hooks);
+	CHECK(!client.connectTo("", 0));
+	CHECK(client.attachFd(fds[0]));
+
+	const char* path = getenv("MESHBENCH_RADIO_LIB");
+	if (!path || !path[0]) {
+		// Without libvirtualsx1262, verify unknown kinds are skipped cleanly and EOF ends the loop.
+		const uint8_t unk[5] = {0x7F, 0x00, 0x02, 0x01, 0x02};
+		CHECK(::send(fds[1], unk, sizeof(unk), 0) == static_cast<ssize_t>(sizeof(unk)));
+		CHECK(client.stepOnce());
+		CHECK(settles == 1);
+		::close(fds[1]);
+		CHECK(!client.stepOnce());
+		return;
+	}
+
+	CHECK(lib.open(path));
+	CHECK(chip.init(lib));
+
+	// Send ChannelBusy(1), Signal(-92.0 dBm, +6.5 dB), unknown kind, and Tick(5 ms).
+	const uint8_t busy_msg[4] = {KIND_CHANNEL_BUSY, 0x00, 0x01, 0x01};
+	const uint8_t sig_body[4] = {0xFE, 0x90, 0x00, 0x1A};
+	uint8_t sig_msg[16]{};
+	const size_t sig_n = encodeMessage(sig_msg, sizeof(sig_msg), KIND_SIGNAL, sig_body, sizeof(sig_body));
+	const uint8_t unk_msg[4] = {0x7F, 0x00, 0x01, 0xAA};
+	uint8_t tick_body[4]{};
+	putBe32(tick_body, 5U);
+	uint8_t tick_msg[16]{};
+	const size_t tick_n = encodeMessage(tick_msg, sizeof(tick_msg), KIND_TICK, tick_body, sizeof(tick_body));
+
+	CHECK(::send(fds[1], busy_msg, sizeof(busy_msg), 0) == static_cast<ssize_t>(sizeof(busy_msg)));
+	CHECK(client.stepOnce());
+	CHECK(::send(fds[1], sig_msg, sig_n, 0) == static_cast<ssize_t>(sig_n));
+	CHECK(client.stepOnce());
+	CHECK(::send(fds[1], unk_msg, sizeof(unk_msg), 0) == static_cast<ssize_t>(sizeof(unk_msg)));
+	CHECK(client.stepOnce());
+	CHECK(::send(fds[1], tick_msg, tick_n, 0) == static_cast<ssize_t>(tick_n));
+	CHECK(client.stepOnce());
+	CHECK(client.simMs() == 5U);
+	CHECK(settles == 4);
+
+	// Expect RadioStats (57 B) followed by Ack (to_ms=5).
+	uint8_t hdr[HEADER_SIZE]{};
+	uint8_t kind = 0;
+	uint16_t len = 0;
+	CHECK(::recv(fds[1], hdr, sizeof(hdr), MSG_WAITALL) == static_cast<ssize_t>(sizeof(hdr)));
+	CHECK(decodeHeader(hdr, sizeof(hdr), kind, len));
+	CHECK(kind == KIND_RADIO_STATS && len == STATS_SIZE);
+	uint8_t stats[STATS_SIZE]{};
+	CHECK(::recv(fds[1], stats, sizeof(stats), MSG_WAITALL) == static_cast<ssize_t>(sizeof(stats)));
+	CHECK(stats[18] == 1); // fem_level hook
+	CHECK(stats[47] == CAP_SIGNAL);
+	CHECK(getBe32(stats + 52) == 5U); // sim_ms
+
+	CHECK(::recv(fds[1], hdr, sizeof(hdr), MSG_WAITALL) == static_cast<ssize_t>(sizeof(hdr)));
+	CHECK(decodeHeader(hdr, sizeof(hdr), kind, len));
+	CHECK(kind == KIND_ACK && len == 4);
+	uint8_t ack_body[4]{};
+	CHECK(::recv(fds[1], ack_body, sizeof(ack_body), MSG_WAITALL) == static_cast<ssize_t>(sizeof(ack_body)));
+	CHECK(getBe32(ack_body) == 5U);
+
+	::close(fds[1]);
+#endif
 }

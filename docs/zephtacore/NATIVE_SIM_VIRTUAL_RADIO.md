@@ -70,6 +70,6 @@ Bypassing Zephyr's SPI/SX1262 driver in `zephcore/adapters/radio/` is smaller in
 2. **Milestone 2 — Local SPI/GPIO Shim (`dlopen`):**
    - `zephcore/helpers/vsx/VsxLoader.h` implements the POSIX `dlopen` loader (`Library`, ABI 1.3–1.9, all 18 `vsx_*` symbols) and `Chip` byte-SPI wrapper, tested by `ZTC-VSX-004` (live round-trip when `MESHBENCH_RADIO_LIB` is set). Next (on Linux): bind it to Zephyr `spi_driver_api` / GPIO controller DT nodes.
 3. **Milestone 3 — Engine TCP Client & MeshBench `native` Runner:**
-   - Implement the TCP framing loop (`Frame 0x01`, `Tick 0x02`, `Ack 0x03`, `TxDone 0x04`, `ChannelBusy 0x08`, `RadioStats 0x09`, `Signal 0x0C`) and add `native_sim` manifest row/preset (`zephcore/boards/linux_native/`) to MeshBench integration tests (`pytest`).
+   - `zephcore/helpers/vsx/VsxTcpClient.h` implements the POSIX TCP engine loop (`Frame 0x01`, `Tick 0x02`, `Ack 0x03`, `TxDone 0x04`, `ChannelBusy 0x08`, `RadioStats 0x09`, `Signal 0x0C`, unknown kinds skipped, `settle()` outside the chip mutex), verified by `ZTC-VSX-005` loopback test against `libvirtualsx1262.dylib`. Next (Linux `native_sim`): bind `Library`/`Chip`/`TcpEngineClient` to a Zephyr SPI/GPIO DT node and add a MeshBench `native` preset row.
 4. **Milestone 4 — Companion + Repeater Hybrid Topology:**
    - Connect MeshBench `companion` / `repeater` suites across mixed nRF52840 Renode nodes and native-speed Linux `native_sim` repeaters, reusing `TcpCompanionTransport.c` (port `5000` -> `127.0.0.1:<port>` per instance).
