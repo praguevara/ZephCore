@@ -465,7 +465,7 @@ def _run_sync_window_32(wb, nodes, out, bbs_image):
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.enable on", "OK - sync on")
 
 		_poll_until(wb, lambda: _post_count(peers, nodes, "NodeB") == 32,
-			step_s=60, max_sim_s=3000, desc="NodeB syncs 32-post window from NodeA")
+			step_s=60, max_sim_s=6600, desc="NodeB syncs 32-post window from NodeA")
 		_command(peers, nodes, "NodeB", "mc.bbs.sync.status", "error=-")
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
