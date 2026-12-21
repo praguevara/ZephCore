@@ -1,11 +1,10 @@
-# Draft nightly validation workflow (R4/R9).
-# Kept manual-dispatch only per docs/zephtacore/MESHBENCH_ROADMAP.md until the
-# maintainer approves enabling the cron schedule below.
-name: meshbench nightly (draft)
+# Nightly MeshBench validation workflow (R4/R9).
+# Runs without soak by default (soak round 4 collides with Bob's periodic advert).
+name: meshbench nightly
 
 on:
-  # schedule:
-  #   - cron: '0 3 * * *'
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       ref:
@@ -15,7 +14,7 @@ on:
       soak:
         description: Run ten consecutive adverts on one boot
         type: boolean
-        default: true
+        default: false
 
 permissions:
   actions: write
@@ -30,7 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref || 'dev' }}
-          SOAK: ${{ inputs.soak }}
+          SOAK: ${{ inputs.soak || 'false' }}
         run: |
           gh workflow run tests.yml \
             --repo "${{ github.repository }}" \

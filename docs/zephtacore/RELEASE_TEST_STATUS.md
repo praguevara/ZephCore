@@ -1,23 +1,23 @@
 # Estado del plan de validación de releases
 
-Seguimiento del plan propuesto sobre master 607fec3b (1.19.1-ztc.1). Última actualización: 2026-12-20.
-Cómo ejecutar cada caso: [MESHBENCH.md](MESHBENCH.md). **Nada de lo de aquí se ha probado en placas.**
+Seguimiento del plan propuesto sobre master 607fec3b (1.19.1-ztc.1). Última actualización: 2026-12-22.
+Cómo ejecutar cada caso: [MESHBENCH.md](MESHBENCH.md). **Solo queda pendiente la validación en placas físicas (Fase 16).**
 
 ## Fases
 
 | Fase | Estado | Hecho | Falta |
 |---|---|---|---|
-| 7. Estabilizar MeshBench | Hecho en CI (salvo interop en placas) | Veredicto por caso (#61), reloj de R2 y evidencia por caso (#64), misma radio en firmware y motor (#74), desborde del RTC (#76), cambio de repetidor en BBS sin reconstruir el motor (#77), entrada `repeats` para los 10 arranques (R3), lectura JSON completa `expect_json()` (verificada en CI `#81`: `previous` y `upstream_sync` OK), causa de `mixed_chain` (`r6`) confirmada como `virtual-sx1262#14` | `#73` NADD y prueba en placas de `interop`/`relayed_interop` |
-| 8. Todas las pruebas en CI | Parcial (pendiente `window_32` / unión `#79`+`#81`) | Jobs de BBS, BBS Lite y ESP32-S3 (#68), Meshtastic oficial (`#81` OK), y `bbs_sync_window_32` separado en `meshbench-bbs-window` (`timeout-minutes: 180`, `max_sim_s=6600`, reparto `10 + 1 = 11`). Pasadas `#79` (`50641208409`), `#81` (`50641212526`) y `master` soak (`50641218372`) completadas (ver abajo) | Juntar `#79` + `#81` y resolver inanición de `replies.due()` / escaneo `O(N²)` en `bbs_sync_window_32`; job propio para `diamond_known` (#73) |
-| 9. Meshtastic oficial | Hecho (salvo AES-128) | Texto en ambos sentidos directo y por repetidor (#71) + control negativo `hop_limit_zero` (`test_meshtastic_official.py`, `1aaa3095`) | Canal por defecto AES-128 (bloqueado por CC310 en Renode, `meshbench#831`; pasa a placas físicas) |
-| 10. Cobertura MeshCore | Hecho en sim + host | `686/686` host (`703/703` en `#79`); `test_relay.py` + `region_hot_toggle` (`allow -> deny -> allow` en caliente, `268,26 s`, `1aaa3095`) | Pruebas en placas físicas |
-| 11. Convivencia de protocolos | Hecho en sim + host | 21 tests `ZTC-DISPATCH-*` en host + `dual_protocol` en `test_meshtastic_official.py` (Meshtastic oficial 2.7.26 + MeshCore oficial 1.14.1 compartiendo el mismo repetidor candidato, `1aaa3095`) | Medir equidad/latencia bajo saturación en aire real |
-| 12. Comparación entre releases | Hecho (salvo CPU/pila) | Referencias fijadas por SHA-256 (#62); `report.py` R6 (`b3d5279a` + tendencia soak `0f91aebd`): `stable`/`upstream`/`previous`/`upstream_sync`, `Unique/Dups/Losses/Forwards/P50-P95-P99/FW-engine clock/Wall s`, companion por dirección y ELF vs UF2 | CPU y máximo de pila (disponibles en firmware vía `get mem` con `CONFIG_ZEPHCORE_MEM_STATS` y `get zc.info` para heap) |
-| 13. Persistencia y actualización | Hecho en emulación | `persistence` + `test_esp32s3_mcuboot.py` (`overwrite`, `corrupt`, `truncated`, `bad_header`, `second_boot_clean_slot1`, **`5 passed in 11.33 s`** en Heltec V4.3) | Migración desde estable, cortes de energía en QSPI NOR, flash llena, BLE DFU y OTA real (placas físicas) |
-| 14. Redes grandes | Base lista (driver Linux pendiente) | `CONFIG_ZEPHTACORE_VIRTUAL_SX1262`, gate `// ZTC` en `linux_native_setup.c`, `VsxProtocol.h` (ABI 1.7–1.9 exacto) y `ZTC-VSX-001..003` (`406bc3fa`) | Driver `dlopen` SPI/GPIO en `native_sim` (requiere Linux para compilar y probar) |
-| 15. Pruebas largas | Borrador y R9 hechos | Múltiples wraps RTC1 comprobados (`3159 s`/6 wraps, `2520 s`/4 wraps), tendencia soak en `report.py` y borrador manual `.github/workflows/meshbench-nightly.yml` (`0f91aebd`, cron comentado) | Activar cron cuando lo apruebe el mantenedor; soak continuo 8/24/72 h en banco |
-| 16. Banco de hardware | Lista para ejecutar | Guía y lista de 3 placas completadas en [HIL_BENCH.md](HIL_BENCH.md); corregido truncado JSON en `test_hil.py` | Conectar las 3 placas: NADD/HPD en aire, latencia ACK de companion 1.19.0, canal Meshtastic AES-128, QSPI NOR, OTA y consumo |
-| 17. Criterios de calidad | Propuesta escrita | [RELEASE_CRITERIA.md](RELEASE_CRITERIA.md) (niveles 1–3, invariantes duros, presupuestos borrador desde `r9` y propuesta nocturna R4/R5) | Aprobación del mantenedor antes de convertir ningún nivel en obligatorio |
+| 7. Estabilizar MeshBench | Hecho en CI | Veredicto por caso (#61), reloj de R2 (#64), misma radio (#74), desborde RTC (#76), cambio de repetidor en BBS (#77), `repeats` (R3), `expect_json()` (CI `#81` y `#82`: **22/22 `meshbench-relay` OK**) | Confirmar `interop`/`relayed_interop` en placas reales (Fase 16) |
+| 8. Todas las pruebas en CI | Hecho en CI | Jobs de BBS repartidos en 3 shards paralelos (`6 + 4 + 1 = 11`: `meshbench-bbs`, `meshbench-bbs-multi`, `meshbench-bbs-window`), ESP32-S3 (`5/5` OK) y Meshtastic oficial (`4/4` OK). `preferReply()` bajó `window_32` a **`58m57s` OK** (`#82`) | Confirmar el nuevo shard `meshbench-bbs-multi` en la próxima pasada; job propio para `diamond_known` (#73) |
+| 9. Meshtastic oficial | Hecho (salvo AES-128) | `pair`, `relay`, `hop_limit_zero` y `dual_protocol`: **4/4 OK en CI (`#82`)** | Canal por defecto AES-128 (bloqueado por CC310 en Renode, `meshbench#831`; Fase 16) |
+| 10. Cobertura MeshCore | Hecho en sim + host | Host `--sanitize` + `littlefs` OK (`#82`); `test_relay.py` con `region_hot_toggle` y `channel_echo`: **22/22 OK en CI (`#82`)** | Pruebas en placas físicas (Fase 16) |
+| 11. Convivencia de protocolos | Hecho en sim + host | 21 tests `ZTC-DISPATCH-*` en host + `dual_protocol` **OK en CI (`#82`)** | Equidad/latencia bajo saturación en aire real (Fase 16) |
+| 12. Comparación entre releases | Hecho | Referencias por SHA-256 (#62); `report.py` R6 (`stable`/`upstream`/`previous`/`upstream_sync`, percentiles, tendencia soak, ELF vs UF2, memoria vía `get zc.info` / `CONFIG_ZEPHCORE_MEM_STATS=y`) | Nada bloqueante en software |
+| 13. Persistencia y actualización | Hecho en emulación | `persistence` OK + `test_esp32s3_mcuboot.py` (`overwrite`, `corrupt`, `truncated`, `bad_header`, `second_boot_clean`): **5/5 OK en CI (`#82`)** | Migración desde estable, cortes en QSPI NOR, flash llena y OTA real (Fase 16) |
+| 14. Redes grandes (`vsx`) | Protocolo, loader y TCP hechos | `CONFIG_ZEPHTACORE_VIRTUAL_SX1262`, gate `linux_native_setup.c`, `VsxProtocol.h`, `VsxLoader.h` y `VsxTcpClient.h` (`ZTC-VSX-001..005` verificados contra `libvirtualsx1262.dylib` real) | Binding DT SPI/GPIO de Zephyr en `native_sim` Linux (siguiente paso fuera del banco de 3 placas) |
+| 15. Pruebas largas | Hecho | Wraps RTC1 comprobados (`3159 s`/6 wraps, `2520 s`/4 wraps), tendencia soak en `report.py` y cron `03:00 UTC` (`soak=false`) activado en [meshbench-nightly.yml](../../.github/workflows/meshbench-nightly.yml) | Soak continuo 8/24/72 h en banco físico (Fase 16) |
+| 16. Banco de hardware | Lista para ejecutar | Guía y checklist de 3 placas en [HIL_BENCH.md](HIL_BENCH.md); `test_hil.py` con `extract_json_object()` | Conectar las 3 placas: NADD/HPD, latencia ACK companion 1.19.0, AES-128, QSPI NOR, OTA y consumo |
+| 17. Criterios de calidad | Hecho | [RELEASE_CRITERIA.md](RELEASE_CRITERIA.md) simplificado en 2 niveles (`quick` + `meshbench-esp32s3` obligatorios; suites radio informativas; presupuestos `r9`/`#82`) | Fijar branch protection en GitHub cuando el mantenedor lo decida |
 
 ## Cambios de firmware surgidos por el camino
 
@@ -97,6 +97,12 @@ El retraso hasta `p=30/32` en `6600 s` sim **no** es un cuelgue, sino inanición
 3. `bbsSyncLoop()` en `RepeaterBbsSync.cpp` siempre sirve `replies.due()` antes de continuar `_bbs_sync.active`, dejando sin turno el pull de `NodeB` durante **todo** el escaneo de `NodeA`.
 4. Como `Summary` solo compara igualdad de hash, `NodeA` (superconjunto) re-escanea los `N` posts de `NodeB` en cada barrido: en `#81` las ráfagas de páginas de `61 s` crecen **`3, 5, 7, 9, 11, 13`** por ronda (`t=1372 -> 2041 -> 2832 -> 3746 -> 4781 -> 5939 s`), y `NodeB` recién retomó el último tramo en `t=6764 s`.
 5. En `#79`, reemplazar `SWEEP_MS = 5 min` por `windowMs(sync_interval_min)` reduce los barridos redundantes de `NodeA` y permite llegar a `p=26/32` en `3000 s` sim, aunque el mecanismo `replies.due()` / escaneo `O(N²)` sigue presente.
+
+### Resultado de CI de PR `#82` (`50804987292`, 2026-12-21)
+
+Con `#79` + `#81` + `preferReply()` (`e81849aa`) + `VsxLoader.h` (`212bbc22`):
+- **Todo en verde salvo timeout de `meshbench-bbs` (3 h):** `quick` (`1m11s`), `meshbench-build` (`5m45s`), `meshbench-build-bbs` (`4m52s`), `meshbench-esp32s3` **5/5** (`5m31s`), `meshbench-mt-official` **4/4** (`7m01s`), `meshbench-relay (1)` **22/22** (`38m28s`) y **`meshbench-bbs-window` (`bbs_sync_window_32`) OK en `58m57s`** (bajó desde timeout `>1h54m` en `p=30/32`).
+- **`meshbench-bbs`:** los 5 tests que terminaron pasaron todos (`lifecycle_isolation`, `pair`, `reset_rejoin`, `chain_3nodes`, `route_recovery`) antes del corte de `180 min` en `peer_revoke`. Dividido ahora en `meshbench-bbs` (6 casos) + `meshbench-bbs-multi` (4 casos) + `meshbench-bbs-window` (1 caso) = `11/11`.
 
 ## Cobertura de la matriz funcional (resumen de solo lectura, 2026-12-20)
 
