@@ -47,6 +47,7 @@ def run(rx, tx, args):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow("delay_us,protocol,id,mode,rx_us,sleep_us,switches,restarts,match".split(","))
     n = secrets.randbelow(255)
+    matches = 0
     for delay in args.delays:
         expect(rx, f"dcus {delay}", f"DC {delay}")
         for kind in args.send:
@@ -66,8 +67,10 @@ def run(rx, tx, args):
             word = 0x12 if kind == "M" else 0x2B
             ok = after[5] > before[5] and after[3:5] == [word, n]
             restarts = int(ask(rx, "get dc.restarts").split()[-1])
+            matches += int(ok)
             writer.writerow([delay, kind, n, *after[:3], after[6] - before[6], restarts, int(ok)])
             sys.stdout.flush()
+    return matches
 
 
 if __name__ == "__main__":

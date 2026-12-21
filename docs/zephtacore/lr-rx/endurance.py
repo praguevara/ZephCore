@@ -43,7 +43,16 @@ def run(rx, args, output):
             with serial.Serial(args.send, 115200, timeout=0.3, exclusive=True) as tx:
                 print("Block", next_block, file=sys.stderr)
                 with contextlib.redirect_stdout(output):
-                    probe.run(rx, tx, SimpleNamespace(send="MTTM", delays=[35000]))
+                    matches = probe.run(rx, tx, SimpleNamespace(send="MTTM", delays=[35000]))
+            if matches == 0:
+                after = monitor.read_hist(rx)
+                writer.writerow([time.strftime("%FT%TZ", time.gmtime()), *after,
+                                 *probe.ask(rx, "floors", timeout=18).split()[1:]])
+                sys.stdout.flush()
+                print(probe.ask(rx, "first", timeout=18), file=sys.stderr)
+                edges = after[1 + monitor.fields.index("edges")]
+                reason = "no IRQ edges" if edges == counters["edges"] else "IRQ activity"
+                raise RuntimeError(f"No matching MTTM probes ({reason})")
             next_block += 1800
         if elapsed >= args.seconds:
             break
@@ -57,8 +66,8 @@ if __name__ == "__main__":
     parser.add_argument("--send", metavar="TX")
     parser.add_argument("--probes", metavar="CSV")
     args = parser.parse_args()
-    if bool(args.send) != bool(args.probes) or not 0 <= args.seconds <= 10800:
-        parser.error("Use --send and --probes together. Duration is 0 to 10800 seconds.")
+    if bool(args.send) != bool(args.probes) or not 0 <= args.seconds <= 172800:
+        parser.error("Use --send and --probes together. Duration is 0 to 172800 seconds.")
     with contextlib.ExitStack() as stack:
         rx = stack.enter_context(serial.Serial(args.rx, 115200, timeout=0.3, exclusive=True))
         output = stack.enter_context(open(args.probes, "x")) if args.send else None

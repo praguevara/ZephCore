@@ -108,3 +108,23 @@ Durante la serie no se agotó BUSY, no falló ninguna lectura de IRQ y no se reg
 Esta prueba acota la estabilidad observada. No aísla el efecto de cada cambio ni permite atribuir todas las pérdidas anteriores a una sola causa. Faltan medidas de consumo, sensibilidad y comportamiento con preámbulos que llegan al final de la ventana. Volver a adquirir el preámbulo puede perjudicar especialmente a los de 16 símbolos. El ensayo no valida otros SF, otros anchos de banda ni LR20xx.
 
 El M1 volvió a +22 dBm después del control. Reducir la potencia sin atenuación calibrada no simula una recepción al límite de sensibilidad. Al terminar, bank registraba 51 coincidencias y el contador de fallos de BUSY seguía en cero.
+
+## Silencio tras preámbulo con D5 y recuperación tras TX local
+
+El 21 de diciembre de 2026 el historial de MeshCore saltó de las 16:28 a un envío local a las 21:07 CET. El otro nodo mostró tráfico intermedio y recibió el envío directo. El usuario también observó silencio de Meshtastic. No hay traza continua de esas horas. La última transmisión guardada antes del ensayo (64) tuvo siete ecos registrados y siete pushes.
+
+A las 00:07 CET del 22 se observó otro silencio en la T1000-E de laboratorio con los parches de estabilidad y TX sobre 02531022. Uptime 114233211 ms, último flanco 113699540 ms, IRQ 16 (PREAMBLE_DETECTED), operación lógica 6, último modo programado 2. USB respondía en milisegundos. La captura inicial ya tenía dos fallos BUSY, una recuperación y un fallo de lectura. La última marca de fallo BUSY era 18062082 ms desde arranque, muy anterior al silencio.
+
+[Resultados de las sondas](duty-field.csv) y [contadores](duty-field-irq.csv). Cada bloque tiene una lectura inicial y dos por sonda. El M1 confirmó TX de cada patrón. Antes del envío local fallaron dos bloques MTTM enteros sin variar los 204050 flancos, 60564 armados, 40434 RX_DONE ni los contadores de error. El último preámbulo llevaba más de diez minutos sin otro flanco.
+
+Se adaptó test_channel_echo_hil.py en modo pasivo para un único envío privado por el slot 12 verificado libre, sin cambiar potencia ni reiniciar. Se retiró el canal temporal. Tras preparar el canal y antes del envío seguían los mismos contadores. El M1 recibió el original. La T1000-E registró un eco y un push.
+
+```text
+H 114319430 204050 113699540 16 105947 40434 3442 10204 40434 2 284 8 18062082 0 1 60564 36 7127 1
+T 65 114320832 114320833 114320901 18 114320908 114321147 114321153 0 1 114321470 1 114321470
+H 114326927 204061 114321589 1024 105952 40435 3442 10205 40435 2 284 8 18062082 0 1 60569 27 7127 1
+```
+
+Rearme 6 ms después de TX_DONE y 4/4 sondas posteriores. El fallo observado está por debajo de la entrega a la app. No se conoce el modo físico durante el silencio. Para separar una IRQ terminal perdida de un comando rechazado, registrar en la siguiente imagen el estado de adquisición, la máscara leída y borrada, DIO1, BUSY y estado del comando al entrar y salir de RX individual. Revisar la carrera entre leer IRQ y borrar todas al repetirse un preámbulo. No hay prueba todavía de esa carrera.
+
+El ensayo endurance.py admite hasta 172800 s (48 h). Con --send se detiene si falla el bloque completo, captura hist y first y distingue si hubo flancos. La falta de tráfico ambiental por sí sola no determina fallo. El control de errores acumulados sigue activo, por lo que para una placa que ya registró BUSY se debe conservar la evidencia primero y usar probe.py para el diagnóstico puntual.
