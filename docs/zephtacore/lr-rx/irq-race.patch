@@ -1,0 +1,72 @@
+diff --git a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+index 2d8cbf6d..d2ed59aa 100644
+--- a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
++++ b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+@@ -233,6 +233,7 @@ static struct lr11xx_data *lab;
+ atomic_t lab_safe = ATOMIC_INIT(3);
+ static int64_t armed;
+ static bool acquired;
++atomic_t race[16];
+ atomic_t acquisitions;
+ int lab_sample(void);
+ int lab_sample(void)
+@@ -553,7 +554,32 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ 		rc = lr11xx_system_set_standby(&data->hal_ctx, LR11XX_SYSTEM_STANDBY_CFG_XOSC);
+ 	}
+ 	if (rc == LR11XX_STATUS_OK) {
+-		rc = lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
++		bool single = duty && acquired && (raw & ~LR11XX_SYSTEM_IRQ_CMD_ERROR) == LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED;
++		int inject = single ? atomic_set(race, 0) : 0;
++		lr11xx_system_irq_mask_t mask = duty && atomic_get(race+1) ? raw : LR11XX_SYSTEM_IRQ_ALL_MASK;
++		lr11xx_system_stat1_t one = {0};
++		lr11xx_system_stat2_t two = {0};
++		lr11xx_system_irq_mask_t pending = 0;
++		if (inject) {
++			atomic_set(race+2, raw);
++			atomic_set(race+3, k_uptime_get_32());
++			k_sleep(K_MSEC(130));
++			atomic_set(race+4, lr11xx_system_get_status(&data->hal_ctx,&one,&two,&pending));
++			atomic_set(race+5, pending);
++			atomic_set(race+6, two.chip_mode);
++			atomic_set(race+7, one.command_status);
++			atomic_set(race+8, gpio_pin_get_dt(&data->hal_ctx.dio1));
++			atomic_set(race+9, gpio_pin_get_dt(&data->hal_ctx.busy));
++			atomic_set(race+10, mask);
++		}
++		rc = lr11xx_system_clear_irq_status(&data->hal_ctx, mask);
++		if (inject) {
++			atomic_set(race+11, lr11xx_system_get_status(&data->hal_ctx,&one,&two,&pending));
++			atomic_set(race+12, pending);
++			atomic_set(race+13, two.chip_mode);
++			atomic_set(race+14, gpio_pin_get_dt(&data->hal_ctx.dio1));
++			atomic_inc(race+15);
++		}
+ 	}
+ 	if (rc == LR11XX_STATUS_OK && first_pre) {
+ 		uint32_t us = 2 * data->common.duty_cycle.rx_us + data->common.duty_cycle.sleep_us;
+diff --git a/zephcore/src/main_companion.cpp b/zephcore/src/main_companion.cpp
+index 16b50de2..7eae8096 100644
+--- a/zephcore/src/main_companion.cpp
++++ b/zephcore/src/main_companion.cpp
+@@ -862,11 +862,19 @@ static void companion_cli_exec(const char *line, uint32_t sender_timestamp,
+ extern "C" atomic_t path_tx[13];
+ extern "C" atomic_t bank[7], dc_us, diag[20], first[20];
+ extern "C" int lab_state(void), lab_sample(void);
+-extern "C" atomic_t lab_safe, guarded[4], acquisitions;
++extern "C" atomic_t race[16], lab_safe, guarded[4], acquisitions;
+ static void companion_cli_run(const char *line)
+ {
+ 	char reply[COMPANION_CLI_PREFIX_ROOM + CLI_REPLY_SIZE];
+-	if (!strcmp(line,"txdiag")) {
++	if (!strcmp(line,"race") || !strcmp(line,"race old") || !strcmp(line,"race new") || !strcmp(line,"race fix")) {
++		if (line[4]) {
++			atomic_set(race+1, strcmp(line,"race old") != 0);
++			atomic_set(race, strcmp(line,"race fix") != 0);
++		}
++		int used = snprintf(reply, sizeof reply, "X");
++		for (int i = 0; i < 16 && used > 0 && used < (int)sizeof reply; i++)
++			used += snprintf(reply + used, sizeof reply - used, " %d", (int)atomic_get(race+i));
++	} else if (!strcmp(line,"txdiag")) {
+ 		int used = snprintf(reply, sizeof reply, "T");
+ 		for (int i = 0; i < 13 && used > 0 && used < (int)sizeof reply; i++)
+ 			used += snprintf(reply + used, sizeof reply - used, " %d", (int)atomic_get(path_tx+i));

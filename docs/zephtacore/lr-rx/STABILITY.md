@@ -128,3 +128,17 @@ H 114326927 204061 114321589 1024 105952 40435 3442 10205 40435 2 284 8 18062082
 Rearme 6 ms después de TX_DONE y 4/4 sondas posteriores. El fallo observado está por debajo de la entrega a la app. No se conoce el modo físico durante el silencio. Para separar una IRQ terminal perdida de un comando rechazado, registrar en la siguiente imagen el estado de adquisición, la máscara leída y borrada, DIO1, BUSY y estado del comando al entrar y salir de RX individual. Revisar la carrera entre leer IRQ y borrar todas al repetirse un preámbulo. No hay prueba todavía de esa carrera.
 
 El ensayo endurance.py admite hasta 172800 s (48 h). Con --send se detiene si falla el bloque completo, captura hist y first y distingue si hubo flancos. La falta de tráfico ambiental por sí sola no determina fallo. El control de errores acumulados sigue activo, por lo que para una placa que ya registró BUSY se debe conservar la evidencia primero y usar probe.py para el diagnóstico puntual.
+
+## Ensayo de pérdida de IRQ entre lectura y borrado
+
+Base 80813f2d. Aplicar receiver-stability.patch, tx-trace.patch e irq-race.patch en ese orden. Solo en banco, con el transmisor de diagnóstico. El modo old puede dejar al receptor en standby. Conservar hist, first, bank y race antes de rearmar con mt.enable off y mt.enable on. Comprobar que vuelve al modo 2. El comando race fix cancela la inyección y selecciona la máscara parcial hasta reiniciar, sin rearmar el receptor.
+
+```sh
+python3 irq_race.py "$RX" "$TX" --inject old --send
+# Tras documentar el fallo y rearmar
+python3 irq_race.py "$RX" "$TX" --inject new --send
+```
+
+El ensayo espera 130 ms una vez tras leer un segundo preámbulo en RX individual. No usar la entrega del paquete interrumpido como criterio. La fila X da inyección pendiente, máscara parcial activa, IRQ original, ms, resultado GetStatus, IRQ pendientes, modo, estado del comando, DIO1, BUSY, máscara de borrado, resultado GetStatus posterior, IRQ restantes, modo posterior, DIO1 posterior e inyecciones completadas. Si el contador no avanza no se ha ejecutado la prueba.
+
+En [la primera inyección](irq-old.txt), al leer 0x10 apareció 0x400450 antes del borrado (CMD_ERROR, TIMEOUT, HEADER_ERROR y preámbulo). El LR1110 ya estaba en STBY_RC. Tras borrar todo quedó IRQ=0, DIO1=0 y se perdieron ambas sondas posteriores. El mecanismo reproduce el silencio, sin demostrar la secuencia exacta de la tarde anterior. La primera imagen disparaba solo con 0x10. La segunda admite también el bit incidental CMD_ERROR. El borrado parcial de laboratorio permite observar ese bit. El driver dispone de lr11xx_zc_irq_clear para incluirlo siempre en la máscara.
