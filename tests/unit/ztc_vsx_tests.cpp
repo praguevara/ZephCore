@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "test.h"
-#include "vsx/VsxProtocol.h"
+#include "vsx/VsxLoader.h"
+#include <stdlib.h>
 
 TEST(vsx_abi_and_framing, "ZTC-VSX-001", "ABI bounds and frame header encode/decode match VirtualSX1262Engine.cs")
 {
@@ -87,4 +88,53 @@ TEST(vsx_stats_layout, "ZTC-VSX-003", "RadioStats payload matches VirtualSX1262E
 	CHECK(out[36] == 2 && getBe16(out + 37) == 0x0201 && getBe32(out + 39) == 0);
 	CHECK(getBe32(out + 43) == 55 && out[47] == CAP_SIGNAL);
 	CHECK(getBe32(out + 48) == 1000U && getBe32(out + 52) == 2000U && out[56] == 1);
+}
+
+TEST(vsx_loader_and_chip, "ZTC-VSX-004", "POSIX dlopen loader fails cleanly on missing path and drives libvirtualsx1262 when set")
+{
+	using namespace ztc::vsx;
+	Library lib;
+	CHECK(!lib.open(""));
+	CHECK(lib.error()[0] != '\0');
+	CHECK(!lib.open("/nonexistent/libvirtualsx1262.so"));
+	CHECK(!lib.isOpen());
+	CHECK(lib.error()[0] != '\0');
+
+	const char* path = getenv("MESHBENCH_RADIO_LIB");
+	if (!path || !path[0]) return;
+
+	CHECK(lib.open(path));
+	CHECK(lib.isOpen());
+	CHECK(lib.abiMinor() >= ABI_MIN_MINOR && lib.abiMinor() <= ABI_MAX_MINOR);
+
+	Chip chip;
+	CHECK(chip.init(lib));
+	chip.setNoiseSeed(42);
+	chip.setFemEnabled(true);
+	chip.setLastSignal(-95.0f, 7.5f);
+	chip.setChannelBusy(false);
+
+	// SetStandby(STDBY_RC=0x00), SetPacketType(LoRa=0x01), SetRfFrequency(869618000 Hz), then GetStatus(0xC0, 0x00).
+	const uint8_t standby[2] = {0x80, 0x00};
+	const uint8_t pkt_lora[2] = {0x8A, 0x01};
+	// PLL step: freq_hz * 2^25 / 32e6 = 911860564 (0x3659E354).
+	const uint8_t set_freq[5] = {0x86, 0x36, 0x59, 0xE3, 0x54};
+	uint8_t rx[5]{};
+	chip.spiTransceive(standby, rx, sizeof(standby));
+	chip.spiTransceive(pkt_lora, rx, sizeof(pkt_lora));
+	chip.spiTransceive(set_freq, rx, sizeof(set_freq));
+	chip.tick(10);
+	CHECK(!chip.busy());
+
+	const uint8_t get_status[2] = {0xC0, 0x00};
+	chip.spiTransceive(get_status, rx, sizeof(get_status));
+	State st{};
+	Counters cnt{};
+	CHECK(chip.getState(st));
+	CHECK(chip.getCounters(cnt));
+	CHECK(st.mode == 0);
+	CHECK(st.packet_type == 1);
+	CHECK(st.freq_hz >= 869617990U && st.freq_hz <= 869618010U);
+	CHECK(rx[1] != 0);
+	CHECK(chip.takeTx(rx, sizeof(rx)) == 0);
 }
