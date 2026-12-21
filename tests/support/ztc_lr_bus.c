@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <zephyr/drivers/lora/ztc_lr_duty.h>
 
 #define CONFIG_ZEPHTACORE_MESHTASTIC 1
 typedef int lr11xx_status_t;
@@ -18,7 +19,7 @@ struct lr11xx_data {
 	struct lora_modem_config modem_cfg;
 	uint8_t tx_sync_word, rx_sync_word;
 	bool in_standby;
-	struct { int switch_us; } dual;
+	struct { int switch_us, duty_us; } dual;
 };
 struct device { struct lr11xx_data *data; const struct lr11xx_config *config; };
 typedef struct { int sf, bw, cr, ldro; } lr11xx_radio_mod_params_lora_t;
@@ -50,7 +51,7 @@ static int command(void) { return ++calls == fail_at; }
 
 int ztc_lr_attempt(int fault, int *observed)
 {
-	struct lr11xx_data data = {.tx_sync_word = 0x12, .rx_sync_word = 0x22, .dual = {35000}};
+	struct lr11xx_data data = {.tx_sync_word = 0x12, .rx_sync_word = 0x22, .dual = {35000, 0}};
 	const struct lr11xx_config cfg = {0};
 	const struct device dev = {&data, &cfg};
 	const uint8_t frame[] = {0xaa};

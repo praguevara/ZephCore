@@ -11,6 +11,7 @@ struct ztc_lr_sync {
 	int (*write)(const struct device *, uint8_t);
 	uint32_t switch_us;
 	uint32_t hold_us;
+	uint32_t duty_us;
 	enum ztc_lr_phase phase;
 };
 
@@ -28,6 +29,7 @@ static void ztc_lr_config(struct ztc_lr_sync *s, uint8_t rx, const struct lora_m
 
 	ztc_lr_cancel(s);
 	s->switch_us = 0;
+	s->duty_us = 0;
 	if (rx == 0x22 && mc->preamble_len == 32 && hz) {
 		/* Scale the measured SF7/BW62.5 interval by Tsym / 2048 us. */
 		uint64_t scale = 1000000ULL << mc->datarate;
@@ -58,13 +60,15 @@ static void ztc_lr_work(struct k_work *work)
 
 	k_mutex_lock(&radio->lock, K_FOREVER);
 	/* A cancelled invocation may have waited on the lock across a rearm. */
-	if (radio->op == LORA_RADIO_OP_RX && s->phase != ZTC_IDLE &&
+	bool duty = radio->op == LORA_RADIO_OP_RX_DUTY_CYCLE && s->duty_us;
+
+	if ((radio->op == LORA_RADIO_OP_RX || duty) && s->phase != ZTC_IDLE &&
 	    !k_work_delayable_remaining_get(&s->work)) {
 		bool restore = s->phase == ZTC_HOLD;
 		int rc = s->write(s->dev, restore ? 0x2b : 0x12);
 
 		s->phase = ZTC_IDLE;
-		if (!rc && !restore) {
+		if (!rc && !restore && !duty) {
 			s->phase = ZTC_HOLD;
 			rc = ztc_lr_schedule(s, s->hold_us);
 		}
@@ -79,11 +83,14 @@ static int ztc_lr_irq(struct ztc_lr_sync *s, struct lora_radio_zc *zc, uint32_t 
 {
 	struct lora_radio_data *radio = (struct lora_radio_data *)s->dev->data;
 
-	if (s->switch_us && radio->op == LORA_RADIO_OP_RX && s->phase == ZTC_IDLE &&
+	uint32_t delay = radio->op == LORA_RADIO_OP_RX ? s->switch_us :
+			 radio->op == LORA_RADIO_OP_RX_DUTY_CYCLE ? s->duty_us : 0;
+
+	if (delay && s->phase == ZTC_IDLE &&
 	    !zc->rx_packet_active && (irq & zc->ops->irq_preamble) &&
 	    !(irq & (zc->ops->irq_terminal | zc->ops->irq_header_valid))) {
 		s->phase = ZTC_WAIT;
-		return ztc_lr_schedule(s, s->switch_us);
+		return ztc_lr_schedule(s, delay);
 	}
 	return 0;
 }

@@ -1,6 +1,7 @@
 #include "test.h"
 #include <zephyr/drivers/lora/zc_lora_timing.h>
 #include <cstddef>
+#include <zephyr/drivers/lora/ztc_lr_duty.h>
 
 namespace {
 struct k_work {};
@@ -10,7 +11,7 @@ struct device { lora_radio_data *data; };
 struct lora_modem_config { uint16_t bandwidth, datarate, preamble_len; };
 struct masks { unsigned irq_preamble, irq_terminal, irq_header_valid; };
 struct lora_radio_zc { bool rx_packet_active; masks *ops; };
-constexpr int K_FOREVER = -1, LORA_RADIO_OP_RX = 1;
+constexpr int K_FOREVER = -1, LORA_RADIO_OP_RX = 1, LORA_RADIO_OP_RX_DUTY_CYCLE = 6;
 static int error, aborted;
 static std::vector<uint8_t> words;
 static void k_mutex_lock(int *lock, int) { CHECK(!*lock); *lock = 1; }
@@ -122,6 +123,48 @@ TEST(lr_tx_claim, "ZTC-LRTX-002", "A queued switch or restore cannot write after
 		CHECK(words.size() == before && !radio.lock && !aborted);
 		ztc_lr_config(&s, 0x22, &mc);
 		CHECK(s.phase == ZTC_IDLE);
+	}
+}
+
+TEST(lr_duty, "ZTC-LRSYNC-004", "D5 covers both preambles and switches once per acquisition") {
+	auto window = ztc_lr_window(7, 62500, 16, 32, 8, 5, 6500);
+	CHECK(window.rx_us == 45490 && window.sleep_us == 3228);
+	CHECK(!ztc_lr_window(7, 62500, 16, 16, 8, 5, 6500).sleep_us);
+	CHECK(!ztc_lr_window(8, 62500, 16, 32, 8, 5, 6500).sleep_us);
+	CHECK(!ztc_lr_window(7, 125000, 16, 32, 8, 5, 6500).sleep_us);
+	CHECK(!ztc_lr_window(7, 62500, 16, 32, 8, 5, 8000).sleep_us);
+	words.clear();
+	error = aborted = 0;
+	lora_radio_data radio{0, LORA_RADIO_OP_RX_DUTY_CYCLE, 0};
+	device dev{&radio};
+	masks bits{1, 2, 4};
+	lora_radio_zc zc{false, &bits};
+	ztc_lr_sync s{};
+	s.dev = &dev;
+	s.write = write_word;
+	s.switch_us = 40000;
+	CHECK(!ztc_lr_irq(&s, &zc, 1) && s.phase == ZTC_IDLE);
+	s.duty_us = 35000;
+	CHECK(!ztc_lr_irq(&s, &zc, 1) && s.work.remaining == 35000);
+	s.work.remaining = 0;
+	ztc_lr_work(&s.work.work);
+	CHECK(words.size() == 1 && words.back() == 0x12 && s.phase == ZTC_IDLE);
+}
+
+extern "C" int ztc_lr_inject(unsigned late, unsigned *out);
+TEST(lr_irq, "ZTC-LRSYNC-005", "A terminal IRQ arriving after the preamble snapshot survives ClearIrq") {
+	for (unsigned late : {0x440u, 0x400u, 0x40u, 8u, 0x20u, 0x88u}) {
+		unsigned out[5]{};
+		CHECK(!ztc_lr_inject(late, out));
+		CHECK(out[0] == 16 && out[1] == late && out[2] == late);
+		CHECK(!out[3] && out[4] == 1);
+	}
+}
+
+extern "C" int ztc_lr_irq_failure(unsigned fault);
+TEST(lr_irq_failure, "ZTC-LRSYNC-006", "Failed status, standby, clear or SetRx cannot claim acquisition") {
+	for (unsigned fault = 1; fault <= 4; ++fault) {
+		CHECK(ztc_lr_irq_failure(fault));
 	}
 }
 }

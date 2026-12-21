@@ -44,6 +44,7 @@ struct lr11xx_hal_context {
 	uint32_t tcxo_startup_us;   /* TCXO startup time; passed to SetTcxoMode timeout */
 
 	volatile bool radio_is_sleeping;
+	uint32_t busy_timeouts; /* ZTC: distinguish BUSY timeout from SPI failure */
 };
 
 /**

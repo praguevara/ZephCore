@@ -58,6 +58,7 @@ static lr11xx_hal_status_t wait_on_busy(struct lr11xx_hal_context *ctx)
 	gpio_pin_interrupt_configure_dt(&ctx->busy, GPIO_INT_DISABLE);
 
 	if (ret == -EAGAIN) {
+		ctx->busy_timeouts++; /* ZTC */
 		LOG_ERR("BUSY timeout! last_op=0x%04x sent_at=%lld (%lld ms ago) DIO1=%d",
 			last_opcode, last_cmd_time,
 			k_uptime_get() - last_cmd_time,

@@ -390,7 +390,7 @@ mesh::Radio (abstract interface)
 
 Compile-time selection via the `CONFIG_ZEPHCORE_RADIO_NATIVE` / `_LR1110` / `_LR2021` / `_SX127X` Kconfig options, resolved in `RadioIncludes.h`. The native SX126x path is the default and covers SX1261/62/68, LLCC68, and the STM32WL integrated sub-GHz radio.
 
-ZTC dual reception on LR11xx and LR20xx uses [timed sync words](zephtacore/LR_DUAL_RX.md) on the main detector in continuous RX with 32/16-symbol preambles. Hardware duty cycling, equal preambles and side detectors retain static hybrid RX.
+ZTC dual reception on LR11xx and LR20xx uses [timed sync words](zephtacore/LR_DUAL_RX.md) on the main detector in continuous RX with 32/16-symbol preambles. The LR11xx dual SF7/BW62.5 profile also uses dynamic sync during hardware duty cycling. Its first preamble opens a bounded individual reception. LR11xx acknowledges the sampled IRQ bits plus CMD_ERROR so a late terminal event remains visible on DIO1. Other duty profiles, equal preambles and side detectors retain static hybrid RX.
 
 The three native radios run on upstream's shared operation handling, `drivers/lora/native/common/lora_radio.c` (ADR 0016): one
 mutex and one operation in flight (`LORA_RADIO_OP_*`), interrupt work dispatched by the operation, the radio woken

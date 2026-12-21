@@ -37,11 +37,19 @@ Con canales privados de Companion se recuperaron 15/16 textos directos de 46 a 1
 
 Compilar Companion con boards/common/zephtacore.conf, comparar fork/dev 13ac8642 y la rama con el cambio. Configurar el mismo perfil en ambos nodos, activar mt.enable y alternar textos identificables de dos canales privados. Excluir duplicados y copias con saltos. En sondas instrumentadas, confirmar cada envío y comparar el patrón completo. Las pruebas ZTC-LRSYNC de host simulan la cola y la escritura SPI. No modelan la adquisición RF.
 
-Con set rxduty 1 y reinicio, comprobar por separado el modo real. El cálculo de LoRaRadio usa el preámbulo mínimo P en dual. Con P=16 y D=8 en SF7 no se cumple P > 2D+1, por lo que la configuración normal sigue en RX continua. Al desactivar mt.enable, P=32 permite dormir. Si un perfil personalizado arma RX duty en dual, se conserva 0x22. No se programa una escritura SPI diferida durante el sueño porque el flanco NSS puede finalizar el ciclo. No se ha reducido el umbral de detección.
+En la versión anterior (80813f2d), con set rxduty 1 y reinicio, había que comprobar por separado el modo real. El cálculo de LoRaRadio usa el preámbulo mínimo P en dual. Con P=16 y D=8 en SF7 no se cumple P > 2D+1, por lo que la configuración normal sigue en RX continua. Al desactivar mt.enable, P=32 permite dormir. Si un perfil personalizado arma RX duty en dual, se conserva 0x22. No se programa una escritura SPI diferida durante el sueño porque el flanco NSS puede finalizar el ciclo. No se ha reducido el umbral de detección.
 
 En la primera carga integrada Companion sobre 13ac8642, la T1000‑E confirmó rxduty=1 y mt.enable=on tras reiniciar. Enviamos cuatro pares de textos privados desde el M1. Las cuatro tramas directas MeshCore coincidieron por contenido, MAC y timestamp en el registro Companion. En cada ventana Meshtastic subió el contador heard y llegó un aviso de mensaje. Había tráfico ambiental y el registro de paquetes MeshCore excluye tramas extranjeras. No se leyó la cola del usuario, por lo que estos avisos no demuestran cuatro coincidencias de contenido. Se retiraron los canales de prueba en ambos nodos.
 
 En la T1000‑E, con 5 ms de TCXO y 1,5 ms de transición adicional, el control MeshCore exclusivo calcula 35 762 µs de RX y 22 684 µs de sueño. Son valores calculados. La prueba de producción con el modo dual activo valida el funcionamiento con la preferencia habilitada, sin demostrar sueño físico ni ahorro de energía.
+
+## Candidata LR11xx con ciclo dual
+
+La ruta nueva se limita a LR11xx dual, SF7, BW 62,5 kHz y preámbulos 32/16. Sin cambiar la preferencia rxduty, se usa D5 y la ventana calculada a partir del preámbulo corto para el sueño y del largo para la escucha. Si no queda tiempo suficiente para dormir, se conserva la recepción continua. No cambia la ventana de los LR20xx.
+
+En cada rearme se selecciona 0x2B. El primer preámbulo sin cabecera ni evento terminal inicia una recepción individual de 2 × RX + sueño. Se programa un solo cambio a 0x12 a los 35 ms. El evento terminal vuelve a armar el ciclo. Solo se reconocen las IRQ observadas y CMD_ERROR. Si llega una IRQ terminal entre lectura y borrado, DIO1 queda alto y el manejador existente procesa esa IRQ en otra pasada. La medida del ruido se difiere a la primera mitad de una ventana recién armada.
+
+El [ensayo instrumentado](lr-rx/STABILITY.md) documenta la reproducción con borrado global. Los parches históricos se aplican sobre 80813f2d en el orden indicado allí. Las pruebas ZTC-LRSYNC-004 a 006 verifican las ventanas, la carrera sobre el driver extraído y los errores de lectura, standby, borrado y SetRx. Con la captura 0x10 y eventos tardíos 0x440, el control que borra todo entrega 0 en la segunda pasada y la máscara selectiva conserva 0x440. El binario de la candidata para Companion dual T1000-E ocupa 445300 bytes de flash y 233320 de RAM. Sigue pendiente confirmar la máscara selectiva en hardware, alternar tráfico real y completar 24–48 h de recepción sin silencios con la candidata. El tiempo programado de sueño no equivale a una medición de consumo.
 
 ## Ciclo dual experimental en la T1000‑E
 
