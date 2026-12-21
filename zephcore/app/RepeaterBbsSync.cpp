@@ -11,8 +11,6 @@ namespace {
 
 using namespace bbs::sync;
 
-constexpr uint64_t DISCOVERY_MS = 15 * 60 * 1000;
-constexpr uint64_t SWEEP_MS = 5 * 60 * 1000;
 constexpr uint64_t TRANSIT_MS = 30000;
 constexpr uint64_t AIRTIME_SCALE = 1000; // 0.1% of elapsed time
 
@@ -114,13 +112,13 @@ void RepeaterMesh::bbsSyncReset(bool load)
 	}
 	_bbs_sync.replies.next = 0;
 	_bbs_sync.next_link = 0;
+	_bbs_sync.util = {};
 	for (unsigned i = 0; i < bbs::SYNC_LINKS; ++i) {
 		auto& link = _bbs_sync.links[i];
 		_bbs_sync.replies.links[i].pending = false;
 		link.board = 0;
 		link.path_len = OUT_PATH_UNKNOWN;
-		link.next = 0;
-		link.discover_after = 0;
+		link.timing = {};
 		link.last_ok = 0;
 		_bbs_sync.last_rx_nonce[i] = 0;
 		mesh::Utils::secureZeroize(link.secret, sizeof(link.secret));
@@ -133,6 +131,7 @@ void RepeaterMesh::bbsSyncReset(bool load)
 		link.id = mesh::Identity(key);
 		_bbs_id.calcSharedSecret(link.secret, key);
 		link.board = board;
+		link.timing.next = k_uptime_get() + startMs(*getRNG());
 	}
 }
 
@@ -173,7 +172,7 @@ bool RepeaterMesh::bbsSyncSend(int index, Op op, bool response, uint64_t nonce,
 	getTables()->markSeen(packet);
 	packet->calculatePacketHash(_bbs_sync.queued_hash);
 	_bbs_sync.queued = packet;
-	sendPacket(packet, 5, flood ? originFloodDelay(packet) : 0);
+	sendPacket(packet, 5, flood ? originFloodDelay(packet) : response ? _bbs_sync.replies.links[index].delay_ms : 0);
 	return true;
 }
 
@@ -183,7 +182,7 @@ void RepeaterMesh::bbsSyncFinish(const char* error)
 	auto& link = _bbs_sync.links[pull.link];
 	const uint64_t now = k_uptime_get();
 	_bbs_sync.error = error;
-	link.next = now + SWEEP_MS;
+	link.timing.next = now + windowMs(_prefs.bbs.sync_interval_min, *getRNG());
 	if (!error) link.last_ok = now;
 	pull.link = -1;
 	_bbs_sync.active = -1;
@@ -209,6 +208,7 @@ void RepeaterMesh::bbsSyncLoop()
 {
 	if (!_prefs.bbs.sync_enabled) return;
 	const uint64_t now = k_uptime_get();
+	_bbs_sync.util.note(now, getTotalAirTime() + getReceiveAirTime());
 	if (_bbs_sync.active >= 0 && now >= _bbs_sync.pulls[_bbs_sync.active].deadline) {
 		const auto& peer = _bbs_sync.links[_bbs_sync.active].id;
 		for (auto& link : _bbs_sync.links) {
@@ -236,14 +236,25 @@ void RepeaterMesh::bbsSyncLoop()
 		unsigned index = (_bbs_sync.next_link + i) % bbs::SYNC_LINKS;
 		auto& link = _bbs_sync.links[index];
 		auto& pull = _bbs_sync.pulls[index];
-		if (!link.board || now < link.next ||
-		    (link.path_len == OUT_PATH_UNKNOWN && now < link.discover_after)) continue;
+		if (!link.board) continue;
+		const bool routed = link.path_len != OUT_PATH_UNKNOWN;
+		const bool in_round = pull.link >= 0 && routed;
+		const auto turn = link.timing.turn(now, routed, in_round,
+						   !_bbs_sync.util.below(now, BUSY_PERCENT));
+		if (turn == Turn::Wait) continue;
+		if (turn == Turn::Defer) {
+			pull.link = -1;
+			link.timing.next = now + windowMs(_prefs.bbs.sync_interval_min, *getRNG());
+			_bbs_sync.error = "channel busy";
+			++_bbs_sync.deferred;
+			continue;
+		}
 		_bbs_sync.next_link = (index + 1) % bbs::SYNC_LINKS;
 		_bbs_sync.active = index;
-		if (pull.link < 0 || link.path_len == OUT_PATH_UNKNOWN) {
+		if (!in_round) {
 			pull = {};
 			pull.link = index;
-			pull.op = link.path_len == OUT_PATH_UNKNOWN ? Discover : Summary;
+			pull.op = routed ? Summary : Discover;
 		}
 		break;
 	}
@@ -269,8 +280,9 @@ void RepeaterMesh::bbsSyncLoop()
 	}
 	if (pull.op == Discover) {
 		const auto& peer = _bbs_sync.links[pull.link].id;
+		const uint64_t again = now + windowMs(_prefs.bbs.sync_interval_min, *getRNG());
 		for (auto& link : _bbs_sync.links) {
-			if (link.board && link.id.matches(peer)) link.discover_after = now + DISCOVERY_MS;
+			if (link.board && link.id.matches(peer)) link.timing.discover_after = again;
 		}
 	}
 	if (!bbsSyncSend(pull.link, pull.op, false, nonce, body, size)) {
@@ -292,8 +304,7 @@ uint32_t RepeaterMesh::bbsSyncDeadline() const
 	} else if (_bbs_sync.active < 0) {
 		for (const auto& link : _bbs_sync.links) {
 			if (!link.board) continue;
-			uint64_t ready = link.next;
-			if (link.path_len == OUT_PATH_UNKNOWN && link.discover_after > ready) ready = link.discover_after;
+			uint64_t ready = link.timing.ready(link.path_len != OUT_PATH_UNKNOWN);
 			if (ready < _bbs_sync.radio_due) ready = _bbs_sync.radio_due;
 			if (ready < due) due = ready;
 		}
@@ -347,6 +358,7 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 	if (op != Discover && link.path_len == OUT_PATH_UNKNOWN) return;
 
 	size_t bytes = 0;
+	uint16_t delay_ms = 0;
 	switch (op) {
 	case Discover: {
 		if (size) return;
@@ -366,13 +378,14 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 			}
 		}
 		if (_bbs_sync.active >= 0) {
-			auto& active_pull = _bbs_sync.pulls[_bbs_sync.active];
-			if (active_pull.op == Discover && _bbs_sync.links[_bbs_sync.active].id.matches(link.id)) {
-				active_pull.op = Summary;
-				active_pull.nonce = 0;
+			const int active = _bbs_sync.active;
+			if (_bbs_sync.links[active].id.matches(link.id)) {
+				_bbs_sync.pulls[active].restart(active);
 				_bbs_sync.active = -1;
 			}
 		}
+		delay_ms = routeDelayMs(_radio->getLbtSlotMs() * lbtWindowSlots(),
+					_radio->getEstAirtimeFor(packet->getRawLength() + hash));
 		op = Route;
 		break;
 	}
@@ -413,6 +426,7 @@ void RepeaterMesh::bbsSyncRequest(int index, mesh::Packet* packet, Op op, uint64
 	}
 	reply.pending = true;
 	reply.op = op;
+	reply.delay_ms = delay_ms;
 	reply.size = bytes;
 	reply.nonce = nonce;
 	_bbs_sync.last_rx_nonce[index] = nonce;
@@ -518,10 +532,11 @@ bool RepeaterMesh::bbsSyncCommand(bool get_command, const char* name, const char
 		for (const auto& entry : _prefs.bbs.sync_links) if (entry[0]) ++links;
 		char age[24] = "never";
 		if (last) snprintf(age, sizeof(age), "%lus ago", (unsigned long)((k_uptime_get() - last) / 1000));
-		snprintf(reply, cap, "sync=%s peers=%u ok=%s error=%s tx=%lu air=%lums disk=%x",
+		snprintf(reply, cap, "sync=%s peers=%u ok=%s error=%s tx=%lu air=%lums disk=%x deferred=%lu",
 			 _prefs.bbs.sync_enabled && _bbs_running ? "on" : "off", links, age,
 			 _bbs_sync.error ? _bbs_sync.error : "-", (unsigned long)_bbs_sync.sent,
-			 (unsigned long)_bbs_sync.airtime, _bbs_running ? _bbs_store.sharedFaults() : 0U);
+			 (unsigned long)_bbs_sync.airtime, _bbs_running ? _bbs_store.sharedFaults() : 0U,
+			 (unsigned long)_bbs_sync.deferred);
 		return true;
 	}
 	if (get_command && strcmp(name, "enable") == 0) {
@@ -542,6 +557,29 @@ bool RepeaterMesh::bbsSyncCommand(bool get_command, const char* name, const char
 		} else {
 			if (previous != enabled) bbsSyncReset(_bbs_running);
 			snprintf(reply, cap, "OK - sync %s", enabled ? "on" : "off");
+		}
+		return true;
+	}
+	if (strcmp(name, "interval") == 0) {
+		if (get_command) {
+			snprintf(reply, cap, "> %u min", _prefs.bbs.sync_interval_min);
+			return true;
+		}
+		uint32_t minutes;
+		if (!bbs::parseU32(value, minutes) || minutes < bbs::SYNC_INTERVAL_MIN ||
+		    minutes > bbs::SYNC_INTERVAL_MAX) {
+			snprintf(reply, cap, "Error: interval range %u-%u min", bbs::SYNC_INTERVAL_MIN,
+				 bbs::SYNC_INTERVAL_MAX);
+			return true;
+		}
+		const uint16_t previous = _prefs.bbs.sync_interval_min;
+		_prefs.bbs.sync_interval_min = minutes;
+		if (!savePrefs()) {
+			_prefs.bbs.sync_interval_min = previous;
+			snprintf(reply, cap, "Error: failed to save prefs");
+		} else {
+			if (previous != minutes) bbsSyncReset(_bbs_running);
+			snprintf(reply, cap, "OK - interval=%u min", _prefs.bbs.sync_interval_min);
 		}
 		return true;
 	}

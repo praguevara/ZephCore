@@ -129,6 +129,7 @@ protected:
 		def("enabled", _p->bbs.enabled);
 		def("announce", _p->bbs.announce);
 		def("sync", _p->bbs.sync_enabled);
+		def("sync_min", _p->bbs.sync_interval_min);
 		def("publication", _p->bbs.publication, sizeof(_p->bbs.publication));
 		def("resetPending", _p->bbs.reset_pending);
 		def("sync1", _p->bbs.sync_links[0], sizeof(_p->bbs.sync_links[0]));

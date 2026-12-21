@@ -173,6 +173,7 @@ inline constexpr Help kHelp[] = {
 	{"mc.bbs.advert.zerohop", "Send a direct advert for the BBS.", Mode::Action, "bbs.advert"},
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
 	{"mc.bbs.sync.enable", "on|off. Exchange shared boards (default off).", Mode::Setting},
+	{"mc.bbs.sync.interval", "15-1440. Minutes between sync rounds per link (default 180).", Mode::Setting},
 	{"mc.bbs.sync.key", "Show the full BBS public key.", Mode::Report},
 	{"mc.bbs.sync.status", "Show shared-board sync status.", Mode::Report},
 	{"mc.bbs.sync.board", "Show the shared ID for <local board>.", Mode::Paged},

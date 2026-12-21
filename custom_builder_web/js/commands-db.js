@@ -693,6 +693,17 @@ window.ZEPHTACORE_COMMANDS = [
     tags: ["meshcore", "bbs", "repetidor"]
   },
   {
+    name: "mc.bbs.sync.interval",
+    category: "meshcore",
+    type: "setting",
+    params: "15-1440",
+    default: "180",
+    desc: "Minutos entre rondas de sincronización de cada enlace. Si el canal está ocupado, la ronda espera a la siguiente.",
+    descEn: "Minutes between sync rounds per link. On a busy channel the round waits for the next one.",
+    example: "mc.bbs.sync.interval 180",
+    tags: ["meshcore", "bbs", "repetidor"]
+  },
+  {
     name: "mc.bbs.sync.key",
     category: "meshcore",
     type: "report",

@@ -6,6 +6,7 @@
 
 #include "BbsConfig.h"
 #include "BbsTypes.h"
+#include "../AdvertJitter.h"
 #include "../UTF8Helpers.h"
 
 namespace bbs::sync {
@@ -126,6 +127,7 @@ struct Fragments {
 struct Reply {
 	bool pending;
 	Op op;
+	uint16_t delay_ms;
 	uint64_t nonce;
 	size_t size;
 	uint8_t data[MAX_BODY];
@@ -150,6 +152,74 @@ struct Replies {
 	{
 		links[link].pending = false;
 		next = (link + 1) % SYNC_LINKS;
+	}
+};
+
+struct Pull {
+	int link;
+	Op op;
+	uint64_t nonce;
+	uint64_t deadline;
+	SharedKey cursor;
+	SharedKey keys[PAGE_KEYS];
+	unsigned count;
+	unsigned index;
+	unsigned wanted;
+	unsigned scanned;
+	Fragments fragments;
+
+	void restart(int link_index)
+	{
+		*this = {};
+		link = link_index;
+		op = Summary;
+	}
+};
+
+// Least wait before Route: SERVER_RESPONSE_DELAY in MeshCore.
+constexpr uint32_t ROUTE_DELAY_MS = 300;
+
+// Wait before Route, the only answer to a flood. The asker's neighbours forward that flood meanwhile, and one that
+// does not hear us would reach the asker together with Route: let the last slot of their window and the frame pass.
+inline uint16_t routeDelayMs(uint32_t window_ms, uint32_t forward_airtime_ms)
+{
+	const uint32_t busy = window_ms + forward_airtime_ms;
+	return busy <= ROUTE_DELAY_MS ? ROUTE_DELAY_MS : busy < UINT16_MAX ? busy : UINT16_MAX;
+}
+
+// Own plus heard airtime over the last minute from which no round starts.
+constexpr uint32_t BUSY_PERCENT = 10;
+// First round after a start: one full minute of channel history, then spread over four.
+constexpr uint32_t START_MS = 60 * 1000;
+constexpr uint32_t START_SPREAD_MS = 4 * 60 * 1000;
+
+inline uint32_t startMs(mesh::RNG& rng)
+{
+	return START_MS + rng.nextInt(0, START_SPREAD_MS);
+}
+
+// Time to the next round of a link, and to the next discovery of a peer.
+inline uint32_t windowMs(uint16_t interval_min, mesh::RNG& rng)
+{
+	return ztc::advertDelayMs(interval_min * 60000U, rng);
+}
+
+enum class Turn { Wait, Defer, Go };
+
+// When a link may send. Only the start of a round looks at the channel.
+struct Timing {
+	uint64_t next;
+	uint64_t discover_after; // shared by every link to the same peer
+
+	uint64_t ready(bool routed) const
+	{
+		return routed || next > discover_after ? next : discover_after;
+	}
+
+	Turn turn(uint64_t now, bool routed, bool in_round, bool busy) const
+	{
+		if (now < ready(routed)) return Turn::Wait;
+		return busy && !in_round ? Turn::Defer : Turn::Go;
 	}
 };
 

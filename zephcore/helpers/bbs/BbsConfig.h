@@ -30,11 +30,15 @@ static constexpr size_t MOTD_MAX = 95;
 
 constexpr unsigned SYNC_LINKS = 4;
 constexpr size_t SYNC_LINK_HEX = 96;
+constexpr uint16_t SYNC_INTERVAL_MIN = 15;
+constexpr uint16_t SYNC_INTERVAL_MAX = 1440;
+constexpr uint16_t SYNC_INTERVAL_DEFAULT = 180;
 
 struct Config {
 	uint8_t enabled;
 	uint8_t announce;
 	uint8_t sync_enabled;
+	uint16_t sync_interval_min;
 	char publication[33];
 	uint8_t reset_pending;
 	char sync_links[SYNC_LINKS][SYNC_LINK_HEX + 1];
@@ -56,6 +60,7 @@ inline void init(Config& c)
 	c.enabled = 0;
 	c.announce = 0;
 	c.sync_enabled = 0;
+	c.sync_interval_min = SYNC_INTERVAL_DEFAULT;
 	memset(c.publication, 0, sizeof(c.publication));
 	c.reset_pending = 0;
 	memset(c.sync_links, 0, sizeof(c.sync_links));
@@ -79,6 +84,9 @@ inline void sanitize(Config& c)
 	}
 	if (c.announce > 2) c.announce = 0;
 	if (c.sync_enabled > 1) c.sync_enabled = 0;
+	if (c.sync_interval_min < SYNC_INTERVAL_MIN || c.sync_interval_min > SYNC_INTERVAL_MAX) {
+		c.sync_interval_min = SYNC_INTERVAL_DEFAULT;
+	}
 	for (auto& link : c.sync_links) link[SYNC_LINK_HEX] = 0;
 	if (c.access > ACCESS_PRIVATE) {
 		c.access = ACCESS_OPEN;
