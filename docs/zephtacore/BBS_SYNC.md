@@ -71,7 +71,7 @@ La máquina de estados (`bbsSyncLoop` / `bbsSyncDeadline`) está diseñada para 
 | `BUSY_PERCENT` | `10 %` | Si el aire propio más el recibido (MeshCore y Meshtastic) del último minuto llega a este valor, la ronda no empieza y espera a su siguiente ventana. No afecta a las respuestas ni a una ronda en curso. |
 | Descubrimiento | una ventana | Como mucho un `Discover` en *flood* por ventana hacia una misma identidad remota, aunque tenga varios enlaces. Los repetidores 1.19.1 (`filter`, activo por defecto) solo retransmiten uno por hora cuando 8 seguidos quedan sin respuesta durante 2 h o más: con el intervalo por defecto no llega a notarse, con uno de 15 min sí. |
 | `TRANSIT_MS` | `30 s + 2 × airtime_max × 1000` | *Timeout* máximo esperando respuesta de un par. Al vencer, marca `peer timeout` y borra la ruta (`OUT_PATH_UNKNOWN`). |
-| Respuestas pendientes | una por enlace (`Replies`) | Las peticiones que llegan mientras `radio_due` retiene otra respuesta esperan su turno, por orden rotatorio entre enlaces y antes que los *pulls* propios. |
+| Respuestas pendientes | una por enlace (`Replies`) | Las peticiones que llegan mientras `radio_due` retiene otra respuesta esperan su turno en orden rotatorio; cuando hay un *pull* propio en curso y también una respuesta pendiente, se alterna el turno (`preferReply()`) para que un escaneo entrante de `Page` no deje sin progreso al *pull* propio. |
 | Prioridad de cola | `5` (mínima) | Solo transmite cuando `_mgr->getOutboundTotal() == 0` y `!_radio->isTxActive()`. |
 
 ### Canal ocupado

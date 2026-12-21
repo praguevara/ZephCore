@@ -223,6 +223,12 @@ struct Timing {
 	}
 };
 
+// Alternate reply and active-round pull turns so incoming page scans cannot starve an ongoing pull.
+inline bool preferReply(bool has_reply, bool has_active_round, bool last_was_reply)
+{
+	return has_reply && (!has_active_round || !last_was_reply);
+}
+
 inline bool wants(const SharedKey* local, int count, const SharedKey& candidate)
 {
 	if (count == SHARED_POSTS && compare(local[count - 1], candidate) > 0) return false;

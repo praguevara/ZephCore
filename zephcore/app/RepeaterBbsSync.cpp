@@ -112,6 +112,7 @@ void RepeaterMesh::bbsSyncReset(bool load)
 	}
 	_bbs_sync.replies.next = 0;
 	_bbs_sync.next_link = 0;
+	_bbs_sync.last_tx_was_reply = false;
 	_bbs_sync.util = {};
 	for (unsigned i = 0; i < bbs::SYNC_LINKS; ++i) {
 		auto& link = _bbs_sync.links[i];
@@ -218,15 +219,28 @@ void RepeaterMesh::bbsSyncLoop()
 	}
 	if (now < _bbs_sync.radio_due || _mgr->getOutboundTotal() || _radio->isTxActive()) return;
 	const int due = _bbs_sync.replies.due();
-	if (due >= 0) {
+	bool has_active_round = false;
+	if (due >= 0 && _bbs_sync.active < 0) {
+		for (unsigned i = 0; i < bbs::SYNC_LINKS; ++i) {
+			const auto& link = _bbs_sync.links[i];
+			const auto& pull = _bbs_sync.pulls[i];
+			if (link.board && pull.link >= 0 && link.path_len != OUT_PATH_UNKNOWN &&
+			    link.timing.turn(now, true, true, false) == Turn::Go) {
+				has_active_round = true;
+				break;
+			}
+		}
+	}
+	if (preferReply(due >= 0, has_active_round, _bbs_sync.last_tx_was_reply)) {
 		const auto& reply = _bbs_sync.replies.links[due];
 		const auto& target = _bbs_sync.links[due];
 		_bbs_sync.replies.done(due);
 		if (!target.board || (reply.op != Discover && target.path_len == OUT_PATH_UNKNOWN)) return;
 		if (!bbsSyncSend(due, reply.op, true, reply.nonce, reply.data, reply.size)) {
 			_bbs_sync.error = "send";
-		} else if (_bbs_sync.error && strcmp(_bbs_sync.error, "send") == 0) {
-			_bbs_sync.error = nullptr;
+		} else {
+			_bbs_sync.last_tx_was_reply = true;
+			if (_bbs_sync.error && strcmp(_bbs_sync.error, "send") == 0) _bbs_sync.error = nullptr;
 		}
 		return;
 	}
@@ -289,6 +303,7 @@ void RepeaterMesh::bbsSyncLoop()
 		bbsSyncFinish("send");
 		return;
 	}
+	_bbs_sync.last_tx_was_reply = false;
 	pull.nonce = nonce;
 	pull.deadline = now + TRANSIT_MS + 2 * AIRTIME_SCALE * _radio->getEstAirtimeFor(MAX_TRANS_UNIT);
 }

@@ -351,6 +351,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     uint32_t deferred;
     mt::ChannelUtil util;
     unsigned next_link;
+    bool last_tx_was_reply;
     const char* error;
     mesh::Packet* queued;
     uint8_t queued_hash[MAX_HASH_SIZE];
