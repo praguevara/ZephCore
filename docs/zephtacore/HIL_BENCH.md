@@ -48,6 +48,8 @@ python3 -m pytest -v tests/meshbench/test_hil.py
 
 ## 4. Three-Board Release Bench Checklist (Phase 16)
 
+For the standalone tracking checklist, results template, and deferred decision gates (`#73`, `#80`, `1.19.0` ACK latency, Wio Tracker L1 web-serial verification, and release-note reminders), see [PHASE16_HIL_RUNBOOK.md](PHASE16_HIL_RUNBOOK.md).
+
 Use the priority preset **Portugal SF7 / BW 62.5 / CR 4/6** (`ZTC_HIL_TEMPRADIO=869.618,62.5,7,6,10`) with >= 30 dB inline attenuation per port (or RF shield boxes). Record exact board revisions, firmware SHA-256 hashes, and raw logs for each step:
 
 1. **CLI & RF smoke (`test_hil.py`):** Verify `ver`, `stats-core`, and one two-way advert between Node A and Node B with `flood_rx` advancing cleanly.
