@@ -257,6 +257,9 @@ TEST(vsx_bus_bridge, "ZTC-VSX-006", "BusBridge parses env ports, tracks FEM/RESE
 	CHECK(lib.open(path));
 	CHECK(bridge.setPinReset(false));
 	CHECK(!bridge.inReset());
+	static Dio1Callback irq;
+	static void *context;
+	lib.set_dio1_callback = [](void *, Dio1Callback cb, void *u) { irq = cb; context = u; };
 	int dio1_calls = 0;
 	bridge.attachDio1([](void* u, int) { ++(*static_cast<int*>(u)); }, &dio1_calls);
 
@@ -267,5 +270,14 @@ TEST(vsx_bus_bridge, "ZTC-VSX-006", "BusBridge parses env ports, tracks FEM/RESE
 	CHECK(chip.getState(st));
 	CHECK(st.mode == 0 && st.packet_type == 1);
 	CHECK(!bridge.pinBusy());
-	CHECK(dio1_calls >= 0);
+	CHECK(irq && context == &bridge);
+	irq(context, 1);
+	CHECK(bridge.pinDio1() && dio1_calls == 1);
+	irq(context, 0);
+	CHECK(!bridge.pinDio1() && dio1_calls == 2);
+	irq(context, 1);
+	CHECK(bridge.setPinReset(true) && !bridge.pinDio1() && !chip.valid());
+	CHECK(bridge.setPinReset(false));
+	bridge.attachDio1(nullptr, nullptr);
+	CHECK(!irq && !context);
 }

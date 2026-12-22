@@ -3,6 +3,7 @@
 
 #include "VsxTcpClient.h"
 
+#include <atomic>
 #include <errno.h>
 #include <stdlib.h>
 
@@ -43,12 +44,15 @@ public:
 	{
 	}
 
+	~BusBridge() { attachDio1(nullptr, nullptr); }
+
+	// Runs under the chip lock. The callback may read pinDio1(), but must not issue SPI.
 	void attachDio1(Dio1Callback cb, void* user)
 	{
-		_dio1_cb = cb;
-		_dio1_user = user;
-		_client.withChip([this](Chip& c) {
-			c.setDio1Callback(&BusBridge::onDio1Trampoline, this);
+		_client.withChip([this, cb, user](Chip& c) {
+			_dio1_cb = cb;
+			_dio1_user = user;
+			c.setDio1Callback(cb ? &BusBridge::onDio1Trampoline : nullptr, cb ? this : nullptr);
 		});
 	}
 
@@ -79,6 +83,7 @@ public:
 	bool setPinReset(bool asserted)
 	{
 		if (asserted) {
+			_client.withChip([](Chip& c) { c.reset(); });
 			_in_reset = true;
 			_dio1_level = false;
 			return true;
@@ -86,6 +91,7 @@ public:
 		if (!_in_reset) return true;
 		bool ok = false;
 		_client.withChip([&](Chip& c) {
+			_dio1_level = false;
 			ok = c.init(_lib);
 			if (ok) {
 				c.setDio1Callback(&BusBridge::onDio1Trampoline, this);
@@ -94,7 +100,6 @@ public:
 		});
 		if (ok) {
 			_in_reset = false;
-			_dio1_level = false;
 		}
 		return ok;
 	}
@@ -110,7 +115,7 @@ private:
 	const Library& _lib;
 	Dio1Callback _dio1_cb = nullptr;
 	void* _dio1_user = nullptr;
-	bool _dio1_level = false;
+	std::atomic<bool> _dio1_level{false};
 	bool _tx_en = false;
 	bool _rx_en = false;
 	bool _fem_en = false;
