@@ -17,7 +17,14 @@ async function connectedSerial(reply) {
       if (answer !== null) setTimeout(() => rx.enqueue(new TextEncoder().encode(answer)), 5);
     }
   });
-  const port = { open: async () => {}, readable, writable, close: async () => {} };
+  const signals = [];
+  const port = {
+    open: async () => {},
+    setSignals: async (s) => signals.push(s),
+    readable,
+    writable,
+    close: async () => {}
+  };
   const shown = [];
   const terminal = { appendChild: (span) => shown.push(span.textContent) };
   const doc = {
@@ -35,6 +42,7 @@ async function connectedSerial(reply) {
     serial: win.ZephtacoreSerial,
     sent,
     shown,
+    signals,
     push: (text) => rx.enqueue(new TextEncoder().encode(text))
   };
 }
@@ -129,4 +137,40 @@ test("a secret exchange shows only its stand-in, and the terminal listens again 
   push("later\r\n");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(shown.join("").includes("later"));
+});
+
+test("connect asserts DTR when the port supports setSignals", async () => {
+  const { signals } = await connectedSerial(() => null);
+  assert.deepEqual(signals, [{ dataTerminalReady: true }]);
+});
+
+test("sendCommand warns clearly when the node sends no bytes at all", async () => {
+  const { serial, shown } = await connectedSerial(() => null);
+  assert.equal(await serial.sendCommand("zc.info", { noReplyMs: 30 }), true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const out = shown.join("");
+  assert.ok(out.includes("Sin respuesta del nodo"), out);
+  assert.ok(out.includes("modo binario"), out);
+});
+
+test("sendCommand stays quiet about silence once the node sends any byte", async () => {
+  const { serial, shown } = await connectedSerial((cmd) => answer(cmd, "> fw 1.19.0"));
+  assert.equal(await serial.sendCommand("zc.info", { noReplyMs: 40 }), true);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(shown.join("").includes("Sin respuesta del nodo"), false);
+});
+
+test("sendCommandAndWait does not emit the interactive silence warning", async () => {
+  const { serial, shown } = await connectedSerial(() => null);
+  const r = await serial.sendCommandAndWait("zc.info", { timeoutMs: 40, quietMs: 10 });
+  assert.equal(r.timedOut, true);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(shown.join("").includes("Sin respuesta del nodo"), false);
+});
+
+test("sendCommand does not warn on commands that reset or power off the node", async () => {
+  const { serial, shown } = await connectedSerial(() => null);
+  assert.equal(await serial.sendCommand("reboot", { noReplyMs: 30 }), true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(shown.join("").includes("Sin respuesta del nodo"), false);
 });
