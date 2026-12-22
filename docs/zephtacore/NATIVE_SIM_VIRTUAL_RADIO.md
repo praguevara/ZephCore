@@ -66,10 +66,15 @@ Bypassing Zephyr's SPI/SX1262 driver in `zephcore/adapters/radio/` is smaller in
 ## 4. Phased Implementation Plan
 
 1. **Milestone 1 — Clock & Kconfig Gate (`virtual_radio`):**
-   - Add `CONFIG_ZEPHTACORE_VIRTUAL_SX1262` (depends on `BOARD_NATIVE_SIM`), gating off real-time wall-clock forcing in `zephcore/adapters/transport/linux_native_setup.c` and disabling Linux `spidev`/`gpio-v2`.
+   - Done: `CONFIG_ZEPHTACORE_VIRTUAL_SX1262` (depends on `BOARD_NATIVE_SIM`) gates off real-time wall-clock forcing in `zephcore/adapters/transport/linux_native_setup.c`. Draft fragment added at `zephcore/boards/linux_native/meshbench_virtual.conf`.
 2. **Milestone 2 — Local SPI/GPIO Shim (`dlopen`):**
-   - `zephcore/helpers/vsx/VsxLoader.h` implements the POSIX `dlopen` loader (`Library`, ABI 1.3–1.9, all 18 `vsx_*` symbols) and `Chip` byte-SPI wrapper, tested by `ZTC-VSX-004` (live round-trip when `MESHBENCH_RADIO_LIB` is set). Next (on Linux): bind it to Zephyr `spi_driver_api` / GPIO controller DT nodes.
+   - Done: `zephcore/helpers/vsx/VsxLoader.h` (`Library`, ABI 1.3–1.9, all 18 `vsx_*` symbols, `Chip`) verified by `ZTC-VSX-004` against live `libvirtualsx1262.dylib`.
+   - Done: `zephcore/helpers/vsx/VsxBusBridge.h` (`BusBridge` + `loadEnvConfig()`/`parsePort()`) wraps `Chip` + `TcpEngineClient::withChip()` for `BUSY`, `DIO1`, `RESET`, `TXEN`/`RXEN` FEM tracking, and serialized byte-SPI transactions, verified by `ZTC-VSX-006`.
 3. **Milestone 3 — Engine TCP Client & MeshBench `native` Runner:**
-   - `zephcore/helpers/vsx/VsxTcpClient.h` implements the POSIX TCP engine loop (`Frame 0x01`, `Tick 0x02`, `Ack 0x03`, `TxDone 0x04`, `ChannelBusy 0x08`, `RadioStats 0x09`, `Signal 0x0C`, unknown kinds skipped, `settle()` outside the chip mutex), verified by `ZTC-VSX-005` loopback test against `libvirtualsx1262.dylib`. Next (Linux `native_sim`): bind `Library`/`Chip`/`TcpEngineClient` to a Zephyr SPI/GPIO DT node and add a MeshBench `native` preset row.
+   - Done: `zephcore/helpers/vsx/VsxTcpClient.h` (`Frame 0x01`, `Tick 0x02`, `Ack 0x03`, `TxDone 0x04`, `ChannelBusy 0x08`, `RadioStats 0x09`, `Signal 0x0C`, unknown kinds skipped, `settle()` outside the chip mutex), verified by `ZTC-VSX-005` loopback test against `libvirtualsx1262.dylib`.
+   - **Next (on Linux `native_sim`):**
+     1. Add a Zephyr `spi_driver_api` + GPIO controller DT driver shim calling `ztc::vsx::BusBridge` (`zephcore/boards/linux_native/meshbench_virtual.overlay` replacing `spidev`/`gpio-v2`).
+     2. Build `west build -b native_sim zephcore -- -DEXTRA_CONF_FILE="boards/linux_native/meshbench_virtual.conf"` inside Linux/Docker or Ubuntu CI.
+     3. Add a MeshBench `native` runner preset so `native_sim` nodes attach to `MESHBENCH_ENGINE_HOST`/`MESHBENCH_ENGINE_PORT`.
 4. **Milestone 4 — Companion + Repeater Hybrid Topology:**
    - Connect MeshBench `companion` / `repeater` suites across mixed nRF52840 Renode nodes and native-speed Linux `native_sim` repeaters, reusing `TcpCompanionTransport.c` (port `5000` -> `127.0.0.1:<port>` per instance).

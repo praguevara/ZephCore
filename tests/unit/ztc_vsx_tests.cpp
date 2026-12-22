@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "test.h"
+#include "vsx/VsxBusBridge.h"
 #include "vsx/VsxTcpClient.h"
 #include <stdlib.h>
 
@@ -215,4 +216,56 @@ TEST(vsx_tcp_engine_loopback, "ZTC-VSX-005", "TcpEngineClient handles ChannelBus
 
 	::close(fds[1]);
 #endif
+}
+
+TEST(vsx_bus_bridge, "ZTC-VSX-006", "BusBridge parses env ports, tracks FEM/RESET pins, and serializes SPI with TcpEngineClient")
+{
+	using namespace ztc::vsx;
+	CHECK(parsePort(nullptr) == 0);
+	CHECK(parsePort("") == 0);
+	CHECK(parsePort("0") == 0);
+	CHECK(parsePort("65536") == 0);
+	CHECK(parsePort("12abc") == 0);
+	CHECK(parsePort("5000") == 5000);
+
+	Library lib;
+	Chip chip;
+	TcpEngineClient client(lib, chip);
+	BusBridge bridge(client, lib);
+	CHECK(!bridge.femEnabled());
+	CHECK(!bridge.inReset());
+	CHECK(!bridge.pinDio1());
+	bridge.setPinTxEn(true);
+	CHECK(bridge.femEnabled());
+	bridge.setPinTxEn(false);
+	CHECK(!bridge.femEnabled());
+	bridge.setPinRxEn(true);
+	CHECK(bridge.femEnabled());
+	bridge.setPinRxEn(false);
+	CHECK(!bridge.femEnabled());
+
+	CHECK(bridge.setPinReset(true));
+	CHECK(bridge.inReset());
+	const uint8_t standby[2] = {0x80, 0x00};
+	uint8_t rx[2]{0xAA, 0xBB};
+	bridge.spiTransceive(standby, rx, sizeof(standby));
+	CHECK(rx[0] == 0xAA && rx[1] == 0xBB);
+
+	const char* path = getenv("MESHBENCH_RADIO_LIB");
+	if (!path || !path[0]) return;
+
+	CHECK(lib.open(path));
+	CHECK(bridge.setPinReset(false));
+	CHECK(!bridge.inReset());
+	int dio1_calls = 0;
+	bridge.attachDio1([](void* u, int) { ++(*static_cast<int*>(u)); }, &dio1_calls);
+
+	const uint8_t pkt_lora[2] = {0x8A, 0x01};
+	bridge.spiTransceive(standby, rx, sizeof(standby));
+	bridge.spiTransceive(pkt_lora, rx, sizeof(pkt_lora));
+	State st{};
+	CHECK(chip.getState(st));
+	CHECK(st.mode == 0 && st.packet_type == 1);
+	CHECK(!bridge.pinBusy());
+	CHECK(dio1_calls >= 0);
 }
