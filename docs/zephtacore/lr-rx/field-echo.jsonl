@@ -1,0 +1,16 @@
+{"series": 1, "mode": "passive", "seq": 0, "local": [], "peer": [[0, -42, 375]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 1, "mode": "passive", "seq": 1, "local": [], "peer": [[0, -42, 390]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 1, "mode": "passive", "seq": 2, "local": [], "peer": [[0, -42, 327]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 1, "mode": "passive", "seq": 3, "local": [], "peer": [[0, -42, 338]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 2, "mode": "controlled", "seq": 0, "local": [[1, -41, 1133]], "peer": [[0, -42, 728]], "delta": [[1, 1, 0], [1, 1, 0]]}
+{"series": 2, "mode": "controlled", "seq": 1, "local": [[1, -41, 617]], "peer": [[0, -42, 302]], "delta": [[1, 2, 0], [1, 2, 0]]}
+{"series": 2, "mode": "controlled", "seq": 2, "local": [[1, -41, 736]], "peer": [[0, -42, 345]], "delta": [[1, 1, 0], [1, 1, 0]]}
+{"series": 2, "mode": "controlled", "seq": 3, "local": [[1, -41, 653]], "peer": [[0, -42, 372]], "delta": [[1, 1, 0], [1, 1, 0]]}
+{"series": 3, "mode": "passive", "seq": 0, "local": [], "peer": [[0, -42, 391]], "delta": [[1, 1, 0], [0, 2, 0]]}
+{"series": 3, "mode": "passive", "seq": 1, "local": [], "peer": [[0, -42, 407]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 3, "mode": "passive", "seq": 2, "local": [], "peer": [[0, -42, 328]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 3, "mode": "passive", "seq": 3, "local": [], "peer": [[0, -42, 344]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 4, "mode": "reverse", "seq": 0, "local": [], "peer": [[0, -41, 437]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 4, "mode": "reverse", "seq": 1, "local": [], "peer": [[0, -41, 480]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 4, "mode": "reverse", "seq": 2, "local": [], "peer": [[0, -41, 304]], "delta": [[1, 0, 0], [0, 1, 0]]}
+{"series": 4, "mode": "reverse", "seq": 3, "local": [], "peer": [[0, -41, 369]], "delta": [[1, 2, 0], [0, 3, 0]]}

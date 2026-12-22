@@ -46,3 +46,32 @@ ZTC_HIL_ECHO=1 ZTC_HIL_PORT_A=/dev/cu.usbmodem212201 ZTC_HIL_PORT_B=/dev/cu.usbm
 La consola USB de texto `txdiag` devuelve T y 13 enteros. Son el contador de comandos de canal MeshCore, instante de comando, aceptación en cola, inicio de preparación, syncword decimal, SetTx (negativo si falla), IRQ TX_DONE, primer rearme duty, reservado, cantidad de ecos, instante del último, cantidad de escrituras Companion aceptadas e instante de la última. Tiempos en ms desde el arranque. La captura sigue el último texto de grupo sin ámbito con ruta vacía y compara los bytes tras la ruta. Consultar antes de otro envío. En tráfico simultáneo, las marcas de comando y radio pueden corresponder a envíos distintos.
 
 En JSONL, peer confirma el contenido original mediante MAC, tiempo y texto. echo refleja la ventana del host. trace es txdiag. delta contiene variaciones de contadores del M1. paths en echo-paths son tres cantidades (T1000‑E, M1, comunes). En echo-rssi hay dos listas en ese mismo orden de nodos, con saltos, RSSI, SNR y coincidencia en el otro receptor. Los resultados sin original comprobado carecen de comparación de rutas.
+
+## Eco en la candidata limpia, 22 de diciembre de 2026
+
+Companion dual T1000-E d7633c14, M1 de laboratorio, SF7 / BW 62,5 / CR 4/6, 869,618 MHz, +22 dBm. No se reinició la T1000-E. El monitor de larga duración se pausó para usar ambos puertos en exclusiva.
+
+En el minuto del incidente local, sent subió de 5 a 7 y recv de 2051 a 2052. La única entrada adicional coincidió con un incremento de dropped. Entre las muestras de las 09:11:11 y 09:16:12 UTC también subió heard de 662 a 665. flood_rx permanecía en 397 al consultar por USB, el mismo valor que a las 08:51 UTC. Las 19 observaciones del primer mensaje en el analizador compartían el primer salto. No permiten saber cuántas repeticiones eran audibles al lado del emisor. El segundo texto no apareció en el listado Public consultado.
+
+Antes de emitir desde la T1000-E hubo progreso en las cuatro ventanas MTTM de sondas y se verificaron cuatro textos MeshCore directos del M1 por MAC, hora y contenido. Dos ventanas de texto MT dieron aviso y aumento de heard. Después se midió cada envío independiente en un canal temporal, sin cambiar potencia. El par captura tramas crudas sin necesidad de instalar la clave en él.
+
+| Serie | Emisor | Directos en el par | Eco en el emisor | Copias con saltos en el par |
+| --- | --- | --- | --- | --- |
+| 1 | T1000-E | 4/4 | 0/4 | 0/4 |
+| 2 | T1000-E, M1 repite de forma controlada | 4/4 | 4/4 | 0/4 |
+| 3 | T1000-E | 4/4 | 0/4 | 0/4 |
+| 4 | M1 | 4/4 | 0/4 | 0/4 |
+
+[Capturas sin identificadores](field-echo.jsonl). En la serie 3 un paquete tuvo 21 observaciones externas y los otros tres no figuraban en la consulta por hash. En la serie 4 los cuatro tuvieron solo una observación directa cada uno. No asumir independencia del observador local. Las series 1, 3 y 4 fallan deliberadamente la aserción de eco. La serie 2 demuestra recepción inmediata de una copia fuerte, a −41 dBm. No reproduce la sensibilidad ante señales débiles. No permite atribuir los fallos a BLE, a un repetidor concreto ni al cambio de sync.
+
+```sh
+ZTC_HIL_FIELD=1 ZTC_FIELD_SLOT=12 ZTC_ECHO_COUNT=4 \
+  ZTC_HIL_PORT_A=/dev/cu.usbmodem212201 ZTC_HIL_PORT_B=/dev/cu.usbmodem21101 \
+  python -m pytest -sq tests/meshbench/test_channel_echo_hil.py::test_field_echo
+```
+
+Usar solo con banco autorizado. El slot del emisor debe estar libre. ZTC_FIELD_REVERSE=1 intercambia los roles. ZTC_FIELD_REPEAT=1 hace que el par repita el original autenticado. Cada captura dentro de local o peer indica saltos, RSSI, milisegundos desde el comando y, en la salida de consola, hash de paquete para comparar con el analizador. delta informa sent, recv y recv_errors del emisor y del par. La ventana es de seis segundos. El registro USB de la trama no acredita que el cliente BLE la mostrara.
+
+En 90 s de escucha simultánea inmediatamente después, ambos equipos registraron tres recepciones, una entrada heard, dos dropped y ningún flood_rx nuevo. El M1 sumó un error de recepción y la T1000-E ninguno. No se midió la sensibilidad ni se controló la propagación. La falta de ecos también en SX1262 hace insuficiente atribuir el incidente al LR1110.
+
+Desde esta prueba candidate_soak.py incluye flood_rx, direct_rx y flood_tx. Con --send también consulta al M1 antes de cada muestra periódica y añade campos peer_ (vacíos en las submuestras de la tanda activa). Para analizar el CSV, usar los nombres de las columnas. Los contadores son acumulados desde el arranque de cada equipo y las consultas se separan unos milisegundos.

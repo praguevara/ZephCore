@@ -179,3 +179,87 @@ def test_channel_echo():
 			previous = seq
 			time.sleep(max(0, 5 - (time.monotonic() - start)))
 	assert all(results), results
+
+
+def channel_copy(raw, key, stamp, text):
+	"""Authenticate either the original or a repeat, even if the peer missed the original."""
+	if len(raw) < 3 or raw[0] != 0x15:
+		return False
+	width = 1 + (raw[1] >> 6)
+	pos = 2 + width * (raw[1] & 63)
+	return original(raw[:1] + bytes([raw[1] & 0xc0]) + raw[pos:], key, stamp, text)
+
+
+@pytest.mark.skipif(os.getenv("ZTC_HIL_FIELD") != "1", reason="requires dedicated T1000-E and M1")
+def test_field_echo():
+	"""Production Companion. No diagnostic CLI, power change or reboot. Optional controlled peer echo."""
+	count = int(os.getenv("ZTC_ECHO_COUNT", "2"))
+	index = int(os.getenv("ZTC_FIELD_SLOT", "12"))
+	controlled = os.getenv("ZTC_FIELD_REPEAT") == "1"
+	assert 1 <= count <= 12 and 1 <= index < 64
+	key = secrets.token_bytes(16)
+	slot = ("echo" + secrets.token_hex(4)).encode().ljust(32, b"\0") + key
+	results = []
+	with ExitStack() as cleanup:
+		nodes = []
+		for suffix, board in (("A", "T1000-E"), ("B", "ThinkNode M1")):
+			node = Companion(os.environ["ZTC_HIL_PORT_" + suffix])
+			cleanup.callback(node.close)
+			nodes.append(node)
+			assert node.cli("board") == board
+			assert node.cli("get radio") == "> 869.618,62.5,7,6"
+		assert nodes[0].cli("get rxduty") == "> 1" and nodes[0].cli("mt.enable") == "> on"
+		if os.getenv("ZTC_FIELD_REVERSE") == "1":
+			nodes.reverse()
+		tx, peer = nodes
+
+		if controlled:
+			info = peer.command(bytes([1]) + bytes(7), 5)
+			assert len(info) >= 35
+
+		def read_slot():
+			value = tx.command(bytes([31, index]), 18)
+			if len(value) != 49 or value[0] != index:
+				raise ValueError("Invalid channel response")
+			return value[1:]
+
+		def restore():
+			if read_slot() == slot:
+				tx.command(bytes([32, index]) + bytes(48))
+			assert not any(read_slot())
+
+		if any(read_slot()):
+			raise RuntimeError("Test slot occupied")
+		cleanup.callback(restore)
+		tx.command(bytes([32, index]) + slot)
+		if read_slot() != slot:
+			raise RuntimeError("Temporary channel unavailable")
+		for seq in range(count):
+			before = [json.loads(n.cli("stats-packets")) for n in nodes]
+			stamp = struct.pack("<I", int(time.time()))
+			text = b"Echo " + secrets.token_hex(4).encode()
+			start = time.monotonic()
+			tx.command(bytes([3, 0, index]) + stamp + text)
+
+			def listen(n):
+				hits = []
+				for frame in n.frames(6):
+					if frame[0] == 0x88 and channel_copy(frame[3:], key, stamp, text):
+						hits.append([frame[4] & 63, struct.unpack("b", frame[2:3])[0],
+							     round(1000 * (time.monotonic() - start)),
+							     hashlib.sha256(bytes([5]) + frame[5 + (frame[4] & 63) * (1 + (frame[4] >> 6)):]).hexdigest()[:16]])
+						if controlled and n is peer and not hits[-1][0] and len(hits) == 1:
+							width = 1 + (frame[4] >> 6)
+							repeat = frame[3:4] + bytes([frame[4] + 1]) + info[3:3 + width] + frame[5:]
+							peer.command(b"\x41\x01" + repeat)
+				return hits
+
+			with ThreadPoolExecutor(2) as pool:
+				local, remote = pool.map(listen, nodes)
+			delta = []
+			for n, prev in zip(nodes, before):
+				now = json.loads(n.cli("stats-packets"))
+				delta.append([now[k] - prev[k] for k in ("sent", "recv", "recv_errors")])
+			print(json.dumps(dict(seq=seq, local=local, peer=remote, delta=delta)), flush=True)
+			results.append(any(x[0] for x in local) and any(not x[0] for x in remote))
+	assert all(results), results

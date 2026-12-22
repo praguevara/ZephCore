@@ -18,7 +18,8 @@ def snapshot(rx):
     dc = int(ask(rx, "get dc.restarts").split()[-1])
     return dict(uptime=core["uptime_secs"], recv=packet["recv"], sent=packet["sent"],
                 errors=packet["recv_errors"], heard=int(mt["heard"]),
-                dropped=int(mt["dropped"]), restarts=dc)
+                dropped=int(mt["dropped"]), restarts=dc, flood_rx=packet["flood_rx"],
+                direct_rx=packet["direct_rx"], flood_tx=packet["flood_tx"])
 
 
 def progress(before, after):
@@ -62,9 +63,11 @@ def run(args):
         previous = None
         writer = csv.writer(sys.stdout, lineterminator="\n")
 
-        def record(kind="", n="", before=None):
+        def record(kind="", n="", before=None, peer=None):
             nonlocal previous
             current = snapshot(rx)
+            if args.send:
+                current.update({"peer_" + k: peer[k] if peer else "" for k in current.copy()})
             if previous is None:
                 writer.writerow(["utc", *current, "probe", "id", "drop_delta"])
             writer.writerow([time.strftime("%FT%TZ", time.gmtime()), *current.values(),
@@ -77,7 +80,13 @@ def run(args):
 
         start = next_block = time.monotonic()
         while True:
-            record()
+            peer = None
+            if args.send:
+                with serial.Serial(args.send, 115200, timeout=.3, exclusive=True) as ref:
+                    time.sleep(.5)
+                    expect(ref, "board", "ThinkNode M1")
+                    peer = snapshot(ref)
+            record(peer=peer)
             now = time.monotonic()
             if args.send and now >= next_block:
                 expect(rx, "mt.enable", "> on")
