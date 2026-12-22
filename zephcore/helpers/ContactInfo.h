@@ -34,6 +34,7 @@ struct ContactInfo {
   bool isTelemLocAllowed() const { return flags & 0x04; }
   bool isTelemEnvAllowed() const { return flags & 0x08; }
   bool isRemoteCLIAllowed() const { return flags & 0x10; }
+  // ZEPHCORE: from upstream dev 060fd219 (unused anon slots have an all-zero key)
   bool isEmptySlot() const {
     for (int i = 0; i < PUB_KEY_SIZE; i++) {
       if (id.pub_key[i] != 0) return false;

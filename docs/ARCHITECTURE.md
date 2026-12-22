@@ -497,7 +497,7 @@ In explicit-header mode the chip checks the payload CRC only when the received h
 | LR20xx | `crc` of `lr20xx_radio_lora_get_packet_status()` |
 | SX127x | `RegHopChannel` `CrcOnPayload` via `ral_get_lora_rx_pkt_cr_crc()` in the LBM backend's async RX (patch 0022) |
 
-One register or command read per received LoRa frame. GFSK and a CRC-off configuration are unchanged. Evidence and limits: `devdocs/lld/03-radio-contract.md` §15.
+One register or command read per received LoRa frame. GFSK and a CRC-off configuration are unchanged. See [ztc ADR 0049](adr/ztc/0049-rx-drop-frames-with-crc-flag-off.md).
 
 ### 5.2.4 SX1262 AGC lockup fix (register 0x08B5)
 

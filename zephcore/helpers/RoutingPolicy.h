@@ -16,8 +16,7 @@ namespace mesh {
 
 /**
  * An un-scoped flood: ROUTE_TYPE_FLOOD, or a transport flood whose first code
- * is 0 (no Region computes 0; upstream 01f9293b and bd882a2a treat it as
- * un-scoped, for the hop limit too).
+ * is 0 (no Region computes 0; as upstream 01f9293b and bd882a2a).
  */
 inline bool isUnscopedFlood(const Packet *packet)
 {
