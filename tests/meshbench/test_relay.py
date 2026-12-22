@@ -86,6 +86,17 @@ def expect_json(log, key, start=0, timeout=120):
 	pytest.fail(f"{log}: missing complete JSON containing {key!r}")
 
 
+def soak_flood(events, delta):
+	# A periodic direct advert can have the same size as the commanded flood.
+	assert delta["flood_tx"] == 1, delta
+	origins = [e for e in events if e.kind == "tx" and e.from_ == "Alice" and e.detail.startswith("116 bytes,")]
+	assert len(origins) <= 1 + delta["direct_tx"], delta
+	forwarded = {e.message_id for e in events if e.kind == "tx" and e.from_ == "Relay"}
+	floods = [e for e in origins if e.message_id in forwarded]
+	assert len(floods) == 1, (origins, forwarded)
+	return floods[0]
+
+
 def check_route(events, case):
 	# The pinned Alice advert is 116 bytes. Background traffic can also originate here.
 	origin, = [e for e in events if e.kind == "tx" and e.from_ == "Alice"
@@ -480,6 +491,11 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 			else "candidate" if (case in ("collision_recovery", "region_hot_toggle"))
 			else case
 		)
+		if case == "soak":
+			diagnosis = record["diagnosis"][-1]
+			flood = soak_flood(events, diagnosis["nodes"]["Alice"]["delta"])
+			diagnosis["flood_packet"] = flood.packet_id
+			events = [e for e in events if e.message_id == flood.message_id]
 		message = check_route(events, round_case)
 		assert message not in seen
 		seen.add(message)
@@ -507,7 +523,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 		assert (stats["flood_rx"] > 0) == received
 		if name.startswith("Relay"):
 			if case == "soak":
-				assert stats["flood_tx"] >= rounds
+				assert stats["flood_tx"] == rounds
 			elif case == "diamond":
 				assert stats["flood_tx"] <= 1
 			else:

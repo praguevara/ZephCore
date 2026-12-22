@@ -29,6 +29,16 @@ SPEC.loader.exec_module(test_relay)
 
 
 class MeshbenchRelayHelperTests(unittest.TestCase):
+	def test_soak_distinguishes_direct_advert_from_flood(self):
+		def tx(sender, mid):
+			return types.SimpleNamespace(kind="tx", from_=sender, message_id=mid, detail="116 bytes, 508 ms on air")
+		events = [tx("Alice", 1), tx("Relay", 1), tx("Alice", 2)]
+		delta = {"direct_tx": 1, "flood_tx": 1}
+		self.assertIs(test_relay.soak_flood(events, delta), events[0])
+		for invalid in (events[::2], events + [tx("Relay", 2)], events + [events[0]]):
+			with self.assertRaises(AssertionError):
+				test_relay.soak_flood(invalid, delta)
+
 	def test_late_ack_requires_matching_complete_confirmation(self):
 		sent = bytes.fromhex("3e0a0006017146869b94130000")
 		ack = bytes.fromhex("3e0900827146869bd0130000")

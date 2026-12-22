@@ -532,3 +532,9 @@ The test uses the main loop's startup NodeInfo as its readiness event. It reads
 the reboot acknowledgement as text, observes a new boot and NodeInfo, then
 opens the binary session with CMD_RUN_CLI_COMMAND. A text session remains
 text until disconnect or reboot (ZephyrCompanionUSB.cpp, usb_session_begin).
+
+In round nine of the same dev run Alice sent two 116-byte adverts (390750
+and 404910 engine ms). Her counters showed one flood and one direct TX.
+Soak requires one flood per round, identifies its unique forwarded message
+and checks delivery to Bob. The report uses that packet ID. Background
+traffic remains enabled and a lost flood still fails the test.

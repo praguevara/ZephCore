@@ -160,10 +160,17 @@ def _relay_message_metrics(out):
 	delivered_first = {}
 	delivered_count = {}
 	forwarded = 0
+	floods = {}
+	if out.name == "soak" and (out / "diagnosis.json").exists():
+		floods = {d["round"]: d["flood_packet"] for d in json.loads((out / "diagnosis.json").read_text())
+			if "flood_packet" in d}
 	for path in sorted(out.glob("events*.json"), key=lambda p: (len(p.name), p.name)):
 		events = json.loads(path.read_text())
+		flood = floods.get(int(path.stem.split("-")[-1]) if "-" in path.stem else 0)
 		for tx in events:
 			if tx["kind"] != "tx" or tx["from_"] != "Alice" or not tx["detail"].startswith("116 bytes,"):
+				continue
+			if flood is not None and tx["packet_id"] != flood:
 				continue
 			mid = tx["message_id"]
 			sent_ids.append(mid)
