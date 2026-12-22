@@ -166,3 +166,34 @@ python3 candidate_soak.py "$RX" --send "$TX" --seconds 86400 > candidate-day.csv
 ```
 
 El M1 confirma TX de cuatro patrones ZLRA cada media hora. Su forma no corresponde a un texto válido. Con el perfil dual, MtRelayPort::onFrame suma cada patrón recibido a dropped cuando unopened devuelve RX_IGNORED. La señal buscada es el aumento de dropped tras cada emisión y el progreso de recv. No es pérdida RF ni una coincidencia por ID. Otros paquetes descartados podrían enmascarar un fallo. El script registra los deltas y detiene el ensayo ante regresión de contadores o una tanda sin progreso de dropped. Confirmar por separado los silencios, los envíos locales que podrían recuperar RX y los huecos USB. Los reinicios de ciclo por timeout (restarts) son independientes del uptime del equipo.
+
+### Comparación simultánea de dos receptores
+
+Para distinguir copias de mensajes se necesitan dos Companion en el mismo perfil, T1000-E y ThinkNode M1. Reservar ambos puertos sin otro lector USB. Usar Python con pyserial y pytest, desde la raíz. El primer comando solo escucha y pide estadísticas. No manda tráfico por radio, no extrae la cola del móvil y no cambia canales. Alternar con las sondas activas en ventanas separadas.
+
+```sh
+python tests/meshbench/lr_pair_capture.py "$RX" "$TX" 605 > /tmp/paired.jsonl
+python tests/meshbench/lr_pair_report.py /tmp/paired.jsonl
+python -m pytest -q tests/meshbench/test_lr_pair.py
+```
+
+- El registro guarda huellas de 64 bits, metadatos de recepción y contadores. El último salto flood se seudonimiza por sesión. Mantener el JSONL local. Las huellas se pueden relacionar con tráfico público.
+- El informe compara el intervalo común entre muestras completas. Empareja una sola vez cada trama con los mismos bytes y un margen de 250 ms según el reloj USB del host. La latencia USB no mide el tiempo en el aire. Un registro tardío puede quedar sin pareja. Revisar los extremos y el desfase antes de atribuir una ausencia a RF.
+- Para texto de grupo (tipo 5), la huella de tipo y carga sin ruta agrupa copias por distintos caminos. No autentica el mensaje ni confirma entrega a la aplicación. Para otros tipos solo compara cargas. `only` cuenta copias sin pareja y `exclusive_group_text` cuenta cargas de texto ausentes por completo del otro registro.
+- Contrastar `logged` con los incrementos de `flood_rx + direct_rx`. Si `mc_gap` difiere de cero, investigar primero cobertura del USB, límites temporales y descartes de parseo. Dispatcher::checkRecv emite 0x88 antes del parseo de MeshCore y después del filtro de tramas ajenas. También existen ecos sintéticos de textos MT propios. Separar los intervalos con TX local.
+- `heard` y `dropped` son contadores de MtRelayPort. No hay identificadores de todo el tráfico MT en 0x88. `recv_errors` incluye errores de radio y desbordamiento de la cola RX. `peer_interval_*` resume el intervalo de muestreo del otro receptor, no el estado de una trama concreta. Se necesitan IRQ con marcas temporales para separar colisión, cabecera, ventana de sueño y desbordamiento.
+
+#### Primer corte pasivo, 22 de diciembre de 2026
+
+De 12:09:44 a 12:19:48 CET, mismo arranque, sin TX de ninguno de los dos. En esta primera versión el reloj de muestreo se desplazaba ligeramente en cada ciclo. Para cerrar los contadores del M1 se usó la primera lectura del monitor a las 12:19:50, anterior a las sondas y unos 2,3 s posterior a la última lectura de la T1000-E. El capturador actual usa plazos absolutos compartidos.
+
+| Incremento | T1000-E | M1 |
+| --- | ---: | ---: |
+| recv | 54 | 61 |
+| flood_rx / 0x88 | 23 / 23 | 23 / 23 |
+| direct_rx | 0 | 0 |
+| heard | 7 | 10 |
+| dropped | 24 | 28 |
+| recv_errors | 5 | 2 |
+
+Las 23 huellas completas coincidieron una a una, 18 de tipo 5. Desfase absoluto mediano de 5,51 ms. Mediana de la diferencia de RSSI reportado T1000-E menos M1 de +15 dB. No se calibraron los receptores. En los minutos sexto y séptimo la diferencia conjunta fue de cinco recepciones (dos heard y tres dropped), con cuatro errores de la T1000-E y ninguno del M1. La asociación temporal no permite asignar un error a una trama. En esos minutos los flood fueron 2 y 2 en total. No se identifica una pérdida de texto de grupo en esta muestra. No hay huellas de la franja anterior ni un registro por trama de Meshtastic.
