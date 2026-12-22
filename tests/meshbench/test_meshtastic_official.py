@@ -179,6 +179,10 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					for index, name in enumerate(ports):
 						client = TCPInterface(hostname="127.0.0.1", portNumber=ports[name], timeout=120)
 						node = client.localNode
+						if case == "relay":
+							# Only the candidate forwards in this topology.
+							node.localConfig.device.role = config_pb2.Config.DeviceConfig.CLIENT_MUTE
+							node.writeConfig("device")
 						node.localConfig.security.private_key = bytes([index + 1]) * 32
 						node.writeConfig("security")
 						node.channels[0].settings.psk = PSK
@@ -197,6 +201,8 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					for name in ports:
 						api[name] = TCPInterface(hostname="127.0.0.1", portNumber=ports[name], timeout=120)
 						assert api[name].localNode.localConfig.lora.region == config_pb2.Config.LoRaConfig.RegionCode.EU_868
+						if case == "relay":
+							assert api[name].localNode.localConfig.device.role == config_pb2.Config.DeviceConfig.CLIENT_MUTE
 					num = {name: api[name].myInfo.my_node_num for name in ports}
 					if case == "hop_limit_zero":
 						start = wb.sim.state().now_ms

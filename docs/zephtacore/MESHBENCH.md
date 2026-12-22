@@ -550,3 +550,13 @@ discovery (BaseChatMesh::onPeerPathRecv). Both interop cases require a new
 PUSH_CODE_PATH_UPDATED (129) on Bob before the return message. For channel
 echo the two 37-byte test texts are matched by TX packet ID to Relay RX.
 Bob also sent an 88-byte NodeInfo in that window (packets 6 and 7).
+
+[Run 51176026399](https://github.com/xejarque/ZephtaCore/actions/runs/51176026399)
+lost the ping when MtB rebroadcast the repeater's startup NodeInfo (radio ID
+0x7f775a7c). MtB keyed at 36750 ms and the ping ended at 36753 ms.
+The isolated Meshtastic relay scenario provisions both official endpoints as
+CLIENT_MUTE and checks the role after boot. They still send and receive texts
+and exchange NodeInfo, but only the candidate repeats. The dual-protocol
+scenario retains default clients. The same run's collision recovery probe
+overlapped Bob's 127-byte startup advert at 105910 ms. Start the two-sender
+test after all three startup adverts finish. Both test rounds still run.

@@ -426,6 +426,21 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 	else:
 		for line in ("set repeat on", "region allowf *", "region save"):
 			command("Relay", line, "-> OK")
+	if case == "collision_recovery":
+		# All official nodes start with a local advert under their pre-provisioning name.
+		pending = {"Alice", "Alice2", "Bob"}
+		deadline = time.monotonic() + 240
+		while pending:
+			now = wb.sim.state().now_ms
+			for event in wb.events.recent(200):
+				if event.kind != "tx" or not event.detail.startswith("127 bytes,"):
+					continue
+				if event.at_ms + int(event.detail.split(", ")[1].split()[0]) <= now:
+					pending.discard(event.from_)
+			if pending and time.monotonic() >= deadline:
+				pytest.fail(f"Missing startup adverts from {sorted(pending)}")
+			if pending:
+				time.sleep(0.25)
 	rounds = 10 if case == "soak" else 3 if case == "region_hot_toggle" else 2 if case in ("route_recovery", "collision_recovery") else 1
 	clock_node = "Relay" if case == "official" else "Relay2" if case == "mixed_chain" else None
 	seen = set()
