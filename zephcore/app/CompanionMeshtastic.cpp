@@ -760,6 +760,8 @@ void CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t re
 		return;
 	}
 	m.mtAdoptContact(*c, from);  /* one the app restored has no node number yet */
+	c->lastmod = m.getRTCClock()->getCurrentTime();
+	m.markContactsDirty(false);
 	char line[MAX_TEXT_LEN + 1];
 
 	if (len > sizeof(line) - 1) {
@@ -973,6 +975,10 @@ bool CompanionMesh::mtSendDirectText(const ContactInfo &contact, uint32_t timest
 		sent = _mtport.send(frame, n);
 		if (sent) {
 			if (retry_id == 0) {
+				if (auto *used = lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE)) {
+					used->lastmod = getRTCClock()->getCurrentTime();
+					markContactsDirty(false);
+				}
 				addPendingAck(h.id, mtContactIndex(contact));
 				mtNoteDirect(node, timestamp, h.id);
 			}

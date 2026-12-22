@@ -725,6 +725,12 @@ Handles the binary BLE protocol with ~50 command opcodes. Key features:
   `CompanionMesh::setOffgridMode()`: on = nearest off-grid frequency, the one left kept in `zc.og_home`; off = back
   to it. BW, SF, CR and TX power are never touched
 
+#### Companion contact storage
+
+The companion caches 16 peer secrets by public key by default. Changing the local identity invalidates the cache (ztc ADR 0050).
+
+With overwrite disabled, a new MeshCore contact can replace the least recently active eligible Meshtastic contact. A new Meshtastic node cannot rotate the full table. With overwrite enabled both use this priority before the normal fallback. Favourites, anonymous slots and recently heard services retain their protections (ztc ADR 0051).
+
 ### 6.2.1 V-Contact (Loopback Admin Contact)
 
 ZephCore-only feature (no Arduino equivalent). The companion synthesizes a CHAT
@@ -949,8 +955,6 @@ server roles. No UI: at boot the LEDs are driven off and a display is blanked (`
 `oled_sleep()` without the display UI), as a server leaves them after its auto-off. Host tests: `UNIT-KISS-*`
 (`tests/unit/kiss_modem_tests.cpp`). Not released from `zephcore.yml`; the release workflow compiles it for rak4631
 and xiao_esp32c3. Build with `boards/common/kiss_modem.conf`.
-
-The companion caches 16 peer secrets by public key by default. Changing the local identity invalidates the cache (ztc ADR 0050).
 
 ### 6.6 CommonCLI Commands
 

@@ -653,7 +653,7 @@ public:
 	/* The joystick UI clears a stale out_path_len on its fallback flood. */
 	void markContactsDirtyPublic() { markContactsDirty(); }
 	/* ZTC: such a contact has no MeshCore path: its path field holds its key (MtContactKey.h). */
-	bool isMeshtasticContact(const ContactInfo &c)
+	bool isMeshtasticContact(const ContactInfo &c) override
 	{
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 		uint32_t node;

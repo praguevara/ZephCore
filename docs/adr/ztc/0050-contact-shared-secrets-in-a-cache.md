@@ -1,6 +1,6 @@
 # ADR 0050 — Contact shared secrets live in a small cache
 
-Status: accepted (2026-12-03).
+Status: accepted.
 
 ## Context
 
@@ -12,7 +12,7 @@ contact's public key, and is never stored in `contacts3` or sent anywhere.
 ## Decision
 
 - `helpers/SharedSecretCache` keeps the secrets of the last `CONFIG_ZEPHCORE_SECRET_CACHE_SIZE` peers (default
-  16, 64 B each), keyed by the peer's public key, least recently used replaced. A miss computes X25519 as before.
+  16, 68 B each), keyed by the peer's public key, least recently used replaced. A miss computes X25519 as before.
 - `ContactInfo::getSharedSecret` asks the cache; `shared_secret` and `shared_secret_valid` leave the struct, so a
   slot is 152 B. The places that cleared the flag no longer need to: an entry is keyed by the key it was computed
   for.

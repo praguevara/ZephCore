@@ -88,7 +88,26 @@ ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
   int max_slots = transient_only ? (MAX_CONTACTS + MAX_ANON_CONTACTS) : MAX_CONTACTS;
   if (num_contacts < max_slots) {
     return &contacts[num_contacts++];
-  } else if (transient_only || shouldOverwriteWhenFull()) {
+  }
+  // ZEPHCORE: ZTC prefer the oldest eligible bridge contact (ztc ADR 0051).
+  if (!transient_only) {
+    const uint32_t now = getRTCClock()->getCurrentTime();
+    int victim = -1;
+    for (int i = 0; i < num_contacts; i++) {
+      const auto& c = contacts[i];
+      if (c.type == ADV_TYPE_CHAT && c.sync_since && !c.isFav() &&
+          (victim < 0 || c.lastmod < contacts[victim].lastmod) &&
+          !bbs::recentlyHeard(c, now) && isMeshtasticContact(c)) {
+        victim = i;
+      }
+    }
+    if (victim >= 0) {
+      onContactOverwrite(contacts[victim].id.pub_key);
+      return &contacts[victim];
+    }
+  }
+  // ZEPHCORE: end
+  if (transient_only || shouldOverwriteWhenFull()) {
     const uint32_t now = getRTCClock()->getCurrentTime();  // ZEPHCORE: ZTC
     int oldest_idx = -1;
     uint32_t oldest_lastmod = 0xFFFFFFFF;
@@ -956,6 +975,9 @@ ContactInfo* BaseChatMesh::lookupContactByPubKey(const uint8_t* pub_key, int pre
 }
 
 bool BaseChatMesh::addContact(const ContactInfo& contact) {
+  // ZEPHCORE: ZTC a new bridge node cannot rotate a full table with overwrite off.
+  if (num_contacts >= MAX_CONTACTS && contact.type == ADV_TYPE_CHAT &&
+      !shouldOverwriteWhenFull() && isMeshtasticContact(contact)) return false;
   ContactInfo* dest = allocateContactSlot(contact.type == ADV_TYPE_NONE);
   if (dest) {
     *dest = contact;

@@ -78,6 +78,8 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/include/mesh/Dispatcher.h` & `src/Dispatcher.cpp` | `sendForeign()`, `ForeignTail`, `onRecvForeign()`, `recontendForeign()`, `TxStall`, `3ec66041` wake guard, `ROLE-1`, `RADIO-4` and duty-budget classification for locally originated BBS sync | `TxStall.h`, `ForeignTail.h`, `Mesh` |
 | `zephcore/include/mesh/Mesh.h` & `src/Mesh.cpp` | `originFloodDelay()`, `relayForeign()`, `moveForeignWindow()`, secondary virtual identity hooks (by slot: virtual room, BBS), `MESH-13` (`n < 63`) | `helpers/meshtastic/*`, `VirtualRoom.h` |
 | `zephcore/include/mesh/Utils.h` & `src/Utils.cpp` | Exposes the existing PSA HMAC for authenticated BBS sync frames | `RepeaterBbsSync.cpp` |
+| `zephcore/helpers/CommonCLI.cpp` | On-demand factory values (#41) | Upstream PR candidate |
+| `zephcore/helpers/ContactInfo.h`, `BaseChatMesh.{h,cpp}`, `app/CompanionMesh.{h,cpp}`, `adapters/datastore/ZephyrDataStore.cpp` | Cache shared secrets and prefer eligible MT contacts on replacement | `helpers/SharedSecretCache.cpp`, ztc ADRs 0050 and 0051 |
 | `zephcore/helpers/BaseChatMesh.cpp` | Protect recently heard room and BBS contacts during replacement | `helpers/bbs/BbsContact.h` |
 | `zephcore/src/main_companion.cpp`, `zephcore/app/RepeaterMesh.h` | Shared Public key, BBS summary, offline maintenance and OTA exclusion | `helpers/PublicChannel.h`, `helpers/bbs/BbsAnnouncements.h` |
 | `zephcore/helpers/RegionMap.cpp` & `BaseChatMesh.cpp` | `MESH-4` (`MAX_REGION_ENTRIES`) & `MESH-9` (`_pendingLoopback`) bounds fixes | Upstream PR candidate |
@@ -111,8 +113,6 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 *(Sidecars in `zephcore/app/`: `MtRelayPort.{h,cpp}`, `RepeaterMeshtastic.cpp`, `RepeaterRoom.cpp`, `RepeaterBbs.cpp`, `RepeaterBbsSync.cpp`, `RepeaterBbsFeeds.cpp`, `CompanionMeshtastic.cpp`, `CompanionBbsModem.cpp`.)*
 
 ---
-
-| `zephcore/helpers/CommonCLI.cpp` | On-demand factory values (#41) | Upstream PR candidate |
 
 ## 3. Upstream PR Backlog (`liquidraver/ZephCore`)
 

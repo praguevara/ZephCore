@@ -118,6 +118,8 @@ protected:
   virtual bool isAutoAddEnabled() const { return true; }
   virtual bool shouldAutoAddContactType(uint8_t type) const { return true; }
   virtual void onContactsFull() {};
+  // ZEPHCORE: ZTC bridge contacts yield to MeshCore on a full table.
+  virtual bool isMeshtasticContact(const ContactInfo&) { return false; }
   virtual bool shouldOverwriteWhenFull() const { return false; }
   virtual uint8_t getAutoAddMaxHops() const { return 0; }  // 0 = no limit, 1 = direct (0 hops), N = up to N-1 hops
   virtual void onContactOverwrite(const uint8_t* pub_key) {};

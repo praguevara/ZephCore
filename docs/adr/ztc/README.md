@@ -39,3 +39,4 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0048](0048-repeater-advert-intervals.md) | Repeater advert defaults: zero-hop every 3 h, flood every 24 h, ±10 % jitter |
 | [0049](0049-rx-drop-frames-with-crc-flag-off.md) | Reject payloads with the CRC flag off when CRC is required |
 | [0050](0050-contact-shared-secrets-in-a-cache.md) | Cache shared secrets by peer key |
+| [0051](0051-full-contact-table.md) | Make room for MeshCore contacts on a full bridge |
