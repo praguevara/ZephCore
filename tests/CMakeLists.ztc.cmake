@@ -46,6 +46,7 @@ target_sources(zephcore_unit PRIVATE
   unit/ztc_timesync_tests.cpp
   unit/ztc_bbs_tests.cpp
   unit/ztc_advert_default_tests.cpp
+  unit/ztc_vsx_tests.cpp
   ${PRODUCTION}/helpers/cli_parse.cpp
   ${PRODUCTION}/helpers/meshtastic/MtWire.cpp
   ${PRODUCTION}/helpers/meshtastic/MtBridge.cpp

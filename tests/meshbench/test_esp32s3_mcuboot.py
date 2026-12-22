@@ -144,12 +144,16 @@ def test_mcuboot_overwrite_preserves_bbs_nvs_lfs(tmp_path):
 	"ZTC_LAB" not in os.environ or "ZTC_ESP32S3_BUILD" not in os.environ,
 	reason="requires ZTC_LAB and sysbuild Heltec V4.3 build dir (ZTC_ESP32S3_BUILD)",
 )
-@pytest.mark.parametrize("kind", ["corrupt", "truncated"])
+@pytest.mark.parametrize("kind", ["corrupt", "truncated", "bad_header"])
 def test_mcuboot_rejects_invalid_slot1_preserves_slot0_and_data(kind, tmp_path):
 	qemu, mcuboot, app = _load_images()
 	if kind == "corrupt":
 		bad = bytearray(app)
 		bad[0x1000] ^= 0xFF
+		slot1 = bytes(bad)
+	elif kind == "bad_header":
+		bad = bytearray(app)
+		bad[0:4] = b"\x00\x00\x00\x00"
 		slot1 = bytes(bad)
 	else:
 		slot1 = app[:len(app) // 2]

@@ -195,3 +195,12 @@ config ZEPHCORE_BATTERY_WAKE
 	  above `battery-wake-mv` in `zephyr,user`, the lowest voltage measured
 	  to wake that board. Every role then runs auto-shutdown, with its
 	  threshold capped 300 mV below that voltage.
+
+config ZEPHTACORE_VIRTUAL_SX1262
+	bool "Virtual SX1262 radio bridge for native_sim"
+	depends on BOARD_NATIVE_SIM
+	default n
+	help
+	  Zephtacore: disables forcing native_sim into real-time wall-clock
+	  mode so an external MeshBench RF engine can step simulation ticks
+	  against libvirtualsx1262 (docs/zephtacore/NATIVE_SIM_VIRTUAL_RADIO.md).

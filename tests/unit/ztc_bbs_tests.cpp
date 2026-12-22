@@ -4591,3 +4591,15 @@ TEST(bbs_repair_io_fault, "ZTC-BBS-PAGE-002", "A read error in a committed board
 	CHECK(store.repair(&b, bbs::LANG_EN, verified, repaired));
 	CHECK(verified == 2 && repaired == 0);
 }
+
+TEST(bbs_sync_turn_alternation, "ZTC-BBS-SYNC-013", "Replies and in-progress pulls alternate turns when both are ready")
+{
+	using bbs::sync::preferReply;
+	CHECK(!preferReply(false, false, false));
+	CHECK(!preferReply(false, true, false));
+	CHECK(!preferReply(false, true, true));
+	CHECK(preferReply(true, false, false));
+	CHECK(preferReply(true, false, true));
+	CHECK(preferReply(true, true, false));
+	CHECK(!preferReply(true, true, true));
+}

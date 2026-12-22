@@ -60,8 +60,12 @@ def check_relayed(events, source, dest):
 
 @pytest.mark.skipif("ZTC_LAB" not in os.environ or "ZTC_MT_OFFICIAL_UF2" not in os.environ,
 	reason="requires prepared MeshBench lab and official Meshtastic UF2")
-@pytest.mark.parametrize("case", ["pair", pytest.param("relay",
-	marks=pytest.mark.skipif("ZTC_UF2" not in os.environ, reason="requires candidate repeater UF2"))])
+@pytest.mark.parametrize("case", [
+	"pair",
+	pytest.param("relay", marks=pytest.mark.skipif("ZTC_UF2" not in os.environ, reason="requires candidate repeater UF2")),
+	pytest.param("hop_limit_zero", marks=pytest.mark.skipif("ZTC_UF2" not in os.environ, reason="requires candidate repeater UF2")),
+	pytest.param("dual_protocol", marks=pytest.mark.skipif("ZTC_UF2" not in os.environ, reason="requires candidate repeater UF2")),
+])
 def test_meshtastic_official(case, monkeypatch, tmp_path):
 	pytest.importorskip("meshtastic")
 	from meshbench import Board, Workbench
@@ -72,7 +76,8 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 	lab = Path(os.environ["ZTC_LAB"]).resolve()
 	image = Path(os.environ["ZTC_MT_OFFICIAL_UF2"]).resolve()
 	assert hashlib.sha256(image.read_bytes()).hexdigest() == UF2_SHA256
-	relay = case == "relay"
+	relay = case in ("relay", "hop_limit_zero", "dual_protocol")
+	dual = case == "dual_protocol"
 	if sys.platform == "linux":
 		bin_dir = lab / "meshbench"
 		binary = bin_dir / "meshbench"
@@ -84,7 +89,13 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 		binary = bin_dir / "meshbench-bin"
 		emulator = bin_dir / "renode"
 		cache = tmp_path / "home/Library/Caches/meshbench"
-	out = lab / "results" / ("mt_official_relay" if relay else "mt_official")
+	out_name = {
+		"pair": "mt_official",
+		"relay": "mt_official_relay",
+		"hop_limit_zero": "mt_official_hop_zero",
+		"dual_protocol": "mt_official_dual_protocol",
+	}[case]
+	out = lab / "results" / out_name
 	out.mkdir(parents=True, exist_ok=True)
 	for old in out.glob("*"):
 		old.unlink()
@@ -125,7 +136,17 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 						peer = wb.nodes.place("Relay", board=Board.RAK_4631, lat=56.19, lon=-3.17)
 						peer.set_firmware(wb.firmware.import_(str(candidate), "repeater", board=Board.RAK_4631,
 							label="candidate", dialect="none"), apply=False)
-						links = (("MtA", "MtB", 200), ("MtA", "Relay", 95), ("MtB", "Relay", 95))
+						links = [("MtA", "MtB", 200), ("MtA", "Relay", 95), ("MtB", "Relay", 95)]
+						if dual:
+							mc_image = lab / "official.uf2"
+							mc_build = wb.firmware.import_(str(mc_image), "repeater", board=Board.RAK_4631,
+								label="mc-official", dialect="none")
+							mc_alice = wb.nodes.place("Alice", board=Board.RAK_4631, lat=56.20, lon=-3.18)
+							mc_bob = wb.nodes.place("Bob", board=Board.RAK_4631, lat=56.20, lon=-3.16)
+							mc_alice.set_firmware(mc_build, apply=False)
+							mc_bob.set_firmware(mc_build, apply=False)
+							links += [("Alice", "Bob", 200), ("Alice", "Relay", 95), ("Bob", "Relay", 95),
+								("MtA", "Alice", 200), ("MtA", "Bob", 200), ("MtB", "Alice", 200), ("MtB", "Bob", 200)]
 					else:
 						links = (("MtA", "MtB", 95),)
 					for a, b, loss in links:
@@ -135,6 +156,21 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					if relay:
 						verify_flash(nodes / "Relay", candidate)
 						wait("Relay banner", lambda: b"=== ZephCore Repeater ===" in console("Relay"))
+					if dual:
+						for mc_name, mc_peer in (("Alice", mc_alice), ("Bob", mc_bob)):
+							verify_flash(nodes / mc_name, mc_image)
+							wait(f"{mc_name} banner", lambda n=mc_name: b"Repeater ID:" in console(n))
+							for line, reply in (("set radio 869.618,62.5,7,6", b"OK - reboot to apply"),):
+								mark = len(console(mc_name))
+								mc_peer.console.send(line)
+								wait(f"{mc_name} {line}", lambda n=mc_name, m=mark, r=reply: r in console(n)[m:], 60)
+							mark = len(console(mc_name))
+							mc_peer.console.send("reboot")
+							wait(f"{mc_name} reboot", lambda n=mc_name, m=mark: b"Repeater ID:" in console(n)[m:], 120)
+							for line, reply in ((f"set name {mc_name}", b"-> OK"), ("time 1788220800", b"OK - clock set")):
+								mark = len(console(mc_name))
+								mc_peer.console.send(line)
+								wait(f"{mc_name} {line}", lambda n=mc_name, m=mark, r=reply: r in console(n)[m:], 60)
 					for name in ports:
 						verify_flash(nodes / name, image)
 						wait(f"{name} radio", lambda: b"SX1262 init success" in console(name))
@@ -162,15 +198,51 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 						api[name] = TCPInterface(hostname="127.0.0.1", portNumber=ports[name], timeout=120)
 						assert api[name].localNode.localConfig.lora.region == config_pb2.Config.LoRaConfig.RegionCode.EU_868
 					num = {name: api[name].myInfo.my_node_num for name in ports}
-					for source, dest, text in (("MtA", "MtB", "ztc-mt-ping"), ("MtB", "MtA", "ztc-mt-pong")):
+					if case == "hop_limit_zero":
 						start = wb.sim.state().now_ms
-						# As the official apps send a channel text: with want_ack, so the sender repeats it
-						# until it hears it relayed.
-						api[source].sendText(text, wantAck=True)
-						wait(f"{text} at {dest}", lambda: any(t["port"] == ports[dest] and t["text"] == text
-							and t["from"] == num[source] for t in texts))
-						if relay:
-							check_relayed([e for e in wb.events.recent(200) if e.at_ms >= start], source, dest)
+						api["MtA"].sendText("ztc-mt-hop0", wantAck=False, hopLimit=0)
+						wait("MtA hop0 tx", lambda: any(e.at_ms >= start and e.kind == "tx" and e.from_ == "MtA"
+							for e in wb.events.recent(200)), 60)
+						tx_ev = next(e for e in wb.events.recent(200) if e.at_ms >= start and e.kind == "tx" and e.from_ == "MtA")
+						size = tx_ev.detail.split(",")[0]
+						wb.sim.wait_until(timedelta(milliseconds=tx_ev.at_ms + 15000), timeout=timedelta(minutes=2))
+						ev = [e for e in wb.events.recent(200) if e.at_ms >= tx_ev.at_ms]
+						assert not any(e.kind == "tx" and e.from_ == "Relay" and e.detail.startswith(size + ",") for e in ev), \
+							f"Relay forwarded hop_limit=0 frame: {ev}"
+						assert not any(t["port"] == ports["MtB"] and t["text"] == "ztc-mt-hop0" for t in texts), \
+							f"MtB unexpectedly received hop_limit=0 text: {texts}"
+					else:
+						if dual:
+							# Wait past autonomous startup NodeInfo so both protocols share a quiet channel.
+							if wb.sim.state().now_ms < 52000:
+								wb.sim.wait_until(timedelta(seconds=52), timeout=timedelta(minutes=2))
+							mc_start = wb.sim.state().now_ms
+							mark = len(console("Alice"))
+							mc_alice.console.send("advert")
+							wait("Alice advert", lambda: b"OK - Advert sent" in console("Alice")[mark:], 60)
+						mt_directions = (("MtA", "MtB", "ztc-mt-ping"),) if dual else (("MtA", "MtB", "ztc-mt-ping"), ("MtB", "MtA", "ztc-mt-pong"))
+						for source, dest, text in mt_directions:
+							start = wb.sim.state().now_ms
+							# As the official apps send a channel text: with want_ack, so the sender repeats it
+							# until it hears it relayed.
+							api[source].sendText(text, wantAck=True)
+							wait(f"{text} at {dest}", lambda: any(t["port"] == ports[dest] and t["text"] == text
+								and t["from"] == num[source] for t in texts))
+							if relay:
+								check_relayed([e for e in wb.events.recent(200) if e.at_ms >= start], source, dest)
+						if dual:
+							def mc_relayed():
+								ev = [e for e in wb.events.recent(400) if e.at_ms >= mc_start]
+								origins = [e for e in ev if e.kind == "tx" and e.from_ == "Alice" and e.detail.startswith("116 bytes,")]
+								if not origins:
+									return False
+								mid = origins[0].message_id
+								r_tx = [e for e in ev if e.kind == "tx" and e.from_ == "Relay" and e.message_id == mid]
+								b_rx = [e for e in ev if e.kind == "rx" and e.to == "Bob" and e.message_id == mid]
+								return bool(r_tx and b_rx)
+							wait("Alice->Bob MeshCore advert through shared Relay", mc_relayed, 120)
+							ev = [e for e in wb.events.recent(400) if e.at_ms >= mc_start]
+							assert not any(e.kind == "rx" and e.from_ == "Alice" and e.to == "Bob" for e in ev)
 					if relay:
 						relay_log = nodes / "Relay" / "console.log"
 						mark = len(relay_log.read_text(errors="replace"))
@@ -178,7 +250,10 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 						stats = expect_json(relay_log, '"recv_errors"', mark, timeout=30)
 						(out / "relay-stats.json").write_text(json.dumps(stats, indent=2))
 						# The driver counts every completed transmit, the two relayed texts included.
-						assert stats["sent"] >= 2
+						if case == "hop_limit_zero":
+							assert stats["recv_errors"] == 0
+						else:
+							assert stats["sent"] >= 2
 				finally:
 					(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(500)], indent=2))
 	finally:

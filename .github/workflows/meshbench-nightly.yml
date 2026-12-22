@@ -1,0 +1,37 @@
+# Nightly MeshBench validation workflow (R4/R9).
+# Runs without soak by default (soak round 4 collides with Bob's periodic advert).
+name: meshbench nightly
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag to validate
+        type: string
+        default: dev
+      soak:
+        description: Run ten consecutive adverts on one boot
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  trigger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch full MeshBench suite via tests.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || 'dev' }}
+          SOAK: ${{ inputs.soak || 'false' }}
+        run: |
+          gh workflow run tests.yml \
+            --repo "${{ github.repository }}" \
+            --ref "$REF" \
+            -f "soak=$SOAK"

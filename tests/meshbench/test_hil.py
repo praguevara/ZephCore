@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from test_relay import extract_json_object
+
 
 needs_hil = pytest.mark.skipif(
 	"ZTC_HIL_PORT_A" not in os.environ,
@@ -34,12 +36,19 @@ def _send_cli(port, command, expect_substr, timeout_s=5.0):
 	pytest.fail(f"{command!r} missing {expect_substr!r} in serial output: {buf!r}")
 
 
-def _stats_packets(port):
-	out = _send_cli(port, "stats-packets", '"flood_rx"')
-	for line in out.splitlines():
-		if "{" in line and '"flood_rx"' in line:
-			return json.loads(line[line.index("{"):])
-	pytest.fail(f"Could not parse stats-packets JSON from: {out!r}")
+def _stats_packets(port, timeout_s=5.0):
+	port.reset_input_buffer()
+	port.write(b"stats-packets\n")
+	deadline = time.monotonic() + timeout_s
+	buf = ""
+	while time.monotonic() < deadline:
+		chunk = port.read(port.in_waiting or 1).decode("utf-8", errors="replace")
+		if chunk:
+			buf += chunk
+			data = extract_json_object(buf, '"flood_rx"')
+			if data is not None:
+				return data
+	pytest.fail(f"Could not parse complete stats-packets JSON from: {buf!r}")
 
 
 @needs_hil
