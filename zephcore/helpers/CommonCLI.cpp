@@ -4,6 +4,7 @@
  */
 
 #include "CommonCLI.h"
+#include "CliDefault.h"  /* ZTC */
 #include "cli_parse.h"  /* ZTC */
 #include "battery_curve.h"
 #include "led_gate.h"
@@ -78,15 +79,6 @@ static void gpsGuardReference(const NodePrefs* p) {
 #else
 	ARG_UNUSED(p);
 #endif
-}
-
-/* ZTC: keep factory values in sync with boot without a permanent NodePrefs copy. */
-template <typename T>
-static __attribute__((noinline)) T cliDefault(T NodePrefs::*field)
-{
-	NodePrefs defaults;
-	initNodePrefs(&defaults);
-	return defaults.*field;
 }
 
 /* ---- leds.radio / leds.hb mode names ----------------------------------- */

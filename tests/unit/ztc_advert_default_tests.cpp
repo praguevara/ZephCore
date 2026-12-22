@@ -3,6 +3,7 @@
 #include "test.h"
 #include "PrefsJson.h"
 #include <AdvertJitter.h>
+#include <CliDefault.h>
 
 #include <algorithm>
 #include <cstring>
@@ -79,4 +80,14 @@ TEST(advert_jitter, "ZTC-ADVERT-004", "The next advert falls within 10 % of the 
     // The longest interval still fits futureMillis(int).
     rng.word = 2u * (a_week / 10u);
     CHECK(ztc::advertDelayMs(a_week, rng) == 665280000u);
+}
+
+TEST(cli_factory_fields, "ZTC-CLI-001", "Individual CLI resets use the same signed, numeric and role defaults as boot")
+{
+	const NodePrefs p = repeaterDefaults();
+	CHECK(cliDefault(&NodePrefs::tx_power_dbm) == p.tx_power_dbm);
+	CHECK(cliDefault(&NodePrefs::freq) == p.freq);
+	CHECK(cliDefault(&NodePrefs::node_lat) == p.node_lat);
+	CHECK(cliDefault(&NodePrefs::advert_interval) == p.advert_interval);
+	CHECK(cliDefault(&NodePrefs::flood_advert_interval) == p.flood_advert_interval);
 }
