@@ -80,19 +80,13 @@ static void gpsGuardReference(const NodePrefs* p) {
 #endif
 }
 
-/* The defaults are read out of initNodePrefs() itself rather than restated as
- * constants here, so `set <x> default` cannot drift from what a factory-fresh
- * node actually boots with.  File-scope statics (not a function-local one) to
- * avoid emitting a __cxa_guard for the lazy init. */
-static NodePrefs s_cli_defaults;
-static bool s_cli_defaults_ready = false;
-
-static const NodePrefs* cliDefaults() {
-	if (!s_cli_defaults_ready) {
-		initNodePrefs(&s_cli_defaults);
-		s_cli_defaults_ready = true;
-	}
-	return &s_cli_defaults;
+/* ZTC: keep factory values in sync with boot without a permanent NodePrefs copy. */
+template <typename T>
+static __attribute__((noinline)) T cliDefault(T NodePrefs::*field)
+{
+	NodePrefs defaults;
+	initNodePrefs(&defaults);
+	return defaults.*field;
 }
 
 /* ---- leds.radio / leds.hb mode names ----------------------------------- */
@@ -130,7 +124,7 @@ static const char* cliModeName(const CliModeName* tbl, size_t n, uint8_t v) {
 }
 
 /* Returns the mode value, or -1 if the argument matches nothing. "default"
- * resolves through cliDefaults() like every other setting. */
+ * resolves through cliDefault() like every other setting. */
 static int cliModeValue(const CliModeName* tbl, size_t n, const char* arg, uint8_t def_val);
 
 static const char* cliSkipSpace(const char* s) {
@@ -326,7 +320,7 @@ void CommonCLI::replyIfUnsaved(char* reply) {
  * old one until the reboot. applyCadPrefs() then stamps cad_base from the
  * preset being left, so the stamp is cleared again (0 = no anchor). */
 void CommonCLI::resetCadState(bool preset_pending) {
-	_prefs->cad_offset = cliDefaults()->cad_offset;
+	_prefs->cad_offset = cliDefault(&NodePrefs::cad_offset);
 	_prefs->cad_base = 0;
 	_callbacks->resetCadStats();
 	_callbacks->applyCadPrefs();
@@ -1099,7 +1093,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 			/* Floor is 10%, not Arduino's 1%: airtime_factor is clamped to 0..9, so
 			 * a lower duty cycle would not survive a reload. */
 			float dc;
-			if (!cliFloat(&config[10], 100.0f / (cliDefaults()->airtime_factor + 1.0f), &dc)) {
+			if (!cliFloat(&config[10], 100.0f / (cliDefault(&NodePrefs::airtime_factor) + 1.0f), &dc)) {
 				strcpy(reply, "ERROR: dutycycle must be 10-100, or default");
 			} else if (dc < 10 || dc > 100) {
 				strcpy(reply, "ERROR: dutycycle must be 10-100");
@@ -1119,7 +1113,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 			 * 0..9 but only on load, so an out-of-range value set at runtime
 			 * is in force until the next reboot. */
 			float af;
-			if (!cliFloat(&config[3], cliDefaults()->airtime_factor, &af)) {
+			if (!cliFloat(&config[3], cliDefault(&NodePrefs::airtime_factor), &af)) {
 				strcpy(reply, "Error: expected a number or default");
 			} else if (af < 0.0f || af > ZC_AIRTIME_FACTOR_MAX) {
 				strcpy(reply, "Error: af must be 0-9");
@@ -1136,7 +1130,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 				strcpy(reply, "Error: not supported on companion");
 			} else {
 				long v;
-				if (!cliNum(&config[11], cliDefaults()->interference_threshold, &v)) {
+				if (!cliNum(&config[11], cliDefault(&NodePrefs::interference_threshold), &v)) {
 					strcpy(reply, "Error: expected a number or default");
 				} else if (v < 0 || v > 255) {  /* ZTC */
 					strcpy(reply, "Error: range 0-255, or default");
@@ -1151,7 +1145,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 			strcpy(reply, "Removed - Automatic AGC reset is on");
 		} else if (memcmp(config, "multi.acks ", 11) == 0) {
 			long val;
-			if (cliNum(&config[11], cliDefaults()->multi_acks, &val) &&
+			if (cliNum(&config[11], cliDefault(&NodePrefs::multi_acks), &val) &&
 			    (val == 0 || val == 1)) {
 				_prefs->multi_acks = (uint8_t)val;
 				savePrefs();
@@ -1167,11 +1161,11 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 			 * interop-critical set and resetting them piecemeal can leave a
 			 * node on a combination no other node uses. */
 			bool want_def = (num == 1 && cliIsDefault(parts[0]));
-			float freq = want_def ? cliDefaults()->freq : (num > 0 ? strtof(parts[0], nullptr) : 0.0f);
-			float bw = want_def ? cliDefaults()->bw : (num > 1 ? strtof(parts[1], nullptr) : 0.0f);
+			float freq = want_def ? cliDefault(&NodePrefs::freq) : (num > 0 ? strtof(parts[0], nullptr) : 0.0f);
+			float bw = want_def ? cliDefault(&NodePrefs::bw) : (num > 1 ? strtof(parts[1], nullptr) : 0.0f);
 			/* ZTC: long, range-checked before the cast */
-			long sf = want_def ? (long)cliDefaults()->sf : (num > 2 ? strtol(parts[2], nullptr, 10) : 0L);
-			long cr = want_def ? (long)cliDefaults()->cr : (num > 3 ? strtol(parts[3], nullptr, 10) : 0L);
+			long sf = want_def ? (long)cliDefault(&NodePrefs::sf) : (num > 2 ? strtol(parts[2], nullptr, 10) : 0L);
+			long cr = want_def ? (long)cliDefault(&NodePrefs::cr) : (num > 3 ? strtol(parts[3], nullptr, 10) : 0L);
 			if (freq >= ZC_RADIO_FREQ_MIN_MHZ && freq <= ZC_RADIO_FREQ_MAX_MHZ && sf >= 5 && sf <= 12 &&
 			    cr >= 5 && cr <= 8 && zcRadioBwValid(bw)) {
 				/* Snapshot old params, then mutate _prefs and save so later
@@ -1209,25 +1203,25 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 					 ZC_RADIO_BW_RANGE_STR);
 			}
 		} else if (memcmp(config, "rxdelay ", 8) == 0) {
-			_prefs->rx_delay_base = cliIsDefault(&config[8]) ? cliDefaults()->rx_delay_base
+			_prefs->rx_delay_base = cliIsDefault(&config[8]) ? cliDefault(&NodePrefs::rx_delay_base)
 															 : (float)atof(&config[8]);
 			savePrefs();
 			strcpy(reply, "OK (ignored: rxdelay is now adaptive)");
 		} else if (memcmp(config, "txdelay ", 8) == 0) {
-			_prefs->tx_delay_factor = cliIsDefault(&config[8]) ? cliDefaults()->tx_delay_factor
+			_prefs->tx_delay_factor = cliIsDefault(&config[8]) ? cliDefault(&NodePrefs::tx_delay_factor)
 															   : (float)atof(&config[8]);
 			savePrefs();
 			strcpy(reply, "OK (ignored: txdelay is now adaptive)");
 		} else if (memcmp(config, "direct.txdelay ", 15) == 0) {
 			_prefs->direct_tx_delay_factor = cliIsDefault(&config[15])
-											 ? cliDefaults()->direct_tx_delay_factor
+											 ? cliDefault(&NodePrefs::direct_tx_delay_factor)
 											 : (float)atof(&config[15]);
 			savePrefs();
 			strcpy(reply, "OK (ignored: direct.txdelay is now adaptive)");
 		} else if (memcmp(config, "path.hash.mode ", 15) == 0) {
 			config += 15;
 			long mode;
-			if (cliNum(config, cliDefaults()->path_hash_mode, &mode) &&
+			if (cliNum(config, cliDefault(&NodePrefs::path_hash_mode), &mode) &&
 			    mode >= 0 && mode < 3) {
 				_prefs->path_hash_mode = (uint8_t)mode;
 				savePrefs();
@@ -1241,7 +1235,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 #ifdef CONFIG_ZEPHCORE_MAX_TX_POWER_DBM
 			max_tx = CONFIG_ZEPHCORE_MAX_TX_POWER_DBM;
 #endif
-			if (!cliNum(&config[3], cliDefaults()->tx_power_dbm, &parsed) ||
+			if (!cliNum(&config[3], cliDefault(&NodePrefs::tx_power_dbm), &parsed) ||
 			    parsed < -9 || parsed > max_tx) {
 				snprintf(reply, CLI_REPLY_SIZE, "Error: range -9 to %d dBm, or default", max_tx);
 			} else {
@@ -1253,7 +1247,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 			}
 		} else if (sender_timestamp == 0 && memcmp(config, "freq ", 5) == 0) {
 			float f;
-			if (cliFloat(&config[5], cliDefaults()->freq, &f) &&
+			if (cliFloat(&config[5], cliDefault(&NodePrefs::freq), &f) &&
 			    f >= 150.0f && f <= 2500.0f) {
 				float old_freq = _prefs->freq;
 				_prefs->freq = f;
@@ -1276,7 +1270,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 				strcpy(reply, "Error: range 150-2500 MHz, or default");
 			}
 		} else if (memcmp(config, "radio.fem.rxgain ", 17) == 0) {
-			int val = cliOnOff(&config[17], cliDefaults()->fem_rxgain);
+			int val = cliOnOff(&config[17], cliDefault(&NodePrefs::fem_rxgain));
 			if (val == 0 || val == 1) {
 				/* Same shape as radio.rxgain: always save, then apply live and
 				 * report when the radio driver has no FEM gate. */
@@ -1291,7 +1285,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 				strcpy(reply, "Error: must be 0, 1, on, or off");
 			}
 		} else if (memcmp(config, "radio.rxgain ", 13) == 0) {
-			int val = cliOnOff(&config[13], cliDefaults()->rx_boost);
+			int val = cliOnOff(&config[13], cliDefault(&NodePrefs::rx_boost));
 			if (val == 0 || val == 1) {
 				/* Always save (upstream f3d4d8cd), then apply live and
 				 * report when the radio has no RX boost feature. */
@@ -1639,7 +1633,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		/* What the LoRa activity LED reacts to. Below the master switch:
 		 * "set leds off" keeps it dark whatever this says. */
 		int m = cliModeValue(LEDS_RADIO_NAMES, 4, &config[11],
-				     cliDefaults()->leds_radio_mode);
+				     cliDefault(&NodePrefs::leds_radio_mode));
 		if (m < 0) {
 			strcpy(reply, "Error: must be tx, rx, all, off or default");
 		} else {
@@ -1653,7 +1647,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		/* What the heartbeat LED reacts to. "unread" is the same cycle
 		 * widening its pulse, not a separate blink — see led_gate.h. */
 		int m = cliModeValue(LEDS_HB_NAMES, 4, &config[8],
-				     cliDefaults()->leds_hb_mode);
+				     cliDefault(&NodePrefs::leds_hb_mode));
 		if (m < 0) {
 			strcpy(reply, "Error: must be hb, unread, all, off or default");
 		} else {
@@ -1681,7 +1675,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		/* Master switch for every LED on the node: heartbeat, unread-message
 		 * and LoRa TX activity, plus the message and shutdown flashes. Not
 		 * the display backlight (that has its own UI brightness setting). */
-		int on = cliOnOff(&config[5], cliDefaults()->leds_disabled ? 0 : 1);
+		int on = cliOnOff(&config[5], cliDefault(&NodePrefs::leds_disabled) ? 0 : 1);
 		if (on < 0) {
 			strcpy(reply, "Error: must be on, off or default");
 		} else {
@@ -1706,7 +1700,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		} else if (memcmp(val, "off", 3) == 0 || val[0] == '0') {
 			mode = ZEPHCORE_BUZZER_OFF;
 		} else if (cliIsDefault(val)) {
-			mode = zephcore_buzzer_mode_from_prefs(cliDefaults()->buzzer_quiet);
+			mode = zephcore_buzzer_mode_from_prefs(cliDefault(&NodePrefs::buzzer_quiet));
 		} else {
 			mode = -1;
 		}
@@ -1724,7 +1718,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 #endif
 	} else if (memcmp(config, "cad.auto ", 9) == 0) {
-		int on = cliOnOff(&config[9], cliDefaults()->cad_auto);
+		int on = cliOnOff(&config[9], cliDefault(&NodePrefs::cad_auto));
 		if (on >= 0) {
 			_prefs->cad_auto = (uint8_t)on;
 			_callbacks->applyCadPrefs();
@@ -1735,7 +1729,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 	} else if (memcmp(config, "cad.offset ", 11) == 0) {
 		long val;
-		if (!cliNum(&config[11], cliDefaults()->cad_offset, &val)) {
+		if (!cliNum(&config[11], cliDefault(&NodePrefs::cad_offset), &val)) {
 			snprintf(reply, CLI_REPLY_SIZE, "Error: expected %d..%d or default",
 				 CAD_OFFSET_MIN, CAD_OFFSET_MAX);
 		} else if (val < CAD_OFFSET_MIN || val > CAD_OFFSET_MAX) {
@@ -1751,7 +1745,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 	 * noise-floor sampler and the CAD probe share one reading. */
 	} else if (memcmp(config, "probe.interval ", 15) == 0) {
 		long val;
-		if (!cliNum(&config[15], cliDefaults()->probe_interval, &val)) {
+		if (!cliNum(&config[15], cliDefault(&NodePrefs::probe_interval), &val)) {
 			strcpy(reply, "Error: interval is 0 (probing off), 10-255 seconds, or default");
 		} else if (val != 0 && (val < 10 || val > 255)) {
 			strcpy(reply, "Error: interval is 0 (probing off) or 10-255 seconds");
@@ -1763,7 +1757,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 	} else if (memcmp(config, "cad.busycap ", 12) == 0) {
 		long val;
-		if (!cliNum(&config[12], cliDefaults()->cad_busycap, &val)) {
+		if (!cliNum(&config[12], cliDefault(&NodePrefs::cad_busycap), &val)) {
 			strcpy(reply, "Error: busycap is 0 (off), 10-90 percent, or default");
 		} else if (val != 0 && (val < 10 || val > 90)) {
 			strcpy(reply, "Error: busycap is 0 (off) or 10-90 percent");
@@ -1775,7 +1769,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 	} else if (memcmp(config, "cad.ceiling ", 12) == 0) {
 		long val;
-		if (!cliNum(&config[12], cliDefaults()->cad_ceiling, &val) ||
+		if (!cliNum(&config[12], cliDefault(&NodePrefs::cad_ceiling), &val) ||
 		    val < CAD_CEILING_MIN_S || val > CAD_CEILING_MAX_S) {
 			strcpy(reply, "Error: ceiling is 5-59 seconds, or default");
 		} else {
@@ -1819,7 +1813,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 #ifdef CONFIG_ZEPHCORE_ROLE_ROOM_SERVER
 	/* Room server only -- see the matching guard on the `get` side. */
 	} else if (memcmp(config, "allow.read.only ", 16) == 0) {
-		int on = cliOnOff(&config[16], cliDefaults()->allow_read_only);
+		int on = cliOnOff(&config[16], cliDefault(&NodePrefs::allow_read_only));
 		if (on >= 0) {
 			_prefs->allow_read_only = (uint8_t)on;
 			savePrefs();
@@ -1831,7 +1825,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 #if defined(CONFIG_ZEPHCORE_ROLE_REPEATER) || defined(CONFIG_ZEPHCORE_ROLE_FORWARDER)
 	/* See the matching guard on the `get` side. */
 	} else if (memcmp(config, "twin.guard ", 11) == 0) {
-		int on = cliOnOff(&config[11], cliDefaults()->twin_guard);
+		int on = cliOnOff(&config[11], cliDefault(&NodePrefs::twin_guard));
 		if (on >= 0) {
 			_prefs->twin_guard = (uint8_t)on;  /* read per packet, applies at once */
 			savePrefs();
@@ -1868,7 +1862,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		long hours;
 		if (strcmp(_callbacks->getRole(), "companion") == 0) {  /* ZTC: no timer, not stored */
 			strcpy(reply, "Error: not supported on companion");
-		} else if (!cliNum(&config[22], cliDefaults()->flood_advert_interval, &hours)) {
+		} else if (!cliNum(&config[22], cliDefault(&NodePrefs::flood_advert_interval), &hours)) {
 			strcpy(reply, "Error: expected 0, 3-168 hours, or default");
 		} else if (hours < 0 || (hours > 0 && hours < 3) || (hours > 168)) {  /* ZTC: < 0 */
 			strcpy(reply, "Error: interval range is 3-168 hours");
@@ -1882,7 +1876,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		long mins;
 		if (strcmp(_callbacks->getRole(), "companion") == 0) {  /* ZTC: no timer, not stored */
 			strcpy(reply, "Error: not supported on companion");
-		} else if (!cliNum(&config[16], (long)cliDefaults()->advert_interval * 2, &mins)) {
+		} else if (!cliNum(&config[16], (long)cliDefault(&NodePrefs::advert_interval) * 2, &mins)) {
 			snprintf(reply, CLI_REPLY_SIZE,
 				 "Error: expected 0, %d-240 minutes, or default",
 				 MIN_LOCAL_ADVERT_INTERVAL);
@@ -1997,7 +1991,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 	} else if (memcmp(config, "lat ", 4) == 0) {
 		float lat;
-		if (!cliFloat(&config[4], cliDefaults()->node_lat, &lat) ||
+		if (!cliFloat(&config[4], cliDefault(&NodePrefs::node_lat), &lat) ||
 		    lat < -90.0f || lat > 90.0f) {  /* ZTC */
 			strcpy(reply, "Error: latitude is -90 to 90 degrees, or default");
 		} else {
@@ -2008,7 +2002,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 	} else if (memcmp(config, "lon ", 4) == 0) {
 		float lon;
-		if (!cliFloat(&config[4], cliDefaults()->node_lon, &lon) ||
+		if (!cliFloat(&config[4], cliDefault(&NodePrefs::node_lon), &lon) ||
 		    lon < -180.0f || lon > 180.0f) {  /* ZTC */
 			strcpy(reply, "Error: longitude is -180 to 180 degrees, or default");
 		} else {
@@ -2021,7 +2015,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		long m;
 		if (strcmp(_callbacks->getRole(), "companion") == 0) {  /* ZTC */
 			strcpy(reply, "Error: not supported on companion");
-		} else if (cliNum(&config[17], cliDefaults()->flood_max_advert, &m) && m >= 0 && m <= 64) {
+		} else if (cliNum(&config[17], cliDefault(&NodePrefs::flood_max_advert), &m) && m >= 0 && m <= 64) {
 			_prefs->flood_max_advert = (uint8_t)m;
 			savePrefs();
 			strcpy(reply, "OK");
@@ -2032,7 +2026,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		long m;
 		if (strcmp(_callbacks->getRole(), "companion") == 0) {  /* ZTC */
 			strcpy(reply, "Error: not supported on companion");
-		} else if (cliNum(&config[19], cliDefaults()->flood_max_unscoped, &m) && m >= 0 && m <= 64) {
+		} else if (cliNum(&config[19], cliDefault(&NodePrefs::flood_max_unscoped), &m) && m >= 0 && m <= 64) {
 			_prefs->flood_max_unscoped = (uint8_t)m;
 			savePrefs();
 			strcpy(reply, "OK");
@@ -2043,7 +2037,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		long m;
 		if (strcmp(_callbacks->getRole(), "companion") == 0) {  /* ZTC */
 			strcpy(reply, "Error: not supported on companion");
-		} else if (cliNum(&config[10], cliDefaults()->flood_max, &m) && m >= 0 && m <= 64) {
+		} else if (cliNum(&config[10], cliDefault(&NodePrefs::flood_max), &m) && m >= 0 && m <= 64) {
 			_prefs->flood_max = (uint8_t)m;
 			savePrefs();
 			strcpy(reply, "OK");
@@ -2082,7 +2076,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		} else if (memcmp(config, "strict", 6) == 0) {
 			mode = LOOP_DETECT_STRICT;
 		} else if (cliIsDefault(config)) {
-			mode = cliDefaults()->loop_detect;
+			mode = cliDefault(&NodePrefs::loop_detect);
 		} else {
 			mode = 0xFF;
 			strcpy(reply, "Error, must be: off, minimal, moderate, strict, or default");
@@ -2146,7 +2140,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		 * old "distinguish from literal 0" dance is gone. Upper bound
 		 * covers all real divider/reference combinations with margin. */
 		float val;
-		bool bad = !cliFloat(arg, cliDefaults()->adc_multiplier, &val);
+		bool bad = !cliFloat(arg, cliDefault(&NodePrefs::adc_multiplier), &val);
 		if (!bad) bad = (val != 0.0f && val < 100.0f) || val > 30000.0f || val < 0.0f;
 		if (bad) {
 			strcpy(reply, "Error: invalid multiplier (0 to reset, 100-30000, or default)");
@@ -2173,7 +2167,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		}
 #endif
 	} else if (memcmp(config, "rxduty ", 7) == 0) {
-		int val = cliOnOff(&config[7], cliDefaults()->rx_duty_cycle);
+		int val = cliOnOff(&config[7], cliDefault(&NodePrefs::rx_duty_cycle));
 		if (val == 0 || val == 1) {
 			_prefs->rx_duty_cycle = (uint8_t)val;
 			savePrefs();
@@ -2185,7 +2179,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		// Rotate the panel 180 degrees for cases that mount it upside down.
 		// Applied immediately -- the SSD1306/SH1106 remap is two bytes on
 		// the wire and the next frame comes out flipped, no redraw needed.
-		int val = cliOnOff(&config[15], cliDefaults()->display_rotate);
+		int val = cliOnOff(&config[15], cliDefault(&NodePrefs::display_rotate));
 		if (val != 0 && val != 1) {
 			strcpy(reply, "Error: must be 0, 1, on, or off");
 		} else {
@@ -2211,7 +2205,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		// Deliberately separate from display.rotate: a case can flip the
 		// screen without flipping the stick, and boards whose panel cannot
 		// rotate can still need the axis swap.
-		int val = cliOnOff(&config[13], cliDefaults()->input_rotate);
+		int val = cliOnOff(&config[13], cliDefault(&NodePrefs::input_rotate));
 		if (val == 0 || val == 1) {
 			zephcore_input_set_flipped(val == 1);
 			_prefs->input_rotate = (uint8_t)val;
@@ -2224,7 +2218,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		// Hours from UTC in quarter-hour steps, for the on-device clock display
 		// only; the RTC, `clock` and `time <epoch>` stay UTC.
 		float val;
-		if (!cliFloat(&config[10], cliDefaults()->tz_offset, &val)) {
+		if (!cliFloat(&config[10], cliDefault(&NodePrefs::tz_offset), &val)) {
 			snprintf(reply, CLI_REPLY_SIZE, "Error: expected %d..%d or default",
 				 TZ_OFFSET_MIN, TZ_OFFSET_MAX);
 		} else if (val < TZ_OFFSET_MIN || val > TZ_OFFSET_MAX) {
@@ -2299,7 +2293,7 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 			else snprintf(reply, CLI_REPLY_SIZE, "OK - gps duty=%u s", (unsigned)val);
 		}
 	} else if (memcmp(config, "meshtimesync ", 13) == 0) {
-		int on = cliOnOff(&config[13], cliDefaults()->meshtimesync);
+		int on = cliOnOff(&config[13], cliDefault(&NodePrefs::meshtimesync));
 		if (_callbacks->getMeshTimeSync() == nullptr) {
 			strcpy(reply, "not available");
 		} else if (on < 0) {

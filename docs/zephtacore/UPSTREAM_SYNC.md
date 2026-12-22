@@ -112,6 +112,8 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 
 ---
 
+| `zephcore/helpers/CommonCLI.cpp` | On-demand factory values (#41) | Upstream PR candidate |
+
 ## 3. Upstream PR Backlog (`liquidraver/ZephCore`)
 
 Generic improvements currently carried in ZephtaCore that do not depend on Meshtastic and should be upstreamed as small, independent PRs to shrink the fork's footprint (note: ztc ADR 0018 `HEADER_ERR` rejection, `RADIO-5` LR20xx TCXO fallback and Zephyr `add26c03` `MMU_PAGE_SIZE=0x10000` are already resolved in `1.18.3-zephcore`):
