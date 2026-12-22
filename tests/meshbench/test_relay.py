@@ -114,6 +114,16 @@ def soak_flood(events, delta):
 	return floods[0]
 
 
+def channel_rx(events, source):
+	# ztc-ping and ztc-pong are 37-byte channel frames. NodeInfo can arrive in the same window.
+	packets = [e.packet_id for e in events if e.kind == "tx" and e.from_ == source
+		and e.detail.startswith("37 bytes,")]
+	assert len(packets) == 1, packets
+	received = [e for e in events if e.kind == "rx" and e.to == "Relay" and e.packet_id == packets[0]]
+	assert len(received) == 1, received
+	return received[0]
+
+
 def check_route(events, case):
 	# The pinned Alice advert is 116 bytes. Background traffic can also originate here.
 	origin, = [e for e in events if e.kind == "tx" and e.from_ == "Alice"
@@ -679,10 +689,12 @@ def run_companions(wb, nodes, images, out, record):
 				wb.call("companion.refresh", {"node": source})
 				transcript(source, f"contact: {names[dest]}")
 				step("contact", source=source, dest=dest)
+			updates = wb.call("companion.state", {"node": "Bob"})["recent"].count("frame 129")
 			for index, (source, dest, text) in enumerate(directions):
-				if has_relay and index:
-					wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
-						timeout=timedelta(minutes=1))
+				if index:
+					# Bob must learn Alice's reciprocal path before sending pong over it.
+					wait_state("Bob", lambda state: state["recent"].count("frame 129") > updates)
+					step("path updated", node="Bob")
 				console = nodes / source / "console.log"
 				mark = console.stat().st_size
 				sent = step("message", source=source, dest=dest, text=text)
@@ -708,7 +720,7 @@ def run_companions(wb, nodes, images, out, record):
 				wb.call("companion.send", {"node": "Alice", "channel": 0, "text": directions[0][2]})
 				wb.sim.wait_until(timedelta(milliseconds=start, seconds=4), timeout=timedelta(minutes=1))
 				events = [e for e in wb.events.recent(200) if e.at_ms >= start]
-				first, = [e for e in events if e.kind == "rx" and e.from_ == "Alice" and e.to == "Relay"]
+				first = channel_rx(events, "Alice")
 				assert not any(e.kind == "tx" and e.from_ == "Relay" and e.message_id == first.message_id
 					for e in events)
 				step("no_echo", packet=first.packet_id)
@@ -724,7 +736,7 @@ def run_companions(wb, nodes, images, out, record):
 				expect(nodes / dest / "console.log", f"{names[source]}: {text}")
 				if has_relay:
 					events = [e for e in wb.events.recent(200) if e.at_ms >= start]
-					origin, = [e for e in events if e.kind == "rx" and e.from_ == source and e.to == "Relay"]
+					origin = channel_rx(events, source)
 					relay, = [e for e in events if e.kind == "tx" and e.from_ == "Relay"
 						and e.message_id == origin.message_id]
 					assert {e.to for e in events if e.kind == "rx" and e.packet_id == relay.packet_id} == {source, dest}

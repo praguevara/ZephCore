@@ -62,6 +62,17 @@ class MeshbenchRelayHelperTests(unittest.TestCase):
 			self.assertTrue(match(state))
 			self.assertEqual(record["late_ack"], {"estimate_ms": 876, "confirmed_ms": 1079})
 
+	def test_channel_rx_with_interleaved_nodeinfo(self):
+		def pair(pid, size):
+			return [types.SimpleNamespace(kind="tx", from_="Bob", packet_id=pid, detail=f"{size} bytes, 238 ms on air"),
+				types.SimpleNamespace(kind="rx", to="Relay", packet_id=pid)]
+		msg = pair(6, 37)
+		info = pair(7, 88)
+		self.assertIs(test_relay.channel_rx(info + msg, "Bob"), msg[1])
+		for invalid in (info, msg[:1] + info, msg + pair(8, 37)):
+			with self.assertRaises(AssertionError):
+				test_relay.channel_rx(invalid, "Bob")
+
 	def test_extract_json_rejects_truncated_line(self):
 		partial = 'stats-core\r\n  -> {"battery_mv":4199,"uptime_secs":59,"errors":0,'
 		self.assertIsNone(test_relay.extract_json_object(partial, '"uptime_secs"'))

@@ -542,3 +542,11 @@ traffic remains enabled and a lost flood still fails the test.
 The same run's bbs_sync_chain_3nodes deletion had USB ACK 316f9ff5 at
 1079 ms against an 876 ms estimate. The chain test records such confirmations
 in late-acks.json and still verifies post counts on all three nodes.
+
+[Run 51137925331](https://github.com/xejarque/ZephtaCore/actions/runs/51137925331)
+showed the reciprocal path TX from Alice at 54010 ms colliding with Bob's pong
+at 54110 ms. The ACK embedded in the path return precedes completion of route
+discovery (BaseChatMesh::onPeerPathRecv). Both interop cases require a new
+PUSH_CODE_PATH_UPDATED (129) on Bob before the return message. For channel
+echo the two 37-byte test texts are matched by TX packet ID to Relay RX.
+Bob also sent an 88-byte NodeInfo in that window (packets 6 and 7).
