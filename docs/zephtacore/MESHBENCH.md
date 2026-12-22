@@ -521,3 +521,14 @@ The relay test now requires the two official nodes to complete that discovery
 exchange before sending pong. This isolates bidirectional text delivery from
 concurrent discovery. The trace does not establish why the emulated radio
 missed the packet.
+
+### USB CLI startup and session boundaries
+
+In [run 51097756807](https://github.com/xejarque/ZephtaCore/actions/runs/51097756807)
+the companion echoed zc.info without replying. Local Renode CPU hooks on a
+RAK4631 companion build showed usb_rx_work_fn and usb_link_update running
+before zephcore_usb_companion_set_cli_line_cb. The first line had no handler.
+The test uses the main loop's startup NodeInfo as its readiness event. It reads
+the reboot acknowledgement as text, observes a new boot and NodeInfo, then
+opens the binary session with CMD_RUN_CLI_COMMAND. A text session remains
+text until disconnect or reboot (ZephyrCompanionUSB.cpp, usb_session_begin).

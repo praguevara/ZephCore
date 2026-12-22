@@ -141,7 +141,16 @@ def test_companion_usb_cli_and_channels(monkeypatch, tmp_path):
 				radio_profile.apply_engine(wb, 1, out)
 				wb.sim.start(firmware_wait=timedelta(minutes=3))
 				verify_flash(nodes / "Alice", image)
-				wb.sim.wait_until(timedelta(seconds=3), timeout=timedelta(minutes=1))
+				def ready(after):
+					# The boot banner precedes CLI callback registration. NodeInfo runs on the main loop.
+					deadline = time.monotonic() + 120
+					while not any(e.kind == "tx" and e.from_ == "Alice" and e.at_ms > after
+							and e.detail.startswith("88 bytes,") for e in wb.events.recent(200)):
+						if time.monotonic() >= deadline:
+							pytest.fail("Missing companion startup NodeInfo")
+						time.sleep(0.25)
+
+				ready(0)
 
 				with _wait_tcp(port) as usb:
 					banner = cmd(usb, "zc.info", "> fw ")
@@ -189,14 +198,21 @@ def test_companion_usb_cli_and_channels(monkeypatch, tmp_path):
 						cmd(usb, line, expected)
 
 					# Reboot to verify AES-256 channel persisted in prefs.json.
-					usb.sendall(b"reboot\r\n")
-					time.sleep(1.0)
-				wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=5),
-					timeout=timedelta(minutes=2))
-				with _wait_tcp(port) as usb:
-					cmd(usb, "mt.channel", "Naiokos=key")
-					cmd(usb, "mt.channel.remove Naiokos", "-> OK")
-					assert "Naiokos" not in cmd(usb, "mt.channel", "-> > ")
+					reboot_at = wb.sim.state().now_ms
+					log_path = nodes / "Alice" / "console.log"
+					offset = len(log_path.read_text(errors="replace"))
+					cmd(usb, "reboot", "OK - rebooting")
+					expect(log_path, "*** Booting Zephyr", offset)
+					ready(reboot_at)
+
+					# Start a fresh session in binary mode. Text sessions stay text until reboot.
+					for line, fragment in (("mt.channel", b"Naiokos=key"), ("mt.channel.remove Naiokos", b"OK"),
+							("mt.channel", b"> ")):
+						_usb_v3_frame(usb, b"B" + line.encode())
+						reply = _usb_read_v3_reply(usb, 0x1D)
+						assert fragment in reply, reply
+						transcript.append({"cmd": line, "reply": reply[1:].decode()})
+					assert b"Naiokos" not in reply
 
 					# Once a V3 binary frame starts a session, printable CLI text is ignored until DTR drop/reboot.
 					_usb_v3_frame(usb, bytes([0x42]) + b"zc.info")
