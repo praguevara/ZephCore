@@ -144,3 +144,29 @@ TEST(bbs_service_retention, "ZTC-CHAT-006", "Rooms and BBS contacts survive repl
 	f.rtc.now++;
 	CHECK(f.mesh.addContact(c));
 }
+
+TEST(secret_cache, "ZTC-CHAT-007", "A contact's shared secret comes from the LRU cache: equal to X25519, kept while used, recomputed after eviction or a new own key") {
+    uint8_t seed[SEED_SIZE];
+    mesh::LocalIdentity self, other_self, peers[CONFIG_ZEPHCORE_SECRET_CACHE_SIZE + 1];
+    memset(seed, 1, sizeof(seed)); self.fromSeed(seed);
+    memset(seed, 2, sizeof(seed)); other_self.fromSeed(seed);
+    for (int i = 0; i <= CONFIG_ZEPHCORE_SECRET_CACHE_SIZE; i++) { memset(seed, 10 + i, sizeof(seed)); peers[i].fromSeed(seed); }
+    ContactInfo c{};
+    auto secret_of = [&](const mesh::LocalIdentity &us, int i) {
+        c.id = mesh::Identity(peers[i].pub_key);
+        uint8_t expect[PUB_KEY_SIZE]; us.calcSharedSecret(expect, peers[i].pub_key);
+        CHECK(memcmp(c.getSharedSecret(us), expect, PUB_KEY_SIZE) == 0);
+    };
+    for (int i = 0; i < CONFIG_ZEPHCORE_SECRET_CACHE_SIZE; i++) secret_of(self, i);
+    uint32_t n = sharedSecretComputations();
+    secret_of(self, 0);                                   // a hit, and now the most recent
+    CHECK(sharedSecretComputations() == n);
+    secret_of(self, CONFIG_ZEPHCORE_SECRET_CACHE_SIZE);   // replaces peer 1, the least recent
+    CHECK(sharedSecretComputations() == n + 1);
+    secret_of(self, 0);
+    CHECK(sharedSecretComputations() == n + 1);
+    secret_of(self, 1);
+    CHECK(sharedSecretComputations() == n + 2);
+    secret_of(other_self, 0);                             // a new own key empties the cache
+    CHECK(sharedSecretComputations() == n + 3);
+}

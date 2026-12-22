@@ -34,6 +34,7 @@ target_sources(zephcore_unit PRIVATE
   unit/rescue_tests.cpp
   unit/region_pages_tests.cpp
   unit/vroom_tests.cpp
+  ${PRODUCTION}/helpers/SharedSecretCache.cpp
   unit/ztc_chat_tests.cpp
   unit/ztc_dispatcher_tests.cpp
   unit/ztc_esp32_usb_tests.cpp
@@ -63,6 +64,7 @@ target_sources(zephcore_unit PRIVATE
 )
 
 target_compile_definitions(zephcore_unit PRIVATE
+  CONFIG_ZEPHCORE_SECRET_CACHE_SIZE=16
   CONFIG_ZEPHTACORE_MESHTASTIC=1
   CONFIG_ZEPHTACORE_FOREIGN_TAIL_SLOTS=4
   CONFIG_ZEPHCORE_AUTO_SHUTDOWN_MILLIVOLTS=3200

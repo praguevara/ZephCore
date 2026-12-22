@@ -210,7 +210,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     
     populateContactFromAdvert(*from, id, parser, timestamp);
     from->sync_since = 0;
-    from->shared_secret_valid = false;
+    // ZEPHCORE: no shared_secret_valid to clear, the secret cache is keyed by pub_key
   }
 
   // update
@@ -959,7 +959,7 @@ bool BaseChatMesh::addContact(const ContactInfo& contact) {
   ContactInfo* dest = allocateContactSlot(contact.type == ADV_TYPE_NONE);
   if (dest) {
     *dest = contact;
-    dest->shared_secret_valid = false; // mark shared_secret as needing calculation
+    // ZEPHCORE: no shared_secret_valid to clear, the secret cache is keyed by pub_key
     return true;  // success
   }
   return false;

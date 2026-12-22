@@ -950,6 +950,8 @@ server roles. No UI: at boot the LEDs are driven off and a display is blanked (`
 (`tests/unit/kiss_modem_tests.cpp`). Not released from `zephcore.yml`; the release workflow compiles it for rak4631
 and xiao_esp32c3. Build with `boards/common/kiss_modem.conf`.
 
+The companion caches 16 peer secrets by public key by default. Changing the local identity invalidates the cache (ztc ADR 0050).
+
 ### 6.6 CommonCLI Commands
 
 Factory resets of individual fields use a temporary `NodePrefs` initialized by `initNodePrefs` on the CLI stack.

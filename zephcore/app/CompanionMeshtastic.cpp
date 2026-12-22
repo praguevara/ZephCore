@@ -467,7 +467,6 @@ void CompanionMesh::mtUpsertContact(uint32_t node, const char *name, bool create
 		fresh.type = ADV_TYPE_CHAT;
 		fresh.flags = 0;
 		fresh.out_path_len = OUT_PATH_UNKNOWN;
-		fresh.shared_secret_valid = false;
 		memset(fresh.out_path, 0, sizeof(fresh.out_path));
 		if (name && name[0]) {
 			mtContactName(fresh.name, sizeof(fresh.name), name);

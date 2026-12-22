@@ -38,3 +38,4 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0047](0047-bbs-sync-low-priority.md) | BBS sync every three hours per link, only on a quiet channel |
 | [0048](0048-repeater-advert-intervals.md) | Repeater advert defaults: zero-hop every 3 h, flood every 24 h, ±10 % jitter |
 | [0049](0049-rx-drop-frames-with-crc-flag-off.md) | Reject payloads with the CRC flag off when CRC is required |
+| [0050](0050-contact-shared-secrets-in-a-cache.md) | Cache shared secrets by peer key |
