@@ -10,6 +10,9 @@ release:
     - id: zephtacore
       conf: ../../common/zephtacore.conf
       subtitle: Zephtacore
+    - id: battery
+      conf: battery_d0.conf
+      subtitle: "Battery divider on D0"
 catalog:
   device: "Seeed Studio Xiao S3 WIO"
   maker: seeed
