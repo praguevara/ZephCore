@@ -257,7 +257,7 @@ def summarize_relay(lab):
 					ack_lat = f"{ack_ms - t0}" if isinstance(t0, int) and isinstance(ack_ms, int) else "—"
 					companion_rows.append((case, f"{entry.get('source', '?')} -> {entry.get('dest', '?')}",
 						entry.get("text", ""), "yes" if isinstance(rx_ms, int) else "no",
-						"yes" if isinstance(ack_ms, int) else "no", rx_lat, ack_lat))
+						"late (app timeout)" if entry.get("late_ack") else "yes" if isinstance(ack_ms, int) else "no", rx_lat, ack_lat))
 			continue
 		digest = images["Relay"]
 		sizes = json.loads((out / "sizes.json").read_text()) if (out / "sizes.json").exists() else {}

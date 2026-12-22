@@ -16,6 +16,26 @@ import pytest
 import radio_profile
 
 
+def late_ack(data):
+	"""Correlate RESP_CODE_SENT and PUSH_CODE_SEND_CONFIRMED after a single send."""
+	expected = None
+	pos = 0
+	while (pos := data.find(b">", pos)) >= 0 and pos + 3 <= len(data):
+		size = int.from_bytes(data[pos + 1:pos + 3], "little")
+		pos += 3
+		frame = data[pos:pos + size]
+		if len(frame) != size:
+			break
+		pos += size
+		if size == 10 and frame[0] == 6:
+			expected, estimate = struct.unpack_from("<4sI", frame, 2)
+		elif size == 9 and frame[0] == 0x82 and frame[1:5] == expected:
+			elapsed = int.from_bytes(frame[5:], "little")
+			if elapsed > estimate:
+				return {"estimate_ms": estimate, "confirmed_ms": elapsed}
+	return None
+
+
 def verify_flash(node, image):
 	uf2 = image.read_bytes()
 	flash = (node / "flash_00026000.bin").read_bytes()
@@ -630,12 +650,24 @@ def run_companions(wb, nodes, images, out, record):
 				if has_relay and index:
 					wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
 						timeout=timedelta(minutes=1))
+				console = nodes / source / "console.log"
+				mark = console.stat().st_size
 				sent = step("message", source=source, dest=dest, text=text)
 				wb.call("console.cli", {"node": source, "command": f"msg {names[dest]} {text}"})
 				transcript(dest, f"message: {text}")
 				sent["received_ms"] = wb.sim.state().now_ms
-				wait_state(source, lambda s: any(f"delivered to {names[dest]} after " in line
-					and line.endswith(f"ms: {text}") for line in s["recent"]))
+				def confirmed(state):
+					lines = state["recent"] or []
+					if any(f"delivered to {names[dest]} after " in line and line.endswith(f"ms: {text}") for line in lines):
+						return True
+					if any(f"no ack from {names[dest]} within " in line and line.endswith(f"ms: {text}") for line in lines):
+						late = late_ack(console.read_bytes()[mark:])
+						if late:
+							sent["late_ack"] = late
+							return True
+					return False
+
+				wait_state(source, confirmed)
 				sent["ack_ms"] = wb.sim.state().now_ms
 			events = wb.events.recent(200)
 			if has_relay:

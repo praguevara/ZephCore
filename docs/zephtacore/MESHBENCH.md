@@ -501,3 +501,23 @@ python -m pytest -v tests/meshbench/test_esp32s3_mcuboot.py
 
 The phase 0 scripts used wall-clock observation windows and checked recorded events after the runs.
 Phase 1 above supersedes that procedure. Persistence, BLE, real RF and other boards remain untested by this suite.
+
+### Companion confirmations and first contact
+
+In [run 50926560095](https://github.com/xejarque/ZephtaCore/actions/runs/50926560095),
+Alice's USB log for relayed_interop contained RESP_CODE_SENT for 7146869b
+(5012 ms estimate), then PUSH_CODE_SEND_CONFIRMED for 7146869b (5072 ms).
+MeshBench had already reported an app timeout. The firmware interoperability
+check requires the destination text and a matching confirmation. When the app
+times out, a later matching USB confirmation is reported as **late (app timeout)**
+with both firmware times in messages.json. This still represents a missed
+deadline for the app. A raw radio RX or contact update alone cannot confirm delivery.
+
+In the same run MtB logged "Heard new node" on ping. It sent pong and a
+NodeInfo request, which the relay forwarded in reverse order. MtA processed
+the request and sent a NodeInfo response. The engine reported pong RX at
+60323 ms, but MtA never logged radio RX for that packet (0x5adba19e).
+The relay test now requires the two official nodes to complete that discovery
+exchange before sending pong. This isolates bidirectional text delivery from
+concurrent discovery. The trace does not establish why the emulated radio
+missed the packet.

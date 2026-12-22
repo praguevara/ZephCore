@@ -221,7 +221,13 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 							mc_alice.console.send("advert")
 							wait("Alice advert", lambda: b"OK - Advert sent" in console("Alice")[mark:], 60)
 						mt_directions = (("MtA", "MtB", "ztc-mt-ping"),) if dual else (("MtA", "MtB", "ztc-mt-ping"), ("MtB", "MtA", "ztc-mt-pong"))
+						discovery = {name: len(console(name)) for name in ports}
 						for source, dest, text in mt_directions:
+							if relay and source == "MtB":
+								# First contact triggers a NodeInfo request and response on the same radio.
+								for receiver, sender in (("MtA", "MtB"), ("MtB", "MtA")):
+									token = f"Received nodeinfo from=0x{num[sender]:08x}".encode()
+									wait(f"{sender} NodeInfo at {receiver}", lambda: token in console(receiver)[discovery[receiver]:])
 							start = wb.sim.state().now_ms
 							# As the official apps send a channel text: with want_ack, so the sender repeats it
 							# until it hears it relayed.

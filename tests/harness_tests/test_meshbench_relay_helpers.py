@@ -29,6 +29,14 @@ SPEC.loader.exec_module(test_relay)
 
 
 class MeshbenchRelayHelperTests(unittest.TestCase):
+	def test_late_ack_requires_matching_complete_confirmation(self):
+		sent = bytes.fromhex("3e0a0006017146869b94130000")
+		ack = bytes.fromhex("3e0900827146869bd0130000")
+		self.assertEqual(test_relay.late_ack(sent + ack), {"estimate_ms": 5012, "confirmed_ms": 5072})
+		for data in (ack, ack + sent, sent + ack[:-1], sent + ack.replace(b"q", b"x"),
+				sent + ack[:-4] + sent[-4:], sent + b">\x0d\x00\x88" + ack):
+			self.assertIsNone(test_relay.late_ack(data))
+
 	def test_extract_json_rejects_truncated_line(self):
 		partial = 'stats-core\r\n  -> {"battery_mv":4199,"uptime_secs":59,"errors":0,'
 		self.assertIsNone(test_relay.extract_json_object(partial, '"uptime_secs"'))
