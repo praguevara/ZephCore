@@ -245,11 +245,14 @@ def test_field_echo():
 				hits = []
 				for frame in n.frames(6):
 					if frame[0] == 0x88 and channel_copy(frame[3:], key, stamp, text):
-						hits.append([frame[4] & 63, struct.unpack("b", frame[2:3])[0],
+						hops = frame[4] & 63
+						width = 1 + (frame[4] >> 6)
+						payload = frame[5 + hops * width:]
+						first = frame[5:5 + width].hex() if hops else None
+						hits.append([hops, struct.unpack("b", frame[2:3])[0],
 							     round(1000 * (time.monotonic() - start)),
-							     hashlib.sha256(bytes([5]) + frame[5 + (frame[4] & 63) * (1 + (frame[4] >> 6)):]).hexdigest()[:16]])
+							     hashlib.sha256(bytes([5]) + payload).hexdigest()[:16], first])
 						if controlled and n is peer and not hits[-1][0] and len(hits) == 1:
-							width = 1 + (frame[4] >> 6)
 							repeat = frame[3:4] + bytes([frame[4] + 1]) + info[3:3 + width] + frame[5:]
 							peer.command(b"\x41\x01" + repeat)
 				return hits

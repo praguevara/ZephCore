@@ -75,3 +75,15 @@ Usar solo con banco autorizado. El slot del emisor debe estar libre. ZTC_FIELD_R
 En 90 s de escucha simultánea inmediatamente después, ambos equipos registraron tres recepciones, una entrada heard, dos dropped y ningún flood_rx nuevo. El M1 sumó un error de recepción y la T1000-E ninguno. No se midió la sensibilidad ni se controló la propagación. La falta de ecos también en SX1262 hace insuficiente atribuir el incidente al LR1110.
 
 Desde esta prueba candidate_soak.py incluye flood_rx, direct_rx y flood_tx. Con --send también consulta al M1 antes de cada muestra periódica y añade campos peer_ (vacíos en las submuestras de la tanda activa). Para analizar el CSV, usar los nombres de las columnas. Los contadores son acumulados desde el arranque de cada equipo y las consultas se separan unos milisegundos.
+
+### Tras reconectar el repetidor local
+
+Misma imagen, sin reinicio, sin cambios de potencia y sin forzar repeticiones en el M1. El usuario informó de que el repetidor de enlace se había quedado sin batería. Entre 09:42:24 y 09:43:25 UTC flood_rx avanzó de 409 a 411 en la T1000-E y de 17232 a 17234 en el M1, antes de las nuevas pruebas.
+
+| Serie | Emisor | Directos en el par | Eco en el emisor | Copias con saltos en el par |
+| --- | --- | --- | --- | --- |
+| 5 | T1000-E | 4/4 | 2/4 | 2/4 |
+| 6 | M1 | 4/4 | 4/4 | 4/4 |
+| 7 | T1000-E | 4/4 | 4/4 | 4/4 |
+
+En las series 6 y 7 se añadió el primer salto a cada captura después del hash (en el JSONL sin hash ocupa la cuarta posición). Las ocho copias recibidas por ambos equipos pasaron por 2882 en un salto. En la serie 5 los dos intentos sin eco tampoco constaban en la consulta del analizador por hash. Los resultados apuntan a la disponibilidad del enlace local como explicación del incidente de esa mañana. No prueban el motivo de cada pérdida ni resuelven por sí solos la validación prolongada del driver.
