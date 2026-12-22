@@ -36,6 +36,23 @@ def late_ack(data):
 	return None
 
 
+def confirmation(console, mark, text, record, dest=""):
+	def matches(state):
+		for line in state["recent"] or []:
+			if not line.endswith(f"ms: {text}"):
+				continue
+			if (f"delivered to {dest} after " if dest else "delivered to ") in line:
+				return True
+			if (f"no ack from {dest} within " if dest else "no ack from ") in line:
+				timing = late_ack(console.read_bytes()[mark:])
+				if timing:
+					record["late_ack"] = timing
+					return True
+		return False
+
+	return matches
+
+
 def verify_flash(node, image):
 	uf2 = image.read_bytes()
 	flash = (node / "flash_00026000.bin").read_bytes()
@@ -672,18 +689,7 @@ def run_companions(wb, nodes, images, out, record):
 				wb.call("console.cli", {"node": source, "command": f"msg {names[dest]} {text}"})
 				transcript(dest, f"message: {text}")
 				sent["received_ms"] = wb.sim.state().now_ms
-				def confirmed(state):
-					lines = state["recent"] or []
-					if any(f"delivered to {names[dest]} after " in line and line.endswith(f"ms: {text}") for line in lines):
-						return True
-					if any(f"no ack from {names[dest]} within " in line and line.endswith(f"ms: {text}") for line in lines):
-						late = late_ack(console.read_bytes()[mark:])
-						if late:
-							sent["late_ack"] = late
-							return True
-					return False
-
-				wait_state(source, confirmed)
+				wait_state(source, confirmation(console, mark, text, sent, names[dest]))
 				sent["ack_ms"] = wb.sim.state().now_ms
 			events = wb.events.recent(200)
 			if has_relay:

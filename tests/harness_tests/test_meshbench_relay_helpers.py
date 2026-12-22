@@ -47,6 +47,21 @@ class MeshbenchRelayHelperTests(unittest.TestCase):
 				sent + ack[:-4] + sent[-4:], sent + b">\x0d\x00\x88" + ack):
 			self.assertIsNone(test_relay.late_ack(data))
 
+	def test_bbs_late_confirmation_after_send_only(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			log = Path(tmp) / "usb"
+			sent = bytes.fromhex("3e0a000600316f9ff56c030000")
+			ack = bytes.fromhex("3e090082316f9ff537040000")
+			log.write_bytes(sent + ack)
+			record = {}
+			match = test_relay.confirmation(log, log.stat().st_size, "/del 128 1", record)
+			state = {"recent": ["no ack from NodeA within 876 ms: /del 128 1"]}
+			self.assertFalse(match(state))
+			log.write_bytes((sent + ack) * 2)
+			self.assertFalse(match({"recent": ["no ack from NodeA within 876 ms: /del 128 2"]}))
+			self.assertTrue(match(state))
+			self.assertEqual(record["late_ack"], {"estimate_ms": 876, "confirmed_ms": 1079})
+
 	def test_extract_json_rejects_truncated_line(self):
 		partial = 'stats-core\r\n  -> {"battery_mv":4199,"uptime_secs":59,"errors":0,'
 		self.assertIsNone(test_relay.extract_json_object(partial, '"uptime_secs"'))

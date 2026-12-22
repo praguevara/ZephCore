@@ -15,6 +15,7 @@ import time
 import pytest
 
 import radio_profile
+from test_relay import confirmation
 
 
 def verify_flash(node, image):
@@ -355,10 +356,17 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image, companion_image):
 	_boot_zephyr_repeaters(wb, nodes, peers, images, links, out, radio_profile.FAST,
 		companions={"Alice": (alice, companion_image)})
 
+	late = {}
+
 	def alice_sends(text):
+		console = nodes / "Alice" / "console.log"
+		mark = console.stat().st_size
 		wb.call("console.cli", {"node": "Alice", "command": f"msg {keys['NodeA']} {text}"})
-		_companion_state(wb, "Alice", lambda s: any("delivered to " in line and line.endswith(f"ms: {text}")
-			for line in s["recent"] or []))
+
+		record = {}
+		_companion_state(wb, "Alice", confirmation(console, mark, text, record))
+		if "late_ack" in record:
+			late[text] = record["late_ack"]
 
 	try:
 		keys = {name: _enable_bbs(peers, nodes, name) for name in peers}
@@ -401,6 +409,8 @@ def _run_sync_chain_3nodes(wb, nodes, out, bbs_image, companion_image):
 			and _post_count(peers, nodes, "NodeC") == 1
 		), step_s=60, max_sim_s=3 * SYNC_WINDOW_S, desc="withdrawal propagates from A through B to C")
 	finally:
+		if late:
+			(out / "late-acks.json").write_text(json.dumps(late, indent=2))
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(400)], indent=2))
 		(out / "usb.json").write_text(json.dumps({"Alice": wb.call("companion.state", {"node": "Alice"})}, indent=2))
 

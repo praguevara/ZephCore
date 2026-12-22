@@ -538,3 +538,7 @@ and 404910 engine ms). Her counters showed one flood and one direct TX.
 Soak requires one flood per round, identifies its unique forwarded message
 and checks delivery to Bob. The report uses that packet ID. Background
 traffic remains enabled and a lost flood still fails the test.
+
+The same run's bbs_sync_chain_3nodes deletion had USB ACK 316f9ff5 at
+1079 ms against an 876 ms estimate. The chain test records such confirmations
+in late-acks.json and still verifies post counts on all three nodes.
