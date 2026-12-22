@@ -39,5 +39,10 @@ if script.name == "node.resc" and script.parent.name in mt_api:
 		f'emulation CreateServerSocketTerminal {mt_api[script.parent.name]} "api" false\n'
 		"connector Connect sysbus.usbd api\n"
 		f'cpu AddHook {setup} "machine.SystemBus.WriteByte({flag}, 0)"\nstart\n')
+usb_cli = dict(n.split("=") for n in os.environ.get("ZTC_USB_CLI_NODES", "").split(",") if n)
+if script.name == "node.resc" and script.parent.name in usb_cli:
+	replace(script, "\nstart\n",
+		f'\nemulation CreateServerSocketTerminal {usb_cli[script.parent.name]} "usbcli" false\n'
+		"connector Connect sysbus.usbd usbcli\nstart\n")
 binary = os.environ["RAK_RENODE"]
 os.execv(binary, [binary, *sys.argv[1:]])
