@@ -717,7 +717,8 @@ bool CompanionMesh::onContactLoaded(const ContactInfo &c)
 	if (lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE)) {
 		return true;
 	}
-	return addContact(c);
+	/* ZTC: restoring a saved table must never evict a contact. */
+	return getNumContacts() < MAX_CONTACTS && addContact(c);
 }
 
 bool CompanionMesh::getContactForSave(uint32_t idx, ContactInfo &c)
@@ -1862,6 +1863,14 @@ void CompanionMesh::onContactsFull()
 
 void CompanionMesh::onContactOverwrite(const uint8_t *pub_key)
 {
+	/* ZTC: pending ACKs must not follow the recycled slot. */
+	for (auto &entry : _ack_table) {
+		ContactInfo old;
+		if (entry.active && getContactByIdx(entry.contact_idx, old) &&
+		    memcmp(old.id.pub_key, pub_key, PUB_KEY_SIZE) == 0) {
+			entry.active = false;
+		}
+	}
 	_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);
 	sendPush(PUSH_CODE_CONTACT_DELETED, pub_key, PUB_KEY_SIZE);
 }
@@ -2545,7 +2554,6 @@ bool CompanionMesh::handleCmdAddUpdateContact(const uint8_t *data, size_t len)
 			}
 		}
 		c.sync_since = 0;
-		c.shared_secret_valid = false;
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 		/* ZTC: preserve Meshtastic sync_since node number and ask favourite for NodeInfo */
 		uint32_t mt_node = 0;

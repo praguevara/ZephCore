@@ -2,6 +2,8 @@
 
 //#include <Arduino.h>
 #include <mesh/Mesh.h>
+// ZEPHCORE: shared secrets live in a small cache, not in every contact
+#include "SharedSecretCache.h"
 
 #define OUT_PATH_UNKNOWN   0xFF
 // ZEPHCORE: offline-queue frames mark a message this device sent (the joystick
@@ -14,7 +16,7 @@ struct ContactInfo {
   uint8_t type;   // on of ADV_TYPE_*
   uint8_t flags;
   uint8_t out_path_len;
-  mutable bool shared_secret_valid; // flag to indicate if shared_secret has been calculated
+  // ZEPHCORE: shared_secret_valid removed, see SharedSecretCache.h
   uint8_t out_path[MAX_PATH_SIZE];
   uint32_t last_advert_timestamp;   // by THEIR clock
   uint32_t lastmod;  // by OUR clock
@@ -22,11 +24,8 @@ struct ContactInfo {
   uint32_t sync_since;
 
   const uint8_t* getSharedSecret(const mesh::LocalIdentity& self_id) const {
-    if (!shared_secret_valid) {
-      self_id.calcSharedSecret(shared_secret, id.pub_key);
-      shared_secret_valid = true;
-    }
-    return shared_secret;
+    // ZEPHCORE: computed on a cache miss, see SharedSecretCache.h
+    return sharedSecretFor(self_id, id.pub_key);
   }
 
   bool isFav() const { return flags & 0x01; }
@@ -34,13 +33,12 @@ struct ContactInfo {
   bool isTelemLocAllowed() const { return flags & 0x04; }
   bool isTelemEnvAllowed() const { return flags & 0x08; }
   bool isRemoteCLIAllowed() const { return flags & 0x10; }
+  // ZEPHCORE: from upstream dev 060fd219 (unused anon slots have an all-zero key)
   bool isEmptySlot() const {
     for (int i = 0; i < PUB_KEY_SIZE; i++) {
       if (id.pub_key[i] != 0) return false;
     }
     return true;
   }
-
-private:
-  mutable uint8_t shared_secret[PUB_KEY_SIZE];
+  // ZEPHCORE: the per-contact shared_secret array is gone
 };

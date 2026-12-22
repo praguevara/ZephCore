@@ -37,8 +37,8 @@ state.
 - **Packets the radio never checked are no longer repeated.** A LoRa header can say a packet
   carries no CRC, and the radio then passes it on without checking it. MeshCore always sends a CRC,
   so such a packet is a misread header or noise; it is now dropped like a packet with a bad CRC, on
-  every radio type. It is rare (one in about 48 000 receptions on a busy repeater) and it does not
-  explain the damaged packet copies seen on map.meshcore.hu.
+  the SX126x, LR11xx and LR20xx drivers (no hardware run has covered it yet). Its rate has not been
+  measured, and it does not explain the damaged packet copies seen on map.meshcore.hu.
 - **Companions ignore empty contact slots.** A temporary contact slot that had been cleared could
   still be matched as a sender with no key, so a crafted message could be taken as coming from it.
   Such slots are now skipped everywhere a contact is looked up (from upstream MeshCore).

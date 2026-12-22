@@ -36,7 +36,11 @@ struct ChatMesh : BaseChatMesh {
     void onChannelMessageRecv(const mesh::GroupChannel&, mesh::Packet*, uint32_t, const char*) override {}
     uint8_t onContactRequest(const ContactInfo&, uint32_t, const uint8_t*, uint8_t, uint8_t*) override { return 0; }
     void onContactResponse(const ContactInfo&, const uint8_t*, uint8_t) override {}
-    bool shouldOverwriteWhenFull() const override { return true; }
+    bool overwrite = true;
+    int overwritten = 0;
+    bool shouldOverwriteWhenFull() const override { return overwrite; }
+    bool isMeshtasticContact(const ContactInfo& c) override { return c.sync_since != 0; }
+    void onContactOverwrite(const uint8_t*) override { ++overwritten; }
     bool forward = false;
     bool allowPacketForward(const mesh::Packet*) override { return forward; }
 };
@@ -144,3 +148,75 @@ TEST(bbs_service_retention, "ZTC-CHAT-006", "Rooms and BBS contacts survive repl
 	f.rtc.now++;
 	CHECK(f.mesh.addContact(c));
 }
+
+TEST(secret_cache, "ZTC-CHAT-007", "A contact's shared secret comes from the LRU cache: equal to X25519, kept while used, recomputed after eviction or a new own key") {
+    uint8_t seed[SEED_SIZE];
+    mesh::LocalIdentity self, other_self, peers[CONFIG_ZEPHCORE_SECRET_CACHE_SIZE + 1];
+    memset(seed, 1, sizeof(seed)); self.fromSeed(seed);
+    memset(seed, 2, sizeof(seed)); other_self.fromSeed(seed);
+    for (int i = 0; i <= CONFIG_ZEPHCORE_SECRET_CACHE_SIZE; i++) { memset(seed, 10 + i, sizeof(seed)); peers[i].fromSeed(seed); }
+    ContactInfo c{};
+    auto secret_of = [&](const mesh::LocalIdentity &us, int i) {
+        c.id = mesh::Identity(peers[i].pub_key);
+        uint8_t expect[PUB_KEY_SIZE]; us.calcSharedSecret(expect, peers[i].pub_key);
+        CHECK(memcmp(c.getSharedSecret(us), expect, PUB_KEY_SIZE) == 0);
+    };
+    for (int i = 0; i < CONFIG_ZEPHCORE_SECRET_CACHE_SIZE; i++) secret_of(self, i);
+    uint32_t n = sharedSecretComputations();
+    secret_of(self, 0);                                   // a hit, and now the most recent
+    CHECK(sharedSecretComputations() == n);
+    secret_of(self, CONFIG_ZEPHCORE_SECRET_CACHE_SIZE);   // replaces peer 1, the least recent
+    CHECK(sharedSecretComputations() == n + 1);
+    secret_of(self, 0);
+    CHECK(sharedSecretComputations() == n + 1);
+    secret_of(self, 1);
+    CHECK(sharedSecretComputations() == n + 2);
+    secret_of(other_self, 0);                             // a new own key empties the cache
+    CHECK(sharedSecretComputations() == n + 3);
+}
+
+namespace {
+ContactInfo numbered(int n, uint32_t heard, uint32_t mt_node = 0, uint8_t flags = 0) {
+    ContactInfo c{};
+    c.id.pub_key[0] = uint8_t(n);
+    c.id.pub_key[1] = uint8_t(n >> 8);
+    c.id.pub_key[2] = 0x5C;
+    c.type = ADV_TYPE_CHAT;
+    c.lastmod = heard;
+    c.sync_since = mt_node;
+    c.flags = flags;
+    return c;
+}
+bool holds(ChatMesh &mesh, int n) {
+    return mesh.lookupContactByPubKey(numbered(n, 0).id.pub_key, PUB_KEY_SIZE) != nullptr;
+}
+TEST(full_table_foreign_first, "ZTC-CHAT-008", "A full table drops the bridge contact heard longest ago, overwrite off included, and never a favourite") {
+    ChatFixture f;
+    f.mesh.overwrite = false;
+    CHECK(f.mesh.addContact(numbered(1, 10)));              // oldest of all, MeshCore
+    CHECK(f.mesh.addContact(numbered(2, 20, 7, 0x01)));     // oldest bridge contact, a favourite
+    CHECK(f.mesh.addContact(numbered(3, 40, 8)));
+    CHECK(f.mesh.addContact(numbered(4, 30, 9)));
+    for (int i = 5; i <= MAX_CONTACTS; ++i) CHECK(f.mesh.addContact(numbered(i, 100)));
+    CHECK(f.mesh.addContact(numbered(900, 200)));
+    CHECK(!holds(f.mesh, 4) && holds(f.mesh, 900));
+    CHECK(!f.mesh.addContact(numbered(901, 200, 11)));
+    CHECK(holds(f.mesh, 3) && f.mesh.overwritten == 1);
+    f.mesh.overwrite = true;
+    CHECK(f.mesh.addContact(numbered(901, 200, 11)));
+    CHECK(!holds(f.mesh, 3) && holds(f.mesh, 901));
+    CHECK(holds(f.mesh, 1) && holds(f.mesh, 2));
+    CHECK(f.mesh.overwritten == 2 && f.mesh.getNumContacts() == MAX_CONTACTS);
+}
+
+TEST(full_table_no_foreign, "ZTC-CHAT-009", "With no bridge contact to drop, a full table behaves as upstream: refused, or the oldest with overwrite on") {
+    ChatFixture f;
+    f.mesh.overwrite = false;
+    for (int i = 1; i <= MAX_CONTACTS; ++i) CHECK(f.mesh.addContact(numbered(i, 100 + i)));
+    CHECK(!f.mesh.addContact(numbered(900, 500)));
+    CHECK(f.mesh.overwritten == 0);
+    f.mesh.overwrite = true;
+    CHECK(f.mesh.addContact(numbered(900, 500)));
+    CHECK(!holds(f.mesh, 1) && holds(f.mesh, 900) && f.mesh.overwritten == 1);
+}
+}  // namespace

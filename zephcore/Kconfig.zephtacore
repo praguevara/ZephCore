@@ -1,5 +1,13 @@
 # ZephtaCore Kconfig additions, sourced from Kconfig via the # ZTC: seam.
 
+config ZEPHCORE_SECRET_CACHE_SIZE
+	int "Shared secrets kept in RAM"
+	depends on ZEPHCORE_ROLE_COMPANION
+	default 16
+	range 1 255
+	help
+	  Cache peer secrets by public key. Each entry occupies 68 bytes.
+
 menu "Zephtacore (Meshtastic bridge)"
 
 config ZEPHTACORE_MESHTASTIC

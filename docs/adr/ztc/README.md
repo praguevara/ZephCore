@@ -10,7 +10,7 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0015](0015-meshtastic-channels-by-command.md) | Meshtastic channels by command, shown to the app as `#mt-<name>` hashtag channels |
 | [0016](0016-meshtastic-zero-hop-and-roles.md) | Zero hop between fixed Meshtastic neighbours; `client_base` repeater, `client_mute` companion |
 | [0017](0017-low-battery-auto-shutdown-with-battery-wake.md) | Low-battery auto-shutdown with LPCOMP battery wake (`zc.autoshutdown`) |
-| [0018](0018-lora-headers-without-a-valid-crc.md) | LoRa header CRC-off rule in SX126x, LR1110, and LR2021 drivers (not SX127x) |
+| [0018](0018-lora-headers-without-a-valid-crc.md) | Failed LoRa header CRC in SX126x, LR1110, and LR2021 drivers (not SX127x) |
 | [0019](0019-recontention-after-a-busy-channel.md) | Re-contention after a busy channel; since 1.18.3 Meshtastic frames only, MeshCore follows upstream LBT |
 | [0020](0020-fork-version-scheme.md) | Fork version scheme (`<upstream-base>-ztc.<n>`) within the 20-byte `PACKET_DEVICE_INFO` field |
 | [0021](0021-rescue-copy-in-settings-nvs.md) | Repeater/room server rescue copy of identity, `prefs.json`, and regions in settings NVS |
@@ -37,3 +37,6 @@ Fork-specific ADRs for ZephtaCore. Upstream ZephCore ADRs live in [../README.md]
 | [0044](0044-lbt-window-floor-16-slots.md) | LBT slot window of forwards and busy-channel retries starts at 16 slots, not 10 (upstream #137) |
 | [0047](0047-bbs-sync-low-priority.md) | BBS sync every three hours per link, only on a quiet channel |
 | [0048](0048-repeater-advert-intervals.md) | Repeater advert defaults: zero-hop every 3 h, flood every 24 h, ±10 % jitter |
+| [0049](0049-rx-drop-frames-with-crc-flag-off.md) | Reject payloads with the CRC flag off when CRC is required |
+| [0050](0050-contact-shared-secrets-in-a-cache.md) | Cache shared secrets by peer key |
+| [0051](0051-full-contact-table.md) | Make room for MeshCore contacts on a full bridge |
