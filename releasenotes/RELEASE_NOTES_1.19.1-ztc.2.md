@@ -10,14 +10,16 @@ MeshCore and Meshtastic together, joins the repeater's room to its BBS, and fixe
 ## Radio
 
 - **LR1110 and LR2021 boards listen for both protocols** (SenseCAP T1000-E, MeshTracker X1...). Before, one of the two
-  was often lost when the sender was close. With `rxduty` on, the LR1110 can also sleep between checks at SF7 and
-  62.5 kHz.
+  was often lost when the sender was close. With `rxduty` on, the LR1110 also sleeps between checks at SF7 and
+  62.5 kHz, but only about 6 % of the time. Other radios keep listening without a pause while Meshtastic is on, as
+  before.
 - **No board goes deaf** when an event arrives while another is being read, or when the radio does not answer for a
   moment. This was fixed for the SX1262 and its family (Heltec V3 and V4, RAK4631, ThinkNode M1...) as well as for the
   LR1110 and LR2021.
 - **A radio that is missing or stuck** no longer hangs an SX1262 board in an endless loop: the operation ends with an
   error.
-- **LR1110 and LR2021 boards wait before transmitting** when a packet has just started to arrive, also while listening for both protocols.
+- **LR1110 and LR2021 boards wait before transmitting** when a packet has just started to arrive, also while listening
+  for both protocols.
 - **Fewer collisions between repeaters** that forward the same packet: they choose among 16 time slots instead of 10.
 
 ## Repeaters
@@ -63,8 +65,8 @@ MeshCore and Meshtastic together, joins the repeater's room to its BBS, and fixe
 - **On a ThinkNode M1 (SX1262)**, with a SenseCAP T1000-E sending: both protocols, transmitting while packets arrive,
   twenty minutes of listening, and the same radio errors forced on purpose. The previous code missed almost everything
   afterwards; this version kept receiving.
-- **Not tried on hardware:** LR2021 and STM32WL boards, a radio that is really stuck (only simulated), the room and BBS changes, the new advert
-  defaults and the contact fixes. Please report what you see.
+- **Not tried on hardware:** LR2021 and STM32WL boards, a radio that is really stuck (only simulated), the room
+  and BBS changes, the new advert defaults and the contact fixes. Please report what you see.
 
 Known limits: on LR boards, a MeshCore sender with old firmware that uses the short preamble at SF7 can be missed while
 Meshtastic is on. An app that opens its session stops a contact list being sent to another app.
