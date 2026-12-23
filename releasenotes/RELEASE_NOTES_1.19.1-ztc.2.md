@@ -1,0 +1,64 @@
+# ZephtaCore 1.19.1-ztc.2
+
+Still based on [ZephCore 1.19.1](RELEASE_NOTES_1.19.1-zephcore.md). This prerelease makes LR1110 and LR2021 boards hear
+MeshCore and Meshtastic together, joins the repeater's room to its BBS, and fixes what a full review of the changes found.
+
+> [!NOTE]
+> A normal upgrade keeps your identity, settings, contacts and phone pairing. If a BBS board has grown past the old
+> post limit, 1.19.1-ztc.1 cannot open it: keep that in mind before going back.
+
+## Radio
+
+- **LR1110 and LR2021 boards listen for both protocols** (SenseCAP T1000-E, MeshTracker X1...). Before, one of the two
+  was often lost when the sender was close. With `rxduty` on, the LR1110 can also sleep between checks at SF7 and
+  62.5 kHz.
+- **These boards no longer go deaf** when an event arrives while another is being read, or when the radio does not answer
+  for a moment.
+- **They wait before transmitting** when a packet has just started to arrive, also while listening for both protocols.
+- **Fewer collisions between repeaters** that forward the same packet: they choose among 16 time slots instead of 10.
+
+## Repeaters
+
+- **New advert defaults:** nearby every 3 hours, network-wide every 24 hours, each up to 10 % earlier or later. Before,
+  off and 47 hours. A repeater already installed keeps its values; `set advert.interval default` and
+  `set flood.advert.interval default` adopt the new ones.
+- **Changing `ro.password` ends the logins made with the old one**, also on a sensor.
+
+## BBS and room
+
+- **The room inside the repeater can be used from the BBS:** `/room`, `/say`, `/room pass` and `/rooms`, and from the
+  retro web.
+- **Changing `mc.room.password` ends the access it gave**, in the room and in the BBS. Members of a private room log in
+  again.
+- **Boards keep more posts** than fit in RAM, up to the space reserved in flash. On a full board a long post can still be
+  refused when the oldest one is too short to make room.
+- **Shared boards sync every 3 hours** instead of continuously, and wait for the next round when the channel is busy
+  (`mc.bbs.sync.interval`). Several repeaters answering at once no longer lose a round.
+- **WiFi feeds:** a network name, password or address that is too long is refused instead of being cut.
+- **Retro web:** posting on the wall and voting in polls work.
+
+## Companions
+
+- **A full contact list makes room for MeshCore:** a new MeshCore contact replaces the Meshtastic one that has been
+  quiet the longest, also with overwriting off. Favourites are never replaced.
+- **Two apps at once:** the contact list goes to the app that asked for it, complete.
+- **Deleting a contact:** one deleted on a board with a joystick no longer comes back after a restart, a deletion during
+  a sync does not leave another contact out, and a delivery confirmation cannot go to the wrong contact.
+- **First start over USB:** a random-number report no longer mixes with the app's data.
+
+## Build it yourself
+
+- XIAO ESP32-S3 with a soldered voltage divider: the `battery` variant reads the battery. See the
+  [board's README](../zephcore/boards/esp32/xiao_esp32s3/README.md).
+
+## Tested, and not
+
+- Host tests, web tests and simulated networks (MeshBench) cover this version, and every published board is compiled.
+- **On a SenseCAP T1000-E**, with a ThinkNode M1 sending: both protocols, with `rxduty` on and off, transmitting while
+  packets arrive, half an hour of listening, and a radio error forced on purpose. The previous code stopped hearing every
+  time until the board sent something; this version kept receiving.
+- **Not tried on hardware:** LR2021 boards, the room and BBS changes, the new advert
+  defaults and the contact fixes. Please report what you see.
+
+Known limits: on LR boards, a MeshCore sender with old firmware that uses the short preamble at SF7 can be missed while
+Meshtastic is on. An app that opens its session stops a contact list being sent to another app.
