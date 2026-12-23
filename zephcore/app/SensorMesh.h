@@ -58,6 +58,7 @@ public:
   const char* getNodeName() { return _prefs.node_name; }
   NodePrefs* getNodePrefs() { return &_prefs; }
   bool savePrefs() override;  // ZEPHCORE: through RepeaterDataStore. ZTC: bool
+  void onReadOnlyPasswordChanged() override { acl.revokeSharedLogins(PERM_ACL_READ_ONLY); }  // ZTC: upstream PR #127
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
   void updateAdvertTimer() override;

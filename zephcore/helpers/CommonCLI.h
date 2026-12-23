@@ -41,6 +41,8 @@ class CommonCLICallbacks {
 public:
 	/* ZTC: false when the datastore could not write the prefs: change is live in RAM only. */
 	virtual bool savePrefs() = 0;
+	/* ZTC: repeater logins made with the old read-only password lose that role. */
+	virtual void onReadOnlyPasswordChanged() {}
 	virtual const char* getFirmwareVer() = 0;
 	virtual const char* getBuildDate() = 0;
 	virtual const char* getRole() = 0;
