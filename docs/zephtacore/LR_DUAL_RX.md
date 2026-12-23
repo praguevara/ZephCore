@@ -51,6 +51,20 @@ En cada rearme se selecciona 0x2B. El primer preámbulo sin cabecera ni evento t
 
 El [ensayo instrumentado](lr-rx/STABILITY.md) documenta la reproducción con borrado global. Los parches históricos se aplican sobre 80813f2d en el orden indicado allí. Las pruebas ZTC-LRSYNC-004 a 006 verifican las ventanas, la carrera sobre el driver extraído y los errores de lectura, standby, borrado y SetRx. Con la captura 0x10 y eventos tardíos 0x440, el control que borra todo entrega 0 en la segunda pasada y la máscara selectiva conserva 0x440. El binario de la candidata para Companion dual T1000-E ocupa 445300 bytes de flash y 233320 de RAM. En la [comparación física](lr-rx/irq-ab.csv) hubo 6/6 sondas tras tres inyecciones selectivas y 0/2 tras una con borrado global. Se alternaron textos privados con la candidata limpia. Sigue pendiente completar 24–48 h sin silencios. El tiempo programado de sueño no equivale a una medición de consumo.
 
+## Por qué rxduty casi no ahorra con Meshtastic
+
+La palabra de sincronismo y el ciclo de sueño son problemas distintos. La palabra decide qué red se reconoce; el preámbulo decide cuánto se puede dormir. El SX126x oye ambas redes con una sola palabra híbrida (0x14B4) y el LR necesita cambiarla a mitad del preámbulo, pero los dos tienen el mismo límite para dormir.
+
+El sueño, incluida la transición, debe caber en (P − 2D − 1) símbolos, donde P es el preámbulo más corto que hay que captar y D los símbolos que necesita la detección (`zc_lora_rx_duty_window()`).
+
+| Chip y modo, SF7/62,5 | P | D | Símbolos disponibles | Resultado |
+|---|---|---|---|---|
+| SX126x, solo MeshCore | 32 | 8 | 15 | Duerme |
+| SX126x o LR20xx, con Meshtastic | 16 | 8 | −1 | RX continua |
+| LR1110, con Meshtastic | 16 | 5 | 5 | Duerme un 5,86 % nominal |
+
+D = 8 es la cifra de Semtech para el SX126x (AN1200.36). D = 5 solo se ha medido en el LR1110. Aplicado al SX126x daría como mucho 9,7 ms de sueño por ciclo, menos la transición, a cambio de un riesgo de pérdidas sin medir. Con SF9 o superior MeshCore también usa 16 símbolos, así que `rxduty` queda en RX continua incluso sin Meshtastic. Seguimiento en el [#141](https://github.com/xejarque/ZephtaCore/issues/141).
+
 ## Ciclo dual experimental en la T1000‑E
 
 En una segunda prueba instrumentada se confirmó SetRxDutyCycle en lugar de la ruta continua. El [informe del banco, los parches y el script](lr-rx/README.md) detallan cómo repetirla. Con D = 5, sueño limitado por el preámbulo de 16 símbolos y escucha dimensionada para el de 32, se recuperaron 44/44 sondas de 48 bytes entre 30 y 40 ms, repartidas a partes iguales entre ambos protocolos. El control adicional a 24 ms perdió dos sondas Meshtastic. A 46 ms y al volver a 35 ms pasaron todos los pares. El total dual con ciclo fue 54/56 y el subconjunto a 35 ms fue 32/32. El primer cambio se disparó tras la IRQ de preámbulo. La vuelta a 0x2B se hizo al rearmar. La fracción de sueño nominal fue del 5,86 % en reposo. Este resultado corresponde al LR1110 y al perfil SF7/BW62,5. El umbral D = 8 continúa vigente en producción. No hay medición eléctrica ni caracterización de sensibilidad.

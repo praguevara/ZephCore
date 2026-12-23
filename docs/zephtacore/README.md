@@ -65,8 +65,9 @@ only when a firmware raises the revision. Existing channels and radio settings a
 1. Check the node's radio (frequency, bandwidth, SF, CR): it must have the **same values the Meshtastic network uses**.
    The sync word is the only thing that separates the two networks; everything else must match.
    For SFNarrow (as in meshtacore's `custom_sfnarrow_default`): 869.618 MHz, BW 62.5 kHz, SF 7, CR 4/6.
-   Any SF works: Meshtastic frames carry 16 preamble symbols, so with the bridge on, the RX duty-cycle window is
-   sized for 16 (at SF 8 and below that leaves no sleep budget, so the radio listens continuously).
+   Any SF works. Meshtastic frames carry 16 preamble symbols, which leaves no time to sleep, so with the bridge on
+   `rxduty 1` listens continuously and saves nothing. The LR1110 at SF7/62.5 kHz is the exception, and sleeps only
+   about 6 % of the time ([why](LR_DUAL_RX.md#por-qué-rxduty-casi-no-ahorra-con-meshtastic)).
 2. Add the Meshtastic channel from the node's USB text console (or any front end of the companion CLI), not from
    the app: `mt.channel.add SFNarrow` (default key), `mt.channel.add Test Ag==` (the key as Meshtastic
    shows it: `AQ==` is the default key, `Ag==` its variant 2, 16 or 32 bytes in base64 a key of your own). The app then
