@@ -2416,7 +2416,7 @@ static int lr20xx_zc_cad_rx_arm(const struct device *dev)
 	struct lr20xx_data *data = dev->data;
 
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
-	int ret = ztc_lr_cad_rx(&data->dual);  /* ZTC */
+	int ret = ztc_lr_cad_rx(&data->dual, NULL);  /* ZTC */
 
 	if (ret < 0) {
 		return ret;

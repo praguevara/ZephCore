@@ -232,7 +232,7 @@ TEST(lr_cad_probe_rx, "ZTC-LRSYNC-008", "A CAD probe that stays in RX drops the 
 	constexpr int cad = 9;
 	ztc_lr_config(&s, 0x22, &mc);
 	radio.lock = 1;
-	CHECK(!ztc_lr_cad_rx(&s) && words.empty());  /* nothing pending: no bus access */
+	CHECK(!ztc_lr_cad_rx(&s, nullptr) && words.empty());  /* nothing pending: no bus access */
 	radio.lock = 0;
 	for (bool held : {false, true}) {
 		radio.op = LORA_RADIO_OP_RX;
@@ -244,12 +244,19 @@ TEST(lr_cad_probe_rx, "ZTC-LRSYNC-008", "A CAD probe that stays in RX drops the 
 		ztc_lr_work(&s.work.work);               /* expires during the CAD */
 		CHECK(s.phase != ZTC_IDLE);
 		radio.lock = 1;
-		CHECK(!ztc_lr_cad_rx(&s) && s.phase == ZTC_IDLE && words.back() == 0x2b);
+		CHECK(!ztc_lr_cad_rx(&s, nullptr) && s.phase == ZTC_IDLE && words.back() == 0x2b);
 		radio.lock = 0;
 		radio.op = LORA_RADIO_OP_RX;
 		CHECK(!ztc_lr_irq(&s, &zc, 1) && s.phase == ZTC_WAIT);  /* the next preamble switches */
 		ztc_lr_cancel(&s);
 	}
+	/* Duty cycle: an acquisition cut short, switched or not, starts afresh too. */
+	bool acquired = false;
+	radio.lock = 1;
+	words.clear();
+	CHECK(!ztc_lr_cad_rx(&s, &acquired) && words.empty());
+	acquired = true;
+	CHECK(!ztc_lr_cad_rx(&s, &acquired) && !acquired && words.size() == 1 && words.back() == 0x2b);
 	CHECK(!recovered);
 }
 }

@@ -517,12 +517,11 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
 	uint32_t failures = data->hal_ctx.busy_timeouts;
 	int rc = lr11xx_status(lr11xx_system_get_irq_status(&data->hal_ctx, &raw));
 	uint32_t irq;
-	bool duty = false;
 	bool left_rx = false;
 
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
 	/* op_abort drains stale IRQs after stop, while op still names RX. */
-	duty = !data->in_standby && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE &&
+	bool duty = !data->in_standby && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE &&
 	       data->dual.duty_us;
 	bool first = duty && !data->acquired && (raw & LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED) &&
 		     !(raw & (data->zc.ops->irq_terminal | data->zc.ops->irq_header_valid));
@@ -1462,7 +1461,7 @@ static int lr11xx_zc_cad_rx_arm(const struct device *dev)
 	struct lr11xx_data *data = dev->data;
 
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
-	int ret = ztc_lr_cad_rx(&data->dual);  /* ZTC */
+	int ret = ztc_lr_cad_rx(&data->dual, &data->acquired);  /* ZTC */
 
 	if (ret < 0) {
 		return ret;

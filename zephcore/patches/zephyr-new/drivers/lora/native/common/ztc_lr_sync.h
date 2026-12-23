@@ -81,12 +81,16 @@ static void ztc_lr_work(struct k_work *work)
 	k_mutex_unlock(&radio->lock);
 }
 
-/* A CAD probe that stays in RX enters it without rx_start(): drop a switch the
- * CAD cut short and listen on the short-preamble word again. */
-static int ztc_lr_cad_rx(struct ztc_lr_sync *s)
+/* A CAD probe that stays in RX enters it without rx_start(): drop the switch, or
+ * the duty-cycle acquisition, the CAD cut short and listen on the short-preamble
+ * word again, so the next preamble starts afresh. */
+static int ztc_lr_cad_rx(struct ztc_lr_sync *s, bool *acquired)
 {
-	if (s->phase == ZTC_IDLE) {
+	if (s->phase == ZTC_IDLE && !(acquired && *acquired)) {
 		return 0;
+	}
+	if (acquired) {
+		*acquired = false;
 	}
 	ztc_lr_cancel(s);
 	return s->write(s->dev, 0x2b);
