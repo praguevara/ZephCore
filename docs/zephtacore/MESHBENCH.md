@@ -569,16 +569,18 @@ forwarders or change their backoff.
 
 ### Targeted Actions runs
 
-Use the branch containing the workflow changes. Select one suite and optionally
+Run from the repository with GitHub CLI. Use the branch containing the workflow changes. Select one suite and optionally
 list exact case IDs separated by commas. Leave cases blank to run the group.
 For non-parametrized tests omit the test_ prefix. An unknown case or a case
 belonging to another shard fails collection. A requested soak requires soak=true.
 
 ```sh
-gh workflow run tests.yml --ref dev -f suite=relay -f cases=repeat,stable,upstream_sync
-gh workflow run tests.yml --ref dev -f suite=mt-official -f cases=relay
-gh workflow run tests.yml --ref dev -f suite=bbs-multi -f cases=bbs_sync_chain_3nodes
-gh workflow run tests.yml --ref dev -f suite=full -f soak=true
+# Use dev after integration. Pick one command below.
+ref=codex/meshbench-ack-discovery
+gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=relay -f cases=repeat,stable,upstream_sync
+gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=mt-official -f cases=relay
+gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=bbs-multi -f cases=bbs_sync_chain_3nodes
+gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=full -f soak=true
 ```
 
 Groups are host, relay, mt-official, zcommands, bbs, bbs-multi, bbs-window
@@ -594,3 +596,8 @@ per matrix. Ten-attempt mode keeps one complete inventory per attempt.
 Use Actions “Re-run failed jobs” to reuse the successful builds and rerun
 only failed shards on that SHA. For a changed commit dispatch the affected
 cases. Each shard uploads a separate result bundle.
+
+List available IDs locally with `python -m pytest --collect-only -q tests/meshbench/test_relay.py`.
+Use the name inside square brackets, e.g. `interop` selects only the direct
+case. For an existing run, `gh run rerun RUN_ID -R xejarque/ZephtaCore --failed`
+reuses the original commit. A fresh dispatch builds the selected ref again.
