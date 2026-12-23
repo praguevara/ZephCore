@@ -86,7 +86,8 @@ static void ztc_lr_work(struct k_work *work)
  * word again, so the next preamble starts afresh. */
 static int ztc_lr_cad_rx(struct ztc_lr_sync *s, bool *acquired)
 {
-	if (s->phase == ZTC_IDLE && !(acquired && *acquired)) {
+	/* switch_us 0: one word for all. acquired may be left over from dual RX. */
+	if (!s->switch_us || (s->phase == ZTC_IDLE && !(acquired && *acquired))) {
 		return 0;
 	}
 	if (acquired) {

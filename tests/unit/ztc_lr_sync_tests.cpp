@@ -257,6 +257,10 @@ TEST(lr_cad_probe_rx, "ZTC-LRSYNC-008", "A CAD probe that stays in RX drops the 
 	CHECK(!ztc_lr_cad_rx(&s, &acquired) && words.empty());
 	acquired = true;
 	CHECK(!ztc_lr_cad_rx(&s, &acquired) && !acquired && words.size() == 1 && words.back() == 0x2b);
+	/* Meshtastic switched off during that acquisition: the MeshCore word stays. */
+	acquired = true;
+	ztc_lr_config(&s, 0x12, &mc);
+	CHECK(!ztc_lr_cad_rx(&s, &acquired) && words.size() == 1);
 	CHECK(!recovered);
 }
 }
