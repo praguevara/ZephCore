@@ -35,6 +35,9 @@ need, kept small so this file stays close to upstream's:
   * An async reception that gets a timeout interrupt (the CAD probe's bounded
     Rx) goes on listening instead of ending without telling anyone.
 
+  * ZTC: an async reception whose interrupt status cannot be read or cleared
+    is started again instead of ending without telling anyone.
+
 Taken from upstream since 2026-12-09 (66352b24010) instead of carried here:
 the interrupt work queue (lora_radio_data.irq_workq, which replaced our
 lora_radio_config.work_q), the CAD op slot (LORA_RADIO_OP_CAD), and re-arming
@@ -57,10 +60,10 @@ index 1028e845e..212107fa9 100644
 -zephyr_library_sources(lora_radio.c)
 +zephyr_library_sources(lora_radio.c lora_radio_zc.c)
 diff --git a/drivers/lora/native/common/lora_radio.c b/drivers/lora/native/common/lora_radio.c
-index 95e319b2d..63e2c874c 100644
+index ae64633b6..345f8b5f4 100644
 --- a/drivers/lora/native/common/lora_radio.c
 +++ b/drivers/lora/native/common/lora_radio.c
-@@ -22,22 +22,8 @@ LOG_MODULE_REGISTER(lora_radio, CONFIG_LORA_LOG_LEVEL);
+@@ -23,22 +23,8 @@ LOG_MODULE_REGISTER(lora_radio, CONFIG_LORA_LOG_LEVEL);
  /* How much longer than the radio the host waits for the interrupt of a transmission */
  #define LORA_RADIO_TX_GRACE_MS  5000U
  
@@ -84,7 +87,7 @@ index 95e319b2d..63e2c874c 100644
  {
  	const struct lora_radio_config *config = dev->config;
  	struct lora_radio_data *data = dev->data;
-@@ -70,7 +56,7 @@ static int lora_radio_op_begin(const struct device *dev, enum lora_radio_op op)
+@@ -73,7 +59,7 @@ static int lora_radio_op_begin(const struct device *dev, enum lora_radio_op op)
  }
  
  /* Give the radio back and tell whoever is waiting how the operation went */
@@ -93,7 +96,7 @@ index 95e319b2d..63e2c874c 100644
  {
  	const struct lora_radio_config *config = dev->config;
  	struct lora_radio_data *data = dev->data;
-@@ -100,7 +86,7 @@ static void lora_radio_op_end(const struct device *dev, int status)
+@@ -104,7 +90,7 @@ static void lora_radio_op_end(const struct device *dev, int status)
  }
  
  /* End an operation the radio is still busy with */
@@ -102,7 +105,7 @@ index 95e319b2d..63e2c874c 100644
  {
  	const struct lora_radio_config *config = dev->config;
  	struct lora_radio_data *data = dev->data;
-@@ -112,8 +98,7 @@ static void lora_radio_op_abort(const struct device *dev, int status)
+@@ -116,8 +102,7 @@ static void lora_radio_op_abort(const struct device *dev, int status)
  	lora_radio_op_end(dev, status);
  }
  
@@ -112,7 +115,7 @@ index 95e319b2d..63e2c874c 100644
  {
  	if (waiter != NULL) {
  		k_sem_init(&waiter->done, 0, 1);
-@@ -151,14 +136,14 @@ static int lora_radio_rx_arm(const struct device *dev, bool continuous)
+@@ -155,14 +140,14 @@ static int lora_radio_rx_arm(const struct device *dev, bool continuous)
  	struct lora_radio_data *data = dev->data;
  
  	if (data->op == LORA_RADIO_OP_RX_DUTY_CYCLE) {
@@ -130,7 +133,7 @@ index 95e319b2d..63e2c874c 100644
  {
  	int ret;
  
-@@ -206,19 +191,22 @@ static void lora_radio_rx_done(const struct device *dev, uint32_t irq_status)
+@@ -210,19 +195,22 @@ static void lora_radio_rx_done(const struct device *dev, uint32_t irq_status)
  		return;
  	}
  
@@ -162,7 +165,44 @@ index 95e319b2d..63e2c874c 100644
  		k_mutex_lock(&data->lock, K_FOREVER);
  	}
  
-@@ -258,7 +246,9 @@ static void lora_radio_irq_work_handler(struct k_work *work)
+@@ -232,6 +220,26 @@ static void lora_radio_rx_done(const struct device *dev, uint32_t irq_status)
+ 	}
+ }
+ 
++/* ZTC: whether a failed interrupt read leaves the reception going. Nobody
++ * re-enters an async reception that ends without a callback, so it is started
++ * again; what the read missed is lost. */
++static bool lora_radio_rx_survives(const struct device *dev)
++{
++	const struct lora_radio_config *config = dev->config;
++	struct lora_radio_data *data = dev->data;
++
++	if ((data->op != LORA_RADIO_OP_RX && data->op != LORA_RADIO_OP_RX_DUTY_CYCLE) ||
++	    data->rx_cb == NULL) {
++		return false;
++	}
++
++	config->ops->stop(dev, data->op);
++	/* Ends the reception when the radio does not take it */
++	lora_radio_rx_restart(dev);
++
++	return true;
++}
++
+ static void lora_radio_irq_work_handler(struct k_work *work)
+ {
+ 	struct lora_radio_data *data = CONTAINER_OF(work, struct lora_radio_data, irq_work);
+@@ -251,6 +259,9 @@ static void lora_radio_irq_work_handler(struct k_work *work)
+ 	ret = ops->irq_get(dev, &irq_status);
+ 	if (ret < 0) {
+ 		LOG_ERR("Failed to get IRQ status: %d", ret);
++		if (lora_radio_rx_survives(dev)) {
++			goto rearm;
++		}
+ 		/* How the operation went is unknown. CW is ended by its own caller. */
+ 		if (data->op != LORA_RADIO_OP_NONE && data->op != LORA_RADIO_OP_CW) {
+ 			lora_radio_op_abort(dev, ret);
+@@ -262,7 +273,9 @@ static void lora_radio_irq_work_handler(struct k_work *work)
  
  	switch (data->op) {
  	case LORA_RADIO_OP_CAD:
@@ -173,7 +213,7 @@ index 95e319b2d..63e2c874c 100644
  			lora_cad_cb cb = data->cad_cb;
  			void *user_data = data->cad_cb_user_data;
  			bool detected = (irq_status & ops->irq_cad_detected) != 0;
-@@ -282,7 +272,12 @@ static void lora_radio_irq_work_handler(struct k_work *work)
+@@ -286,7 +299,12 @@ static void lora_radio_irq_work_handler(struct k_work *work)
  		if ((irq_status & ops->irq_rx_done) != 0) {
  			lora_radio_rx_done(dev, irq_status);
  		} else if ((irq_status & ops->irq_timeout) != 0) {
@@ -187,7 +227,15 @@ index 95e319b2d..63e2c874c 100644
  		}
  		break;
  	case LORA_RADIO_OP_RX_DUTY_CYCLE:
-@@ -523,9 +518,9 @@ int lora_radio_cad_async(const struct device *dev, lora_cad_cb cb, void *user_da
+@@ -304,6 +322,7 @@ static void lora_radio_irq_work_handler(struct k_work *work)
+ 		break;
+ 	}
+ 
++rearm:
+ 	/* Re-enable the interrupt for the next event */
+ 	if (data->op != LORA_RADIO_OP_NONE) {
+ 		ops->irq_rearm(dev);
+@@ -527,9 +546,9 @@ int lora_radio_cad_async(const struct device *dev, lora_cad_cb cb, void *user_da
  	return lora_radio_cad_start(dev, cb, user_data, NULL);
  }
  
@@ -199,7 +247,7 @@ index 95e319b2d..63e2c874c 100644
  			       lora_recv_cb cb, void *user_data,
  			       struct lora_radio_waiter *waiter)
  {
-@@ -550,8 +545,8 @@ static int lora_radio_rx_start(const struct device *dev, enum lora_radio_op op,
+@@ -554,8 +573,8 @@ static int lora_radio_rx_start(const struct device *dev, enum lora_radio_op op,
  	}
  
  	if (op == LORA_RADIO_OP_RX_DUTY_CYCLE) {
@@ -210,7 +258,7 @@ index 95e319b2d..63e2c874c 100644
  	}
  
  	ret = config->ops->rx_prepare(dev);
-@@ -637,8 +632,8 @@ int lora_radio_recv_duty_cycle(const struct device *dev,
+@@ -641,8 +660,8 @@ int lora_radio_recv_duty_cycle(const struct device *dev,
  	int ret;
  
  	ret = lora_radio_rx_start(dev, LORA_RADIO_OP_RX_DUTY_CYCLE,
@@ -221,7 +269,7 @@ index 95e319b2d..63e2c874c 100644
  	if (ret < 0) {
  		return ret;
  	}
-@@ -656,8 +651,8 @@ int lora_radio_recv_duty_cycle_async(const struct device *dev,
+@@ -660,8 +679,8 @@ int lora_radio_recv_duty_cycle_async(const struct device *dev,
  	}
  
  	return lora_radio_rx_start(dev, LORA_RADIO_OP_RX_DUTY_CYCLE,

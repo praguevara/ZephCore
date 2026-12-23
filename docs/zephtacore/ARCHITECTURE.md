@@ -23,6 +23,14 @@ expiry is announced as a maintenance deadline one millisecond past it (at once w
 Each RX-stuck recovery (§5.2.2), and each `getCADFailMaxDuration()` of continuous LBT refusals, is counted per cause in
 `TxStall` (`zc.tx.stalls`): `ERR_EVENT_CAD_TIMEOUT` alone only says one happened.
 
+## 5. Native radio drivers
+
+**Interrupts and bus errors.** After each interrupt pass the standalone SX126x reads DIO1 and runs the pass again while it
+is high, five times in a row at most: an event raised between the read and the clear of the status leaves no edge. On every
+native radio, an async reception whose interrupt status cannot be read or cleared is started again
+(`lora_radio_rx_survives()`); that event is lost. If the radio does not take the restart, the reception ends, as before.
+`sx126x_hal_wait_busy()` sends one wake edge when BUSY stays high and then returns `-ETIMEDOUT`.
+
 ## 6.2 CompanionMesh
 
 - **Offline queue** (`helpers/OfflineQueue.h`, pure code, host tested): frames packed in a byte budget, each one length byte plus its bytes (at most `MAX_FRAME_SIZE`, 176), with a peek/confirm pattern (survives BLE drops); `CONFIG_ZEPHCORE_OFFLINE_QUEUE_BYTES`, default 22656 B, at least 128 frames (lowered on RAM-bound boards, ztc ADR 0030). A confirmed frame only moves the start; the frames are moved down when a new one needs the room at the end or one in the middle is dropped. When the queue is full the oldest channel messages are dropped until the new frame fits, as upstream drops its oldest channel message; when all of them would not make room, the new frame is discarded and never one that has not been sent, so a full queue can cost the newcomer but not the head of a running sync.
