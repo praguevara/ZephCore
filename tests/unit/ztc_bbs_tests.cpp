@@ -12,6 +12,7 @@
 #include "bbs/BbsFeeds.h"
 #include "bbs/BbsMedia.h"
 #include "bbs/BbsModemFraming.h"
+#include "bbs/BbsPeers.h"
 #include "bbs/BbsLocation.h"
 #include "bbs/BbsText.h"
 #include "bbs/BbsSync.h"
@@ -4694,4 +4695,38 @@ TEST(bbs_sync_turn_alternation, "ZTC-BBS-SYNC-013", "Replies and in-progress pul
 	CHECK(preferReply(true, false, true));
 	CHECK(preferReply(true, true, false));
 	CHECK(!preferReply(true, true, true));
+}
+
+TEST(bbs_peer_slot, "ZTC-BBS-084", "With the peer table full a newcomer outlives the strangers heard before it, and whoever has written is not displaced by adverts")
+{
+	struct Peer {
+		bool valid;
+		uint32_t last_activity;
+		uint32_t last_heard;
+		char who;
+	};
+	Peer peers[4] = {};
+	uint32_t now = 100;
+	auto advert = [&](char who) { peers[bbs::peerSlot(peers, 4)] = {true, 0, now++, who}; };
+	auto has = [&](char who) {
+		for (const Peer& p : peers) {
+			if (p.valid && p.who == who) return true;
+		}
+		return false;
+	};
+	for (char who : {'a', 'b', 'c', 'd'}) advert(who);
+	CHECK(has('a') && has('b') && has('c') && has('d'));
+	peers[0].last_activity = 5;
+	advert('N');
+	CHECK(has('N') && !has('b'));
+	advert('x');
+	CHECK(has('N') && !has('c'));
+	advert('y');
+	CHECK(has('N') && !has('d'));
+	/* 'a' wrote once: no number of adverts takes its place. */
+	for (int i = 0; i < 20; i++) advert('z');
+	CHECK(has('a') && !has('N'));
+	/* Everyone has written: the oldest message goes. */
+	for (int i = 0; i < 4; i++) peers[i].last_activity = (uint32_t)(50 - i);
+	CHECK(bbs::peerSlot(peers, 4) == 3);
 }

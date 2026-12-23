@@ -40,6 +40,7 @@
 #include <helpers/bbs/BbsStore.h>
 #include <helpers/bbs/BbsEngine.h>
 #include <helpers/bbs/BbsAnnouncements.h>  // ZTC
+#include <helpers/bbs/BbsPeers.h>  // ZTC
 #include "../helpers/bbs/BbsSync.h"
 #include <helpers/meshtastic/MtNodeInfo.h>  // mt::ChannelUtil
 #endif
@@ -323,7 +324,8 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     uint8_t out_path[MAX_PATH_SIZE];
     uint8_t out_path_len;
     uint32_t last_timestamp;
-    uint32_t last_activity;
+    uint32_t last_activity;  // clock time of its last message, 0 if it never wrote
+    uint32_t last_heard;     // uptime of its last advert, seconds
     char name[bbs::HANDLE_MAX + 1];  // from its advert; the handle a new user starts with
   };
   mesh::LocalIdentity _bbs_id;
