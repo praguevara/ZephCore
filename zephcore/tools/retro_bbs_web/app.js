@@ -403,6 +403,8 @@
     const server = await dev.gatt.connect();
     state.bleDevice = dev;
     state.contacts = [];
+    state.roomLastTs = 0;       // room state belongs to the node just left
+    state.bbsKnownRooms = [];
     state.selectedPkHex = '';
 
     try {
@@ -448,6 +450,8 @@
     state.serialReader = port.readable.getReader();
     state.transportMode = 'serial';
     state.contacts = [];
+    state.roomLastTs = 0;       // room state belongs to the node just left
+    state.bbsKnownRooms = [];
     state.selectedPkHex = '';
     el('st-transport').textContent = 'LINK: USB SERIAL';
     playHandshakeSfx();
@@ -1361,17 +1365,20 @@
 
   el('btn-rooms-discover').onclick = async () => {
     try {
-      const res = await sendB1('LIST:rooms:1');
-      if (!res.ok) { el('lbl-room-status').textContent = res.payload; return; }
-      state.bbsKnownRooms = [];
-      if (res.payload) {
-        for (const item of res.payload.split('|')) {
+      const rooms = [];
+      let pages = 1;
+      for (let page = 1; page <= pages; page++) {
+        const res = await sendB1(`LIST:rooms:${page}`);
+        if (!res.ok) { el('lbl-room-status').textContent = res.payload; return; }
+        pages = Number(res.pageStr.split('/')[1]) || 1;
+        for (const item of res.payload ? res.payload.split('|') : []) {
           const p = item.split(':');
           if (p.length >= 5) {
-            state.bbsKnownRooms.push({ kind: p[0], pkHex: p[1], name: p[2], age: Number(p[3]), hops: Number(p[4]) });
+            rooms.push({ kind: p[0], pkHex: p[1], name: p[2], age: Number(p[3]), hops: Number(p[4]) });
           }
         }
       }
+      state.bbsKnownRooms = rooms;
       refreshRoomSelect();
       el('lbl-room-status').textContent = `Discovered ${state.bbsKnownRooms.length} room(s).`;
     } catch (e) {
