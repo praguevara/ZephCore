@@ -2415,6 +2415,13 @@ static int lr20xx_zc_cad_rx_arm(const struct device *dev)
 {
 	struct lr20xx_data *data = dev->data;
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int ret = ztc_lr_cad_rx(&data->dual);  /* ZTC */
+
+	if (ret < 0) {
+		return ret;
+	}
+#endif
 	return lr20xx_status(lr20xx_radio_common_set_rx_with_timeout_in_rtc_step(
 		&data->hal_ctx,
 		zc_lora_ms_to_steps24(lr20xx_max_payload_ms(data), LR20XX_RTC_FREQ_HZ)));
@@ -2701,6 +2708,7 @@ static int lr20xx_lora_init(const struct device *dev)
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
 	data->dual.dev = dev;
 	data->dual.write = lr20xx_write_sync;
+	data->dual.recover = lr20xx_recover;
 	k_work_init_delayable(&data->dual.work, ztc_lr_work);
 #endif
 
