@@ -5,6 +5,7 @@
 
 #include "CompanionMesh.h"
 #include <helpers/bbs/BbsModemFraming.h>  /* ZTC */
+#include <helpers/ListCursor.h>  /* ZTC */
 #include <mesh/Utils.h>
 #include <helpers/AdvertDataHelpers.h>  /* ZTC */
 #include <helpers/TxtDataHelpers.h>
@@ -2598,18 +2599,43 @@ bool CompanionMesh::handleCmdAddUpdateContact(const uint8_t *data, size_t len)
 	return true;
 }
 
+/* ZTC: shared by the app command and the joystick UI. */
+bool CompanionMesh::deleteContact(const uint8_t *pub_key)
+{
+	int idx = 0;
+	ContactInfo ci;
+
+	while (idx < getNumContacts() &&
+	       !(getContactByIdx(idx, ci) && memcmp(ci.id.pub_key, pub_key, PUB_KEY_SIZE) == 0)) {
+		idx++;
+	}
+	if (idx >= getNumContacts()) {
+		return false;
+	}
+#if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
+	mtForgetContact(ci);
+#endif
+	const int total = getNumContacts();
+	if (!removeContact(ci)) {
+		return false;
+	}
+	/* The table moved down: a dump under way must not skip a contact. */
+	listItemRemoved(idx, _contact_iter_idx, _contact_iter_num);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)
+	int bbs_end = total;
+	listItemRemoved(idx, _bbs_contacts_next, bbs_end);
+#else
+	ARG_UNUSED(total);
+#endif
+	_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);
+	markContactsDirty();
+	return true;
+}
+
 bool CompanionMesh::handleCmdRemoveContact(const uint8_t *data, size_t len)
 {
 	if (len >= 1 + PUB_KEY_SIZE) {
-		ContactInfo *c = lookupContactByPubKey(&data[1], PUB_KEY_SIZE);
-#if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
-		if (c) {  /* ZTC */
-			mtForgetContact(*c);
-		}
-#endif
-		if (c && removeContact(*c)) {
-			_store->deleteBlobByKey(&data[1], PUB_KEY_SIZE);
-			markContactsDirty();
+		if (deleteContact(&data[1])) {  /* ZTC */
 			writeOKFrame();
 		} else {
 			writeErrFrame(ERR_NOT_FOUND);
