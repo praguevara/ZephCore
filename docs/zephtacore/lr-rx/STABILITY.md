@@ -197,3 +197,20 @@ De 12:09:44 a 12:19:48 CET, mismo arranque, sin TX de ninguno de los dos. En est
 | recv_errors | 5 | 2 |
 
 Las 23 huellas completas coincidieron una a una, 18 de tipo 5. Desfase absoluto mediano de 5,51 ms. Mediana de la diferencia de RSSI reportado T1000-E menos M1 de +15 dB. No se calibraron los receptores. En los minutos sexto y séptimo la diferencia conjunta fue de cinco recepciones (dos heard y tres dropped), con cuatro errores de la T1000-E y ninguno del M1. La asociación temporal no permite asignar un error a una trama. En esos minutos los flood fueron 2 y 2 en total. No se identifica una pérdida de texto de grupo en esta muestra. No hay huellas de la franja anterior ni un registro por trama de Meshtastic.
+
+## Error de bus durante la recepción (23 de diciembre de 2026)
+
+Desde d177ef9e, un fallo al leer o borrar la IRQ durante RX abortaba la recepción y borraba el callback, sin que el adaptador se enterase. Se forzó ese fallo en la T1000-E con [un parche solo de laboratorio](bus-error/lab-inject.patch) sobre bf8866ad. La imagen «viejo» usa el driver de 119c389d y la misma inyección. Modo 1, falla la lectura. Modo 2, falla el borrado. La M1 emitió cuatro sondas MTTM tras cada fallo, sin TX local de la T1000-E. Cada sonda se validó byte a byte. [Datos](bus-error/C-inyeccion.csv), [guion](bus-error/inject.py).
+
+| Driver | RX | Modo | Inyecciones | Estado después | Sondas recibidas |
+|---|---|---|---:|---|---:|
+| viejo | dual | 1 y 2 | 3 + 3 | NONE, sin callback | 0/24 |
+| viejo | continua | 1 y 2 | 3 + 3 | NONE, sin callback | 0/24 |
+| nuevo | dual | 1 y 2 | 5 + 5 | RX duty, con callback | 40/40 |
+| nuevo | continua | 1 y 2 | 5 + 5 | RX, con callback | 40/40 |
+
+En otra repetición el driver viejo siguió sordo unos cinco minutos hasta un advert propio, y entonces recibió 2/2. Cuadra con los silencios observados que terminaban al enviar, sin demostrar que tuvieran esta causa. En modo 2 con ciclo dual el driver nuevo reinicia el chip, y en 3 de 5 casos se perdió la trama en curso.
+
+La candidata limpia recibió en 12/12 ventanas en dual y 12/12 en continua, medido por contadores. Con la M1 emitiendo, salieron y se oyeron 6/6 adverts propios en cada modo, en 0,60 a 1,07 s. Un [seguimiento de 30 minutos](bus-error/D-soak.csv) terminó sin error. En el bloque final se perdió una de cuatro sondas, de causa no determinada.
+
+No se probaron timeouts reales de BUSY, fallos de la escritura diferida, la sonda CAD, LR2021 ni la puerta de TX frente al driver viejo.

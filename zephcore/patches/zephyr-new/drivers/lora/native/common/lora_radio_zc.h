@@ -98,6 +98,9 @@ struct lora_radio_zc {
 	atomic_t header_seen_at_ms;
 	atomic_t raw_header_seen_at_ms;
 	atomic_t preamble_seen_at_ms;
+	/* ZTC: a preamble the interrupt work took and cleared (dual RX of the LR
+	 * families): no status read shows it any more. */
+	atomic_t preamble_taken_at_ms;
 
 	/* False-preamble re-arms of the duty cycle, for `get dc.restarts` */
 	atomic_t dc_timeout_restarts;

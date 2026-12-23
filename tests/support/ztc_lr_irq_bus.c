@@ -6,15 +6,16 @@
 #define LOG_ERR(...) ((void)0)
 typedef int lr11xx_status_t;
 typedef uint32_t lr11xx_system_irq_mask_t;
-enum { LR11XX_STATUS_OK, LR11XX_SYSTEM_STANDBY_CFG_XOSC, LORA_RADIO_OP_RX = 5, LORA_RADIO_OP_RX_DUTY_CYCLE = 6,
+enum lora_radio_op { LORA_RADIO_OP_TX = 3, LORA_RADIO_OP_RX = 5, LORA_RADIO_OP_RX_DUTY_CYCLE = 6 };
+enum { LR11XX_STATUS_OK, LR11XX_SYSTEM_STANDBY_CFG_XOSC,
 	LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED = 16, LR11XX_SYSTEM_IRQ_SYNC_WORD_HEADER_VALID = 32,
 	LR11XX_SYSTEM_IRQ_HEADER_ERROR = 64, LR11XX_SYSTEM_IRQ_CMD_ERROR = 1 << 22,
 	LR11XX_SYSTEM_IRQ_ERROR = 1 << 23 };
 struct masks { unsigned irq_terminal, irq_header_valid; };
-struct bus { unsigned busy_timeouts, flags, late, acquisitions, fail, calls; };
+struct bus { unsigned busy_timeouts, flags, late, acquisitions, fail, calls, stuck; };
 struct lr11xx_data {
 	struct bus hal_ctx;
-	struct { int op; struct { unsigned rx_us, sleep_us; } duty_cycle; } common;
+	struct { enum lora_radio_op op; struct { unsigned rx_us, sleep_us; } duty_cycle; } common;
 	struct { unsigned duty_us; } dual;
 	struct { struct masks *ops; bool rx_packet_active; } zc;
 	unsigned last_irq_raw, dio1_stuck_count;
@@ -23,7 +24,10 @@ struct lr11xx_data {
 struct device { struct lr11xx_data *data; };
 static int lr11xx_system_get_irq_status(struct bus *bus, unsigned *raw)
 {
-	if (++bus->calls == bus->fail) return 1;
+	if (++bus->calls == bus->fail) {
+		bus->busy_timeouts += bus->stuck;
+		return 1;
+	}
 	*raw = bus->flags;
 	bus->flags |= bus->late;
 	bus->late = 0;
@@ -43,7 +47,8 @@ static int lr11xx_radio_set_rx_with_timeout_in_rtc_step(struct bus *bus, unsigne
 	bus->acquisitions++;
 	return 0;
 }
-#define lr11xx_recover(dev) ((void)0)
+static unsigned recovered;
+#define lr11xx_recover(dev) ((void)(dev), recovered++)
 #define ztc_lr_irq(...) 0
 #define atomic_set(...) ((void)0)
 #define lora_radio_zc_irq_note(...) ((void)0)
@@ -70,17 +75,24 @@ int ztc_lr_inject(unsigned late, unsigned *out)
 	return 0;
 }
 
-int ztc_lr_irq_failure(unsigned fault)
+/* out: whether the event was reported, chip resets, acquisitions, IRQ bits still pending */
+int ztc_lr_irq_failure(int op, bool standby, unsigned fault, bool busy, unsigned *out)
 {
 	struct masks masks = {0x4c8, 32};
-	struct lr11xx_data data = {.common = {6, {45502, 3235}}, .dual = {35000}, .zc = {&masks, false}};
+	struct lr11xx_data data = {.common = {op, {45502, 3235}}, .dual = {35000}, .zc = {&masks, false}};
 	const struct device dev = {&data};
 	unsigned irq = 16;
 
+	data.in_standby = standby;
 	data.hal_ctx.flags = irq;
 	data.hal_ctx.fail = fault;
+	data.hal_ctx.stuck = busy;
+	recovered = 0;
 	int rc = lr11xx_irq_get(&dev, &irq);
 
-	return rc == -EIO && !irq && !data.acquired && !data.hal_ctx.acquisitions &&
-	       data.hal_ctx.calls == fault;
+	out[0] = irq;
+	out[1] = recovered;
+	out[2] = data.hal_ctx.acquisitions + data.acquired;
+	out[3] = data.hal_ctx.flags;
+	return rc;
 }

@@ -517,16 +517,17 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
 	uint32_t failures = data->hal_ctx.busy_timeouts;
 	int rc = lr11xx_status(lr11xx_system_get_irq_status(&data->hal_ctx, &raw));
 	uint32_t irq;
-	bool duty = false;
+	bool left_rx = false;
 
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
 	/* op_abort drains stale IRQs after stop, while op still names RX. */
-	duty = !data->in_standby && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE &&
+	bool duty = !data->in_standby && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE &&
 	       data->dual.duty_us;
 	bool first = duty && !data->acquired && (raw & LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED) &&
 		     !(raw & (data->zc.ops->irq_terminal | data->zc.ops->irq_header_valid));
 
 	if (!rc && first) {
+		left_rx = true;
 		rc = lr11xx_status(lr11xx_system_set_standby(&data->hal_ctx,
 							     LR11XX_SYSTEM_STANDBY_CFG_XOSC));
 	}
@@ -545,11 +546,15 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
 #endif
 	if (rc) {
 		*irq_out = 0;
-		if (duty && failures != data->hal_ctx.busy_timeouts) {
-			lr11xx_recover(dev);
-			return 0;
+		if (data->in_standby || !op_is_rx(data->common.op)) {
+			return rc;
 		}
-		return rc;
+		/* ZTC: an error would end the reception, and nobody re-enters it. A
+		 * chip still in RX is read again while DIO1 stays high (irq_rearm). */
+		if (left_rx || failures != data->hal_ctx.busy_timeouts) {
+			lr11xx_recover(dev);
+		}
+		return 0;
 	}
 
 	/* CMD_ERROR is benign on this firmware; ERROR (bit 23) is a real fault. */
@@ -1063,15 +1068,10 @@ static bool lr11xx_rssi_begin(const struct device *dev)
 		return false;
 	}
 #endif
-	uint32_t failures = data->hal_ctx.busy_timeouts;
 
 	if (lr11xx_system_set_standby(&data->hal_ctx, LR11XX_SYSTEM_STANDBY_CFG_RC) != LR11XX_STATUS_OK ||
 	    lr11xx_radio_set_rx_with_timeout_in_rtc_step(&data->hal_ctx, 0xFFFFFF) != LR11XX_STATUS_OK) {
-		if (failures != data->hal_ctx.busy_timeouts) {
-			lr11xx_recover(dev);
-		} else {
-			lora_radio_op_abort(dev, -EIO);
-		}
+		lr11xx_recover(dev);  /* ZTC: the chip may have left RX */
 		return false;
 	}
 	data->in_standby = false;
@@ -1460,6 +1460,13 @@ static int lr11xx_zc_cad_rx_arm(const struct device *dev)
 {
 	struct lr11xx_data *data = dev->data;
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int ret = ztc_lr_cad_rx(&data->dual, &data->acquired);  /* ZTC */
+
+	if (ret < 0) {
+		return ret;
+	}
+#endif
 	data->in_standby = false;
 	return lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(
 		&data->hal_ctx, lr11xx_cad_rx_timeout_steps(data)));
@@ -1845,6 +1852,7 @@ static int lr11xx_lora_init(const struct device *dev)
 #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
 	data->dual.dev = dev;
 	data->dual.write = lr11xx_write_sync;
+	data->dual.recover = lr11xx_recover;
 	k_work_init_delayable(&data->dual.work, ztc_lr_work);
 #endif
 

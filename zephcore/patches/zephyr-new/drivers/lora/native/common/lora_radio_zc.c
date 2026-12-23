@@ -32,6 +32,7 @@ static void zc_reset_rx_busy(struct lora_radio_zc *zc)
 {
 	zc->rx_packet_active = false;
 	atomic_set(&zc->preamble_seen_at_ms, 0);
+	atomic_set(&zc->preamble_taken_at_ms, 0);  /* ZTC */
 	atomic_set(&zc->header_seen_at_ms, 0);
 	atomic_set(&zc->raw_header_seen_at_ms, 0);
 }
@@ -154,6 +155,13 @@ bool lora_radio_zc_is_receiving(const struct device *dev)
 		zc_release_gate(dev);
 		k_mutex_unlock(&common->lock);
 		return false;
+	}
+
+	/* ZTC: a preamble taken on DIO1 holds the gate for its grace, as the sticky
+	 * bit below does; every terminal interrupt and RX start clears it. */
+	seen = (uint32_t)atomic_get(&zc->preamble_taken_at_ms);
+	if (seen != 0 && (k_uptime_get_32() - seen) < ops->preamble_grace_ms(dev)) {
+		return true;
 	}
 
 	/* A duty-cycled reception the chip forbids the bus in: the latch above
