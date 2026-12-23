@@ -575,8 +575,8 @@ For non-parametrized tests omit the test_ prefix. An unknown case or a case
 belonging to another shard fails collection. A requested soak requires soak=true.
 
 ```sh
-# Use dev after integration. Pick one command below.
-ref=codex/meshbench-ack-discovery
+# Pick one command below.
+ref=dev
 gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=relay -f cases=repeat,stable,upstream_sync
 gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=mt-official -f cases=relay
 gh workflow run tests.yml -R xejarque/ZephtaCore --ref "$ref" -f suite=bbs-multi -f cases=bbs_sync_chain_3nodes
