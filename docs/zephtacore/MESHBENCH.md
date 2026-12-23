@@ -566,3 +566,22 @@ also recorded Bob's startup transmission overlapping Alice's test flood in
 repeat, stable and upstream_sync. The same startup boundary applies to all
 mixed Zephyr/official repeater scenarios. It does not serialize competing
 forwarders or change their backoff.
+
+### Targeted Actions runs
+
+Use the branch containing the workflow changes. Select one suite and optionally
+list exact case IDs separated by commas. Leave cases blank to run the group.
+For non-parametrized tests omit the test_ prefix. An unknown case or a case
+belonging to another shard fails collection. A requested soak requires soak=true.
+
+```sh
+gh workflow run tests.yml --ref dev -f suite=relay -f cases=repeat,stable,upstream_sync
+gh workflow run tests.yml --ref dev -f suite=mt-official -f cases=relay
+gh workflow run tests.yml --ref dev -f suite=bbs-multi -f cases=bbs_sync_chain_3nodes
+gh workflow run tests.yml --ref dev -f suite=full -f soak=true
+```
+
+Groups are host, relay, mt-official, zcommands, bbs, bbs-multi, bbs-window
+and esp32s3. Manual runs default to full for compatibility with the nightly
+dispatch. The separate repeats option runs the selected relay inventory ten
+times. PR and push triggers retain host coverage. Physical tests stay local.
