@@ -169,6 +169,15 @@ protected:
   */
   virtual void onRawDataRecv(Packet* packet) { }
 
+#ifdef CONFIG_ZEPHCORE_MESHFW
+  /**
+   * ZEPHCORE: any PAYLOAD_TYPE_RAW_CUSTOM packet heard with Direct routing, before it is
+   * routed: also one with hops left, for this node as next hop or for another, and repeats.
+   * Look only; what happens to the packet afterwards does not depend on it (ADR 0022).
+  */
+  virtual void onRawDataHeard(const Packet* packet) { }
+#endif
+
   /**
    * \brief  Perform search of local DB of matching GroupChannels.
    * \param  channels  OUT - store matching channels in this array, up to max_matches
