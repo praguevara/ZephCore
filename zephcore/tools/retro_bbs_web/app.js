@@ -403,8 +403,7 @@
     const server = await dev.gatt.connect();
     state.bleDevice = dev;
     state.contacts = [];
-    state.roomLastTs = 0;       // room state belongs to the node just left
-    state.bbsKnownRooms = [];
+    forgetRoom();
     state.selectedPkHex = '';
 
     try {
@@ -450,8 +449,7 @@
     state.serialReader = port.readable.getReader();
     state.transportMode = 'serial';
     state.contacts = [];
-    state.roomLastTs = 0;       // room state belongs to the node just left
-    state.bbsKnownRooms = [];
+    forgetRoom();
     state.selectedPkHex = '';
     el('st-transport').textContent = 'LINK: USB SERIAL';
     playHandshakeSfx();
@@ -515,8 +513,15 @@
     mediaUploads: new Map(),
   };
 
+  // Room state belongs to one BBS.
+  function forgetRoom() {
+    state.roomLastTs = 0;
+    state.bbsKnownRooms = [];
+  }
+
   function startDemo() {
     state.transportMode = 'demo';
+    forgetRoom();
     state.contacts = [{ pkHex: 'b0b0b0b0b001', type: 1, name: 'V43-Repeater-BBS' }];
     state.selectedPkHex = 'b0b0b0b0b001';
     el('st-transport').textContent = 'LINK: OFFLINE DEMO';
@@ -947,6 +952,8 @@
   // ── Event Bindings ─────────────────────────────────────────────────────
   el('sel-target').onchange = (ev) => {
     state.selectedPkHex = ev.target.value;
+    forgetRoom();
+    refreshRoomSelect();
     el('btn-hello').disabled = !state.selectedPkHex;
   };
   el('btn-ble').onclick = () => connectBle().catch((e) => appendLog('line-err', e.message));
@@ -1120,7 +1127,8 @@
   el('btn-wall-post').onclick = async () => {
     const t = el('txt-wall').value.trim();
     if (!t) return;
-    await sendB1(`WALL:${t}`);
+    const res = await sendB1(`WALL_POST:${t}`);
+    if (!res.ok) { appendLog('line-err', `Wall: ${res.payload}`); return; }
     el('txt-wall').value = '';
     el('btn-load-wall').click();
   };
@@ -1142,7 +1150,11 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = o;
-      b.onclick = () => sendB1(`VOTE:${pid}:${idx}`).then(() => el('btn-load-polls').click());
+      b.onclick = async () => {
+        const res = await sendB1(`POLL_VOTE:${pid}:${idx}`);
+        if (!res.ok) appendLog('line-err', `Vote: ${res.payload}`);
+        el('btn-load-polls').click();
+      };
       row.appendChild(b);
     });
     box.appendChild(row);
@@ -1366,10 +1378,11 @@
   el('btn-rooms-discover').onclick = async () => {
     try {
       const rooms = [];
+      let failed = '';
       let pages = 1;
       for (let page = 1; page <= pages; page++) {
-        const res = await sendB1(`LIST:rooms:${page}`);
-        if (!res.ok) { el('lbl-room-status').textContent = res.payload; return; }
+        const res = await sendB1(`LIST:rooms:${page}`).catch((e) => ({ ok: false, payload: e.message }));
+        if (!res.ok) { failed = res.payload; break; }  // keep the pages already read
         pages = Number(res.pageStr.split('/')[1]) || 1;
         for (const item of res.payload ? res.payload.split('|') : []) {
           const p = item.split(':');
@@ -1378,9 +1391,10 @@
           }
         }
       }
+      if (failed && !rooms.length) { el('lbl-room-status').textContent = failed; return; }
       state.bbsKnownRooms = rooms;
       refreshRoomSelect();
-      el('lbl-room-status').textContent = `Discovered ${state.bbsKnownRooms.length} room(s).`;
+      el('lbl-room-status').textContent = `Discovered ${rooms.length} room(s).${failed ? ` Incomplete: ${failed}` : ''}`;
     } catch (e) {
       appendLog('line-err', e.message);
     }

@@ -4525,6 +4525,7 @@ TEST(bbs_room_page_bounds, "ZTC-BBS-ROOM-004",
 		dir.hops = 63;
 		bridge.known_rooms.push_back(dir);
 	}
+	bridge.name = std::string(bbs::ROOM_NAME_MAX, 'r');  /* the longest title */
 	eng.setRoomBridge(&bridge);
 
 	uint8_t alice[bbs::PUBKEY_LEN]{};
@@ -4547,6 +4548,40 @@ TEST(bbs_room_page_bounds, "ZTC-BBS-ROOM-004",
 
 	eng.handleMessage(alice, "alice", 4000030, "@B1:ROOM_READ:3:4294967295", snap, false, reply, sizeof(reply), nev);
 	CHECK(std::string(reply) == "@B1:OK:3:65535/1:");
+
+	eng.handleMessage(alice, "alice", 4000040, "/rooms", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("[aaaaaaaa]") != std::string::npos);
+	CHECK(std::string(reply).find("[70707070]") != std::string::npos);
+	CHECK(std::string(reply).find("[71717171]") != std::string::npos);
+}
+
+TEST(bbs_room_auth_revoked, "ZTC-BBS-ROOM-005",
+     "Revoking the room logins ends /room pass and ROOM_AUTH") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+	FakeRoomBridge bridge;
+	bridge.access = bbs::ACCESS_PRIVATE;
+	eng.setRoomBridge(&bridge);
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x51, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(alice, "alice", 100, "@B1:ROOM_AUTH:1:secret", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:1:1/1:authed=1");
+	eng.handleMessage(alice, "alice", 110, "@B1:ROOM_READ:2:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("@B1:OK:2:") == 0);
+	eng.revokeRoomAuth();
+	eng.handleMessage(alice, "alice", 120, "@B1:ROOM_READ:3:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:ERR:3:0/0:ROOM_AUTH");
 }
 
 TEST(bbs_modem_room_tunnel, "ZTC-BBS-MODEM-ROOM-001",

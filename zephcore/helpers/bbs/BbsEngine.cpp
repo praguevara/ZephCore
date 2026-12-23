@@ -776,22 +776,31 @@ void BbsEngine::renderRooms(const UserRecord& u, uint32_t now_secs, char* reply,
 	}
 	int n = snprintf(reply, cap, "Rooms (%d):\n", (has_local ? 1 : 0) + remote_tot);
 	size_t used = n < 0 ? 0 : (size_t)n;
-	if (has_local) {
-		char pk[9];
-		formatHexPrefix(local.pubkey, 4, pk, sizeof(pk));
-		char line[48];
-		int l = snprintf(line, sizeof(line), "*%s [%s]\n", local.name, pk);
+	/* The rooms share what the title leaves of the reply: a long name is cut, never its room. */
+	auto addRoom = [&](const char* mark, const char* name, const char* tail, int left) {
+		const size_t share = cap > used ? (cap - used - 1) / (size_t)left : 0;
+		const size_t meta = strlen(mark) + strlen(tail);
+		const size_t fits = share > meta ? share - meta + 1 : 1;
+		char cut[ROOM_NAME_MAX + 1];
+		copyText(name, cut, fits < sizeof(cut) ? fits : sizeof(cut));
+		char line[80];
+		int l = snprintf(line, sizeof(line), "%s%s%s", mark, cut, tail);
 		appendItem(reply, cap, used, line, l, sizeof(line));
+	};
+	if (has_local) {
+		char pk[9], tail[16];
+		formatHexPrefix(local.pubkey, 4, pk, sizeof(pk));
+		snprintf(tail, sizeof(tail), " [%s]\n", pk);
+		addRoom("*", local.name, tail, got + 1);
 	}
 	for (int i = 0; i < got; i++) {
 		char pk[9];
 		formatHexPrefix(entries[i].pubkey, 4, pk, sizeof(pk));
 		uint32_t age_m = (now_secs >= entries[i].last_heard)
 				 ? (now_secs - entries[i].last_heard) / 60 : 0;
-		char line[48];
-		int l = snprintf(line, sizeof(line), "%s [%s] %uh %um\n",
-				 entries[i].name, pk, (unsigned)entries[i].hops, (unsigned)age_m);
-		appendItem(reply, cap, used, line, l, sizeof(line));
+		char tail[40];
+		snprintf(tail, sizeof(tail), " [%s] %uh %um\n", pk, (unsigned)entries[i].hops, (unsigned)age_m);
+		addRoom("", entries[i].name, tail, got - i);
 	}
 	finishReply(reply, cap, used);
 }
