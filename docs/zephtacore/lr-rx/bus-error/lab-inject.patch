@@ -1,0 +1,127 @@
+diff --git a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+index f1cc4c1d..7976dc7c 100644
+--- a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
++++ b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+@@ -462,8 +462,10 @@ static void lr11xx_dio1_callback(void *user_data)
+  * cycle (UM §7.2.6). A chip that will not take it gets a hardware reset. */
+ static int lr11xx_rx_prepare(const struct device *dev);
+ 
++static atomic_t lab_wakes; /* LAB */
+ static int lr11xx_wake(const struct device *dev)
+ {
++	atomic_inc(&lab_wakes);
+ 	struct lr11xx_data *data = dev->data;
+ 	const struct lr11xx_config *cfg = dev->config;
+ 
+@@ -509,13 +511,49 @@ static int lr11xx_zc_irq_clear(const struct device *dev, uint32_t mask)
+ 		&data->hal_ctx, mask | LR11XX_SYSTEM_IRQ_CMD_ERROR));
+ }
+ 
++/* LAB ONLY: fail one irq_get of a live reception. 1 = status read, 2 = clear. */
++static struct {
++	const struct device *dev;
++	atomic_t arm, done, op, raw, ms, recover, irqs, match, last;
++} lab;
++
++static bool lab_fault(struct lr11xx_data *data, int mode, uint32_t raw)
++{
++	if (data->in_standby || !op_is_rx(data->common.op) || !atomic_cas(&lab.arm, mode, 0)) {
++		return false;
++	}
++	atomic_set(&lab.op, data->common.op);
++	atomic_set(&lab.raw, raw);
++	atomic_set(&lab.ms, k_uptime_get_32());
++	atomic_inc(&lab.done);
++	return true;
++}
++
++/* Host memory only: never talks to the chip. */
++void ztc_lab_cmd(int arm, char *out, size_t size)
++{
++	struct lr11xx_data *data = lab.dev ? lab.dev->data : NULL;
++
++	if (arm >= 0) {
++		atomic_set(&lab.arm, arm);
++	}
++	snprintk(out, size, "J arm=%d done=%d iop=%d iraw=%x ims=%d op=%d stby=%d cbnull=%d rec=%d wake=%d irqs=%d match=%d last=%x now=%u",
++		 (int)atomic_get(&lab.arm), (int)atomic_get(&lab.done), (int)atomic_get(&lab.op),
++		 (unsigned int)atomic_get(&lab.raw), (int)atomic_get(&lab.ms),
++		 data ? (int)data->common.op : -1, data ? data->in_standby : -1,
++		 data ? data->common.rx_cb == NULL : -1, (int)atomic_get(&lab.recover),
++		 (int)atomic_get(&lab_wakes), (int)atomic_get(&lab.irqs), (int)atomic_get(&lab.match),
++		 (unsigned int)atomic_get(&lab.last), k_uptime_get_32());
++}
++
+ /* ZTC: a late terminal bit must survive until irq_rearm sees DIO1 high. */
+ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ {
+ 	struct lr11xx_data *data = dev->data;
+ 	lr11xx_system_irq_mask_t raw = 0;
+ 	uint32_t failures = data->hal_ctx.busy_timeouts;
+-	int rc = lr11xx_status(lr11xx_system_get_irq_status(&data->hal_ctx, &raw));
++	int rc = lab_fault(data, 1, 0) ? -EIO : /* LAB */
++		 lr11xx_status(lr11xx_system_get_irq_status(&data->hal_ctx, &raw));
+ 	uint32_t irq;
+ 	bool left_rx = false;
+ 
+@@ -533,8 +571,10 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ 	}
+ #endif
+ 	if (!rc) {
+-		rc = lr11xx_zc_irq_clear(dev, raw);
++		rc = lab_fault(data, 2, raw) ? -EIO : lr11xx_zc_irq_clear(dev, raw); /* LAB */
+ 	}
++	lab.dev = dev;
++	atomic_inc(&lab.irqs);
+ #ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+ 	if (!rc && first) {
+ 		uint32_t us = 2 * data->common.duty_cycle.rx_us + data->common.duty_cycle.sleep_us;
+@@ -598,6 +638,7 @@ static void lr11xx_recover(const struct device *dev)
+ 	struct lr11xx_data *data = dev->data;
+ 	const struct lr11xx_config *cfg = dev->config;
+ 
++	atomic_inc(&lab.recover); /* LAB */
+ 	lr11xx_hardware_reset(data, cfg);
+ 
+ 	if (op_is_rx(data->common.op)) {
+@@ -863,6 +904,17 @@ static int lr11xx_rx_read(const struct device *dev, uint32_t irq, uint8_t *buf,
+ 
+ 			len = MIN(rx_stat.pld_len_in_bytes, size);
+ 			lr11xx_regmem_read_buffer8(ctx, buf, rx_stat.buffer_start_pointer, len);
++			if (len == 48 && !memcmp(buf, "ZLRA", 4)) { /* LAB */
++				int i = 6;
++
++				while (i < 48 && buf[i] == (uint8_t)(buf[5] * 73 + i * 37 + i * i)) {
++					i++;
++				}
++				if (i == 48) {
++					atomic_set(&lab.last, buf[4] << 8 | buf[5]);
++					atomic_inc(&lab.match);
++				}
++			}
+ 		} else {
+ 			LOG_WRN("RX: invalid length");
+ 		}
+diff --git a/zephcore/src/main_companion.cpp b/zephcore/src/main_companion.cpp
+index b3f17a96..3d69aab4 100644
+--- a/zephcore/src/main_companion.cpp
++++ b/zephcore/src/main_companion.cpp
+@@ -868,10 +868,17 @@ static void companion_cli_exec(const char *line, uint32_t sender_timestamp,
+ #if ZEPHCORE_USB_STACK
+ /* A USB text-CLI line. The reply is framed like the repeater's serial CLI
+  * ("\r\n  -> <reply>\r\n") so web serial consoles render it the same. */
++extern "C" void ztc_lab_cmd(int arm, char *out, size_t size); /* LAB */
+ static void companion_cli_run(const char *line)
+ {
+ 	char reply[COMPANION_CLI_PREFIX_ROOM + CLI_REPLY_SIZE];
+-	companion_mesh.handleCommand(line, 0, reply);
++	if (!strcmp(line, "inj")) {
++		ztc_lab_cmd(-1, reply, sizeof(reply));
++	} else if (!strncmp(line, "inj ", 4) && line[4] >= '0' && line[4] <= '2' && !line[5]) {
++		ztc_lab_cmd(line[4] - '0', reply, sizeof(reply));
++	} else {
++		companion_mesh.handleCommand(line, 0, reply);
++	}
+ 	if (reply[0] != '\0') {
+ 		zephcore_usb_companion_write_text("\r\n  -> ", 7);
+ 		zephcore_usb_companion_write_text(reply, strlen(reply));
