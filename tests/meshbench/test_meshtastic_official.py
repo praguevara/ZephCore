@@ -150,7 +150,7 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					else:
 						links = (("MtA", "MtB", 95),)
 					for a, b, loss in links:
-						wb.call("link.pin", {"a": a, "b": b, "loss_db": 200 if case == "relay" else loss})
+						wb.call("link.pin", {"a": a, "b": b, "loss_db": loss})
 					wb.call("radio.preset", {"preset": PRESET})
 					wb.sim.start(firmware_wait=timedelta(minutes=3))
 					if relay:
@@ -174,6 +174,13 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					for name in ports:
 						verify_flash(nodes / name, image)
 						wait(f"{name} radio", lambda: b"SX1262 init success" in console(name))
+					if case == "relay":
+						# Provision and reboot only after the repeater's startup NodeInfo leaves the air.
+						def startup_complete():
+							now = wb.sim.state().now_ms
+							return any(e.kind == "tx" and e.from_ == "Relay" and e.detail.startswith("88 bytes,")
+								and e.at_ms + int(e.detail.split(", ")[1].split()[0]) <= now for e in wb.events.recent(200))
+						wait("Relay startup NodeInfo", startup_complete)
 					# The region is UNSET on a fresh node: set it, with a fixed key so no key is generated.
 					marks = {}
 					for index, name in enumerate(ports):
@@ -197,15 +204,6 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					for name in ports:
 						api[name] = TCPInterface(hostname="127.0.0.1", portNumber=ports[name], timeout=120)
 						assert api[name].localNode.localConfig.lora.region == config_pb2.Config.LoRaConfig.RegionCode.EU_868
-					if case == "relay":
-						# Bring the links up after the repeater's autonomous NodeInfo leaves the air.
-						def startup_complete():
-							now = wb.sim.state().now_ms
-							return any(e.kind == "tx" and e.from_ == "Relay" and e.detail.startswith("88 bytes,")
-								and e.at_ms + int(e.detail.split(", ")[1].split()[0]) <= now for e in wb.events.recent(200))
-						wait("Relay startup NodeInfo", startup_complete)
-						for name in ports:
-							wb.call("link.pin", {"a": name, "b": "Relay", "loss_db": 95})
 					num = {name: api[name].myInfo.my_node_num for name in ports}
 					if case == "hop_limit_zero":
 						start = wb.sim.state().now_ms

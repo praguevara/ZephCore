@@ -554,9 +554,9 @@ Bob also sent an 88-byte NodeInfo in that window (packets 6 and 7).
 [Run 51176026399](https://github.com/xejarque/ZephtaCore/actions/runs/51176026399)
 lost the ping when MtB rebroadcast the repeater's startup NodeInfo (radio ID
 0x7f775a7c). MtB keyed at 36750 ms and the ping ended at 36753 ms.
-The isolated Meshtastic relay scenario brings its two 95 dB links up after
-the repeater's startup NodeInfo finishes. The clients retain their default
-roles. The dual-protocol case keeps the links up from boot. Setting CLIENT_MUTE
+The isolated Meshtastic relay scenario configures and reboots the clients after
+the repeater's startup NodeInfo finishes, with both 95 dB links fixed from boot. The clients retain their default
+roles. Re-pinning links during the run reset the engine clock and trace in run 51251469154. Setting CLIENT_MUTE
 during provisioning did not persist across reboot in run 51212510162. The same run's collision recovery probe
 overlapped Bob's 127-byte startup advert at 105910 ms. Start the two-sender
 test after all three startup adverts finish. Both test rounds still run.
