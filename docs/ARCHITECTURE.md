@@ -1161,7 +1161,8 @@ command it answers: that client gets it in order and never loses it (held while 
 command is read meanwhile); every other connected client gets a copy only if it has room, so a client that stops
 reading holds up nobody. Pushes go to every client, lossy. A held reply whose client leaves is dropped and any
 un-confirmed queued message stays queued for the next sync, also while other clients stay connected.
-The contact dump stays with the client that asked for it, also when another sends a command meanwhile.
+The contact dump stays with the client that asked for it, also when another sends a command meanwhile;
+only an app opening its session (`CMD_APP_START`) ends it.
 
 - **`adapters/ble/ZephyrBLE.cpp`** (+ `ble_gatt_layout.cpp`, `ble_dfu.cpp`): BLE NUS. Blocks ESP32 light sleep from
   connect until the link is encrypted (pairing does not survive sleep); an encrypted link and advertising do not
