@@ -40,6 +40,18 @@ public:
 		memcpy(slot->key, key, 32);
 	}
 
+	/* The first node whose key is kept and match(node) accepts. */
+	template <typename Match> bool findNode(Match match, uint32_t &node) const
+	{
+		for (const Entry &e : _entries) {
+			if (e.used && match(e.node)) {
+				node = e.node;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	void remove(uint32_t node)
 	{
 		Entry *slot = find(node);

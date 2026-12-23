@@ -203,7 +203,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     void onNodeInfo(uint32_t from, const mt::User& user) override;
     void onPosition(uint32_t, const mt::Position&) override {}
     void onNodeInfoRequest(const mt::NodeInfoAsk& ask) override;
-    void onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack, const char* text, size_t len,
+    bool onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack, const char* text, size_t len,
                       int8_t snr_x4, uint8_t hops, uint8_t ack_hops) override;
     void onDirectRepeat(uint32_t from, uint32_t id) override;
     void onAck(uint32_t from, uint32_t request_id, uint32_t error_reason) override;
