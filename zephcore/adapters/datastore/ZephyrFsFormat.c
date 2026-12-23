@@ -159,6 +159,11 @@ bool zephcore_fs_format_all(bool *out_ext_mounted)
 	flatten(PARTITION_ID(qspi_storage_partition), "qspi_storage_partition");
 #endif
 
+#if DT_PROP(DT_NODELABEL(lfs), no_format)
+	/* Not at boot (meshfw.overlay), but here it is what was asked for. */
+	FS_FSTAB_ENTRY(DT_NODELABEL(lfs)).flags &= ~FS_MOUNT_FLAG_NO_FORMAT;
+#endif
+
 	/* Remount: littlefs_mount() auto-formats blank flash, then mounts. */
 	int rc = fs_mount(&FS_FSTAB_ENTRY(DT_NODELABEL(lfs)));
 	bool mounted = zephcore_fs_is_mounted(LFS_MNT_POINT);

@@ -351,6 +351,17 @@ set(_zc_fw_version "${ZEPHCORE_FIRMWARE_VERSION}")
 if(CONFIG_ZEPHCORE_LBT_LOGGING)
     string(APPEND _zc_fw_version "+lbtlog")   # diagnostic build, visible in `ver`
 endif()
+if(CONFIG_ZEPHCORE_MESHFW)
+    # Tells an OTA build from the stock one: a stock UF2 dropped on it replaces the loader.
+    string(APPEND _zc_fw_version "-ota")
+    file(STRINGS Kconfig _zc_test_keys REGEX "^\tdefault \"[0-9a-f]+\"$")
+    list(TRANSFORM _zc_test_keys REPLACE "^.*\"([0-9a-f]+)\".*$" "\\1")
+    if(CONFIG_ZEPHCORE_MESHFW_KEY1 IN_LIST _zc_test_keys OR CONFIG_ZEPHCORE_MESHFW_KEY2 IN_LIST _zc_test_keys)
+        string(APPEND _zc_fw_version "+testkeys")
+        set(ZEPHCORE_MESHFW_TEST_KEYS TRUE)
+        message(WARNING "ZephCore meshfw: TEST release keys, anybody can sign for this build. Not for deployment.")
+    endif()
+endif()
 add_definitions(-DFIRMWARE_VERSION="${_zc_fw_version}")
 # Advert tag (CONFIG_ZEPHCORE_ADVERT_TAG) carries minor/patch of a 1.x version.
 if(ZEPHCORE_FIRMWARE_VERSION MATCHES "^1\\.([0-9]+)\\.([0-9]+)")
@@ -875,11 +886,16 @@ if(CONFIG_ZEPHCORE_BLE_OTA)
   target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters/ota)
 endif()
 
+# ========== Firmware over LoRa (meshfw): core, adapter, loader, seed image ==========
+if(CONFIG_ZEPHCORE_MESHFW)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/meshfw.cmake)
+endif()
+
 # ========== Post-build: Generate DFU zip for OTA updates (nRF52 only) ==========
 # This runs after ALL build steps (linking, objcopy) via a custom target
 # Only applicable on nRF52 boards with Adafruit bootloader
 find_program(ADAFRUIT_NRFUTIL adafruit-nrfutil)
-if(ADAFRUIT_NRFUTIL AND ZEPHCORE_PLATFORM STREQUAL "nrf52")
+if(ADAFRUIT_NRFUTIL AND ZEPHCORE_PLATFORM STREQUAL "nrf52" AND NOT CONFIG_ZEPHCORE_MESHFW)
   set(DFU_ZIP "${CMAKE_BINARY_DIR}/zephyr/zephyr.zip")
   set(DFU_HEX "${CMAKE_BINARY_DIR}/zephyr/zephyr.hex")
   add_custom_target(dfu_zip ALL

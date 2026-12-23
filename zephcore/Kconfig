@@ -1330,6 +1330,51 @@ config ZEPHCORE_BLE_OTA_WINDOW_S
 
 endmenu
 
+menu "Mesh firmware update (meshfw)"
+
+config ZEPHCORE_MESHFW
+	bool "Signed firmware patches over LoRa"
+	depends on ZEPHCORE_ROLE_REPEATER && SOC_SERIES_NRF52
+	depends on $(dt_nodelabel_exists,meshfw_loader)
+	depends on FLASH_MAP && FLASH_PAGE_LAYOUT
+	help
+	  Receive, check, install and undo signed patches (docs/MESHFW.md,
+	  ADR 0022). Enabled by boards/common/meshfw.conf, whose overlay
+	  divides the application area into a loader page and two slots. The
+	  first install is the seed image (zephcore-seed.uf2) over USB.
+
+if ZEPHCORE_MESHFW
+
+config ZEPHCORE_MESHFW_KEY1
+	string "Release key 1 (Ed25519 public key, 64 hex digits)"
+	default "b0f4dfc24162f85e80483cd1884f36b0798982733b641709feaa733c34ee75cf"
+	help
+	  Either release key may sign a package. The default is a TEST key:
+	  its private half is in tools/meshfw/release.py, so anybody can sign for
+	  this build. Never deploy it.
+
+config ZEPHCORE_MESHFW_KEY2
+	string "Release key 2 (Ed25519 public key, 64 hex digits)"
+	default "a72be4777662ac17a79deb258e11208c28602e4f93baa49bc2cccb9ef8615243"
+	help
+	  See ZEPHCORE_MESHFW_KEY1. The default is a TEST key too.
+
+config ZEPHCORE_MESHFW_TRIAL_WDT
+	bool "Loader arms the hardware watchdog for unconfirmed images"
+	help
+	  The loader starts the watchdog (300 s) only when it boots an image
+	  that is still on trial; the image feeds it. An exception to the
+	  project's rule against a hardware watchdog, so off by default
+	  (ADR 0022).
+
+config ZEPHCORE_MESHFW_WORKER_STACK_SIZE
+	int "Stack of the low-priority worker thread"
+	default 4096
+
+endif # ZEPHCORE_MESHFW
+
+endmenu
+
 menu "UI Configuration"
 
 config ZEPHCORE_UI_BUTTONS
