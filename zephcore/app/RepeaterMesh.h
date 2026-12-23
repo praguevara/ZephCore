@@ -641,6 +641,7 @@ public:
   }
 
   bool savePrefs() override;  // ZEPHCORE: through RepeaterDataStore (ZTC: bool)
+  void onReadOnlyPasswordChanged() override { acl.revokeSharedLogins(PERM_ACL_READ_ONLY); }  // ZTC: upstream PR #127
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 
