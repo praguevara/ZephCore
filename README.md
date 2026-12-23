@@ -40,6 +40,11 @@ project; ZephCore follows them and does not change what goes over the air.
 > About 99% of this code was written by AI. A human decides what gets built and tests it on real radios.
 > More on that [at the bottom](#who-wrote-this).
 
+> [!IMPORTANT]
+> **This fork adds firmware updates over LoRa** for nRF52840 repeaters: signed patches of a few KB, also through stock repeaters,
+> with a trial and an automatic way back. See [docs/MESHFW.md](docs/MESHFW.md). It is tested in simulation and in an emulator and
+> **has not run on real hardware yet**. It is a build option; without it the firmware is unchanged. Based on release 1.19.1.
+
 ## Get it on your device
 
 1. **Web flasher** (easiest): open [zephcore.meshcore.dev](https://zephcore.meshcore.dev) in Chrome or

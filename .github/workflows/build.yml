@@ -92,6 +92,8 @@ jobs:
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/forwarder.conf;boards/nrf52840/rak4631/rak13300.conf"
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/radiacode.conf"
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/sensor.conf"
+        west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw.conf"
+        west build -b sensecap_solar zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw.conf"
 
     - name: ccache stats
       if: always()

@@ -198,6 +198,38 @@ off does not count. Packet-logging builds print a `DEAD` line for each refused r
 
 ---
 
+## Firmware over LoRa (ZephCore only; nRF52840 repeaters built with `boards/common/meshfw.conf`)
+
+Step by step, and what each reply means: [MESHFW.md](MESHFW.md). Every reply starts with the state of the node (`idle`, `asking`,
+`getting`, `building`, `ready`, `installing`, `trial`, `going back`, `holding`, ...). Versions are written `1.19.1`.
+
+| Command | Description |
+|---------|-------------|
+| `fw` | State, progress, and what is missing |
+| `fw update <version> [via <hash,hash,...>] [force]` | Fetch the package that takes this build to `<version>`, rebuild the release and install it; waits by itself while the battery is low or a neighbour is in a trial. Without `via` only nodes in direct range are asked. `via`: the repeaters between here and the holder, nearest to here first, 2 or 4 hex digits each, all the same length, 8 bytes at most (4 repeaters with 4 digits). `force`: a release that failed its health check here, or a patch over 10 KB through repeaters |
+| `fw get <version> [via ...] [force]` | The same without installing |
+| `fw install <version> [lowbat] [force]` | Install the package that is `ready`, then about 20 s offline and a trial of at least 24 h |
+| `fw back` | Previous release: ends a trial, or undoes a confirmed update |
+| `fw keep <version>` | End a trial early and keep the release |
+| `fw pause [hours]` | Send and rebuild nothing for that long (24), `0` to go on |
+| `fw drop` | Forget the package and the download, and cancel an installation that has not restarted the node yet |
+| `fw log` | The last events |
+| `fw keys` | Fingerprints of the release keys. `TEST KEYS`: anybody can sign for this build |
+| `fw load <offset> <hex>` | *(USB only)* A part of a package file; use `tools/meshfw/usbload.py` |
+| `set fw.share on\|off` | Keep and serve packages overheard for this build. Default on |
+| `set fw.duty <0.1-100>` | Air time for firmware, percent of any hour. Default 5.0. `set dutycycle` limits the total of the node |
+| `set fw.lock off\|usb` | `usb`: updates and key changes only over the cable. Only the cable opens it again |
+| `set fw.key1 <64 hex digits>\|default`, `fw.key2` | Replace a release key (Ed25519 public key, for example that of your companion) |
+| `get fw.share`, `get fw.duty`, `get fw.lock` | Current values |
+
+A remote admin command holds 160 characters, more than the longest `fw update` needs.
+
+While a release is on trial, `reboot`, `clkreboot`, `poweroff`, `shutdown`, `start dfu`, `start ota`, `tempradio`, `set radio` and
+`set freq` are refused unless the line ends in ` force`; `erase` and `set prv.key` are refused in any case. `erase` outside a trial also
+wipes the copies of key and preferences that an install makes. `ver` shows `-ota` for these builds.
+
+---
+
 ## Statistics & Logging
 
 | Command | Description |

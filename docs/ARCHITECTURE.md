@@ -144,7 +144,8 @@ zephcore/
 │   └── zephyr-new/         # New files (LR11xx/LR20xx drivers, native Linux SPI/GPIO, DTS bindings)
 │
 ├── lib/monocypher/         # Vendored crypto library (Ed25519/X25519)
-├── tools/                  # Formatter (flash erase) + LR1110 firmware updater
+├── lib/meshfw/             # Firmware over LoRa: portable core, patch decoder, loader (PROTOCOL.md)
+├── tools/                  # Formatter (flash erase), LR1110 firmware updater, meshfw/ (seed image, packages, PC holder)
 ├── CMakeLists.txt          # Build orchestration
 ├── Kconfig                 # All ZephCore configuration options
 ├── Kconfig.psram           # ESP32 PSRAM auto-enable from devicetree
@@ -842,6 +843,8 @@ Autonomous operation features:
 - **Temporary radio params**: `tempradio` command applies freq/bw/sf/cr via `LoRaRadio::setRadioOverride()` (does not mutate `_prefs`); auto-revert timer calls `clearRadioOverride()` to fall back to saved prefs
 - **WiFi+MQTT uplink** (ESP32, `CONFIG_ZEPHCORE_REPEATER_UPLINK`): `RepeaterUplink.cpp` reports packets observer-style while still repeating; configured via `set uplink.*` CLI
 
+- **Firmware over LoRa** (nRF52840, `boards/common/meshfw.conf`, ADR 0022): the portable core in `lib/meshfw` is fed by `adapters/meshfw`. `RepeaterMesh` implements `MeshfwHost`: raw frames out at priority 254 (`meshfwSend()`), every direct `RAW_CUSTOM` in through `Mesh::onRawDataHeard()` before routing, and four kinds of health evidence (a packet heard, a DISCOVER_RESP, a TRACE over a neighbour back, a forwarded flood heard with another hash after ours). The worker thread runs at the lowest priority; `meshfw_loop()` runs on every pass of the server event loop
+
 ### 6.3.1 ForwarderMesh
 
 Two radios, one node (ADR 0015). `app/ForwarderMesh.cpp` builds two `ForwarderSide`s, each a `RepeaterMesh` on its
@@ -1308,6 +1311,7 @@ New drivers in `patches/zephyr-new/` (LR11xx, LR20xx, the ZephCore operation lay
 
 **nRF52840 SD v6**: SoftDevice 152KB → App 680KB → NVS 16KB → LFS 128KB → UF2 48KB
 **nRF52840 SD v7**: SoftDevice 156KB → App 676KB → NVS 16KB → LFS 128KB → UF2 48KB
+**nRF52840 with `meshfw.conf`** (either SoftDevice): the App area becomes loader 4KB → job pages 8KB → slot A 332KB (v6) / 328KB (v7) → slot B 324KB @0x7C000 → core records 8KB @0xCD000 → keep page 4KB @0xCF000. In slot B the staged image starts one page in (the previous image lies at its start after an install) and the package fills it from the top page downwards; `meshfw_store_pages()` divides the rest
 **ESP32 (4MB)**: Boot + App → LFS 192KB + NVS 16KB
 **ESP32-S3 (8/16MB)**: Boot + App → LFS 384KB + NVS 16KB
 **ESP32-S31 (16MB)**: MCUboot @0x2000 → App slots @0x10000 (2 × 7.75MB) → LFS 384KB → NVS 16KB
@@ -1465,6 +1469,8 @@ Codes `0x80`–`0x90` (`PUSH_CODE_*` in `app/CompanionMesh.h`). Most used:
 | `/lfs/repeater/acl` | Client ACL | 136B × N records |
 | `/lfs/repeater/regions2` | Region map | Header + 164B × N entries |
 | `/lfs/repeater/sensor` | Sensor alert rules, series, read interval | One versioned blob (`SensorRules::save()`), atomic replace; a damaged one is ignored for the defaults |
+| `meshfw_state` (raw, 0xCD000, `meshfw.conf` builds) | Records of the update core: log, settings, keys set over USB | 64B records with CRC, two pages in turn |
+| `meshfw_keep` (raw, 0xCF000, `meshfw.conf` builds) | Identity, `prefs.json` and wall clock as they were before an install, hourly clock during a trial | `struct meshfw_keep`; restored only in or after that trial, wiped by `erase` |
 | `storage_partition` (NVS, 0xD0000 nRF52) | BLE bonds + Zephyr settings | NVS settings backend (≥1.16.2; old `/lfs/settings` file detected by self-heal) |
 
 > **Roles are not interchangeable.** Each role formats the whole volume on its first boot if the
@@ -1597,6 +1603,9 @@ deliberately diagnostic-only and recover nothing.
 | BLE TX timeout | `ZephyrBLE.cpp` (`BLE_TX_TIMEOUT_MS`) | 2 s | `ble_tx_in_progress` set with no completion callback → clear the flag and proceed to the next TX. Sits 3 s inside the 5 s supervision timeout. |
 | USB partial-input | `ZephyrCompanionUSB.cpp` (`USB_FRAME_TIMEOUT_MS`) | byte-driven | Mid-frame or mid-text-line too long → reset parser to `USB_RX_IDLE`. **Not a timer** — it only runs when bytes arrive, so it never wakes a sleeping node. |
 | Buzzer safety | `helpers/ui/buzzer.c` (`BUZZER_TONE_MAX_MS`) | 2 s | Note handler stalls → silence PWM + amp off. The PWM block is autonomous and would otherwise drive the pin forever after a crash or work-queue stall. |
+
+| Firmware trial | `lib/meshfw` (`trial_tick`), loader `lib/meshfw/zcboot.c` | 24 to 72 h of up time; 3 starts | No proof of relaying by 72 h, a changed identity, or three starts without a verdict → the previous image comes back. `meshfw.conf` builds only (ADR 0022). |
+| Trial hardware watchdog | loader `adapters/meshfw/loader/main_nrf.c`, fed in `meshfw_loop()` | 300 s | Only with `CONFIG_ZEPHCORE_MESHFW_TRIAL_WDT` (default off, ADR 0022 D7): armed by the loader for an image on trial → reset, which counts as a failed start. |
 
 ### 15.2 Unnamed, same job
 

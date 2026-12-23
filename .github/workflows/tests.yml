@@ -29,3 +29,13 @@ jobs:
       # The runner image ships Python 3.12, CMake, Ninja and GCC.
       - run: python3 tests/run.py run --sanitize
       - run: test -x build-tests/sanitize/zephcore_fs_unit
+
+  # Firmware over LoRa: rules, the two firmware threads as real threads, fuzzing, simulated networks.
+  meshfw:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # ThreadSanitizer of GCC 13 does not start with more random bits than this.
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - run: tests/meshfw/run.sh SEEDS=5
