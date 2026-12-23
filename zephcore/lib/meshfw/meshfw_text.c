@@ -1,0 +1,156 @@
+/* SPDX-License-Identifier: MIT */
+/* Reading and writing the text of commands and replies. */
+#include "meshfw_priv.h"
+
+#include <stdarg.h>
+
+static const char *state_name(const struct meshfw *m)
+{
+	if (!m->enrolled) {
+		return "off";
+	}
+	if (m->phase == PHASE_RESET) {
+		return "restarting";
+	}
+	if (m->phase == PHASE_BACK || m->cfg.install == INSTALL_LEAVING) {
+		return "going back";
+	}
+	if (m->trial) {
+		return "trial";
+	}
+	if (m->phase) {
+		return "installing";
+	}
+	if (paused(m)) {
+		return "paused";
+	}
+	if (m->loading || (m->package == PKG_PART && m->cfg.loaded)) {
+		return "loading";
+	}
+	if (m->cfg.goal) {
+		return !mfw_goal_here(m) || m->package == PKG_NONE ? "asking"
+		       : m->package != PKG_FULL                    ? "getting"
+		       : m->image == IMAGE_READY                   ? "ready"
+								   : "building";
+	}
+	return m->package == PKG_FULL ? "holding" : m->package == PKG_NONE ? "idle" : "listening";
+}
+
+/* The answer to a command, with the state in front */
+void mfw_reply(struct meshfw *m, char *r, const char *fmt, ...)
+{
+	int n = snprintf(r, MESHFW_REPLY, "%s: ", state_name(m));
+	va_list a;
+
+	va_start(a, fmt);
+	vsnprintf(r + n, (size_t)(MESHFW_REPLY - n), fmt, a);
+	va_end(a);
+}
+
+/* main thread only; four results stay valid */
+const char *mfw_ver_text(uint32_t v)
+{
+	static char b[4][20];
+	static uint8_t at;
+	char *s = b[at++ & 3];
+	int n = snprintf(s, sizeof(b[0]), "%u.%u.%u", (unsigned)(v >> 24), (unsigned)(v >> 16 & 255),
+			 (unsigned)(v >> 8 & 255));
+
+	if (v & 255) {
+		snprintf(s + n, sizeof(b[0]) - (size_t)n, "-%u", (unsigned)(v & 255));
+	}
+	return s;
+}
+
+bool mfw_take_number(const char **s, uint32_t max, uint32_t *v)
+{
+	const char *p = *s;
+
+	for (*v = 0; *p >= '0' && *p <= '9'; p++) {
+		*v = *v * 10 + (uint32_t)(*p - '0');
+		if (*v > max) {
+			return false;
+		}
+	}
+	if (p == *s) {
+		return false;
+	}
+	*s = p;
+	return true;
+}
+
+/* "1.19.1" or "1.19.1-2", then a space or the end */
+uint32_t mfw_take_version(const char **s)
+{
+	uint32_t v = 0, x;
+
+	for (int i = 0; i < 3; i++) {
+		if ((i && (**s != '.' || !*++*s)) || !mfw_take_number(s, 255, &x)) {
+			return 0;
+		}
+		v = v << 8 | x;
+	}
+	x = 0;
+	if (**s == '-') {
+		(*s)++;
+		if (!mfw_take_number(s, 255, &x)) {
+			return 0;
+		}
+	}
+	if (**s && **s != ' ') {
+		return 0;
+	}
+	while (**s == ' ') {
+		(*s)++;
+	}
+	return v << 8 | x;
+}
+
+bool mfw_take_word(const char **s, const char *w)
+{
+	size_t n = strlen(w);
+
+	if (strncmp(*s, w, n) || ((*s)[n] && (*s)[n] != ' ')) {
+		return false;
+	}
+	*s += n;
+	while (**s == ' ') {
+		(*s)++;
+	}
+	return true;
+}
+
+int mfw_hex1(char c)
+{
+	if (c >= '0' && c <= '9') {
+		return c - '0';
+	}
+	if (c >= 'a' && c <= 'f') {
+		return c - 'a' + 10;
+	}
+	if (c >= 'A' && c <= 'F') {
+		return c - 'A' + 10;
+	}
+	return -1;
+}
+
+int mfw_hex2(const char *s)
+{
+	int hi = mfw_hex1(s[0]), lo = hi < 0 ? -1 : mfw_hex1(s[1]);
+
+	return lo < 0 ? -1 : hi << 4 | lo;
+}
+
+/* "2" or "2.5" up to 100, in tenths */
+bool mfw_tenths(const char *s, uint32_t *v)
+{
+	if (!mfw_take_number(&s, 100, v)) {
+		return false;
+	}
+	*v *= 10;
+	if (*s == '.' && s[1] >= '0' && s[1] <= '9') {
+		*v += (uint32_t)(s[1] - '0');
+		s += 2;
+	}
+	return !*s;
+}
