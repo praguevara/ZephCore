@@ -457,7 +457,7 @@ config ZEPHCORE_ACK_TABLE_SIZE
 	  once costs delivery confirmations: a peer working through a backlog
 	  can answer seconds later, and an entry evicted before its ACK
 	  arrives leaves the message unconfirmed, prompting a retry that adds
-	  further load. Each entry costs 16 bytes.
+	  further load. Each entry costs 52 bytes.
 
 config ZEPHCORE_MAX_CONNECTIONS
 	int "Maximum server connections"

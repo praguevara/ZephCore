@@ -1,8 +1,12 @@
 #include "test.h"
 #include "dispatcher_fixture.h"
 #include <BaseChatMesh.h>
+#include <algorithm>
 #include <cstring>
+#include <string>
+#include <vector>
 #include <AdvertDataHelpers.h>
+#include <helpers/ListCursor.h>
 
 extern int (*test_mac_then_decrypt)(const uint8_t*, uint8_t*, const uint8_t*, int);
 
@@ -218,5 +222,37 @@ TEST(full_table_no_foreign, "ZTC-CHAT-009", "With no bridge contact to drop, a f
     f.mesh.overwrite = true;
     CHECK(f.mesh.addContact(numbered(900, 500)));
     CHECK(!holds(f.mesh, 1) && holds(f.mesh, 900) && f.mesh.overwritten == 1);
+}
+
+TEST(dump_survives_removal, "ZTC-CHAT-010", "Removing a contact while the table is listed neither skips nor repeats another") {
+    /* Remove slot `gone` when `sent` items are out; every other contact must go out once. */
+    for (int gone = 0; gone < 5; ++gone) {
+        for (int sent = 0; sent <= 5; ++sent) {
+            ChatFixture f;
+            for (int i = 1; i <= 5; ++i) CHECK(f.mesh.addContact(numbered(i, 100 + i)));
+            ContactInfo c, removed;
+            CHECK(f.mesh.getContactByIdx(gone, removed));
+            std::vector<std::string> out;
+            int next = 0, end = f.mesh.getNumContacts();
+            auto step = [&]() {
+                CHECK(f.mesh.getContactByIdx(next++, c));
+                out.emplace_back((const char *)c.id.pub_key, PUB_KEY_SIZE);
+            };
+            while (next < sent) step();
+            CHECK(f.mesh.removeContact(removed));
+            listItemRemoved(gone, next, end);
+            while (next < end) step();
+            CHECK(next == end && end == 4);
+            CHECK((int)out.size() == (gone < sent ? 5 : 4));
+            std::sort(out.begin(), out.end());
+            CHECK(std::unique(out.begin(), out.end()) == out.end());
+        }
+    }
+    int next = 3, end = 3;
+    listItemRemoved(3, next, end);  /* added after the listing began */
+    CHECK(next == 3 && end == 3);
+    next = 4;                       /* past the end: only the closing frame is left */
+    listItemRemoved(0, next, end);
+    CHECK(next == 3 && end == 2);
 }
 }  // namespace

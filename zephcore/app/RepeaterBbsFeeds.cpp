@@ -398,7 +398,7 @@ void RepeaterMesh::bbsFeedsDrain()
 	sf.updated_at = now;
 	rf.updated_at = now;
 	if (do_wx) {
-		bbs::copyField(_prefs.node_name, wf.location, sizeof(wf.location));
+		bbs::copyValueField(_prefs.node_name, wf.location, sizeof(wf.location));
 	}
 	if (do_wx || do_sol || do_rss) {
 		_bbs_store.updateFeeds(do_wx ? &wf : nullptr, do_sol ? &sf : nullptr, do_rss ? &rf : nullptr);
@@ -499,6 +499,10 @@ bool RepeaterMesh::bbsFeedsHandleCommand(bool get, const char *name, const char 
 	if (strcmp(name, "feed.ssid") == 0) {
 		if (strcmp(val, "clear") == 0) {
 			_prefs.bbs.feed_wifi_ssid[0] = '\0';
+		} else if (strlen(val) >= sizeof(_prefs.bbs.feed_wifi_ssid)) {
+			snprintf(reply, cap, "Error: ssid max %u chars",
+				 (unsigned)(sizeof(_prefs.bbs.feed_wifi_ssid) - 1));
+			return true;
 		} else {
 			StrHelper::strncpy(_prefs.bbs.feed_wifi_ssid, val, sizeof(_prefs.bbs.feed_wifi_ssid));
 		}
@@ -514,6 +518,10 @@ bool RepeaterMesh::bbsFeedsHandleCommand(bool get, const char *name, const char 
 	if (strcmp(name, "feed.psk") == 0) {
 		if (strcmp(val, "clear") == 0) {
 			_prefs.bbs.feed_wifi_psk[0] = '\0';
+		} else if (strlen(val) >= sizeof(_prefs.bbs.feed_wifi_psk)) {
+			snprintf(reply, cap, "Error: psk max %u chars",
+				 (unsigned)(sizeof(_prefs.bbs.feed_wifi_psk) - 1));
+			return true;
 		} else {
 			StrHelper::strncpy(_prefs.bbs.feed_wifi_psk, val, sizeof(_prefs.bbs.feed_wifi_psk));
 		}
@@ -529,6 +537,10 @@ bool RepeaterMesh::bbsFeedsHandleCommand(bool get, const char *name, const char 
 	if (strcmp(name, "feed.rss") == 0) {
 		if (strcmp(val, "clear") == 0) {
 			_prefs.bbs.feed_rss_url[0] = '\0';
+		} else if (strlen(val) >= sizeof(_prefs.bbs.feed_rss_url)) {
+			snprintf(reply, cap, "Error: url max %u chars",
+				 (unsigned)(sizeof(_prefs.bbs.feed_rss_url) - 1));
+			return true;
 		} else {
 			bbs::ParsedUrl pu;
 			if (!bbs::parseHttpUrl(val, pu)) {

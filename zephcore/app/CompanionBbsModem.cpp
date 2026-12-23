@@ -42,18 +42,6 @@ bool CompanionMesh::bbsModemTakeMessage(const ContactInfo &contact, mesh::Packet
 	return true;
 }
 
-/* The contact's index in the table, as CMD_SEND_TXT_MSG gives addPendingAck(); -1 if gone. */
-int CompanionMesh::contactIndexOf(const ContactInfo &contact)
-{
-	ContactInfo ci;
-	for (int k = 0; k < getNumContacts(); k++) {
-		if (getContactByIdx(k, ci) && ci.id.matches(contact.id)) {
-			return k;
-		}
-	}
-	return -1;
-}
-
 bool CompanionMesh::bbsModemSend(uint32_t session, const uint8_t *data, size_t len)
 {
 	uint8_t frame[MAX_FRAME_SIZE];
@@ -216,10 +204,8 @@ bool CompanionMesh::bbsModemTakeSignedMessage(const ContactInfo &contact, mesh::
 	uint8_t frame[MAX_FRAME_SIZE - 1];
 	const size_t len = bbs::encodeSignedMsg(frame, sizeof(frame), contact.id.pub_key,
 						sender_timestamp, sender_prefix, text);
-	if (len) {
-		bbsModemSend(_bbs_owner, frame, len);
-	}
-	return true;
+	/* A post the link cannot take stays in the app's queue: its ACK has advanced the room. */
+	return len && bbsModemSend(_bbs_owner, frame, len);
 }
 
 /* A CLI reply has no tag: the next one from the node the modem commanded is its. */
@@ -359,8 +345,8 @@ void CompanionMesh::handleBbsModemFrame(uint32_t session, const uint8_t *data, s
 			size_t seq_len = field.end - field.start;
 			memcpy(request.client_seq, field.start, seq_len);
 			request.client_seq[seq_len] = '\0';
-			if (expected_ack) addPendingAck(expected_ack, contactIndexOf(*contact),
-							 result == MSG_SEND_SENT_DIRECT ? contact : nullptr, est_timeout);
+			if (expected_ack) addPendingAck(expected_ack, *contact,
+							 result == MSG_SEND_SENT_DIRECT, est_timeout);
 		}
 		uint8_t st = (result != MSG_SEND_FAILED) ? 0 : 2;
 		size_t n = bbs::encodeSendAck(ack_rsp, sizeof(ack_rsp), st, expected_ack, est_timeout);

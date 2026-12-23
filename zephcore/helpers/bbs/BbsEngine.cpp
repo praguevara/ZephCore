@@ -113,6 +113,13 @@ void BbsEngine::revokeSessions()
 	}
 }
 
+void BbsEngine::revokeRoomAuth()
+{
+	for (auto& session : _sessions) {
+		session.room_authed = 0;
+	}
+}
+
 bool BbsEngine::admitMessage(uint32_t now_secs)
 {
 	if (now_secs < _reply_refill_at) {
@@ -741,10 +748,14 @@ void BbsEngine::renderRoom(Session& s, const UserRecord& u, bool is_sysop, uint1
 	}
 	int n = snprintf(reply, cap, "[%s %d/%d]\n", info.name, (int)page, total_pages);
 	size_t used = n < 0 ? 0 : (size_t)n;
-	for (int i = 0; i < got; i++) {
+	/* The posts of a page share what the title leaves of the reply: cut, never drop. */
+	for (int i = 0; i < got && cap > used; i++) {
 		char txt[44];
-		copyText(posts[i].text, txt, sizeof(txt));
 		char line[76];
+		const size_t share = (cap - used - 1) / (size_t)(got - i);
+		const size_t meta = strlen(posts[i].author_name) + 4;  /* "@", ": " and "\n" */
+		const size_t fits = share > meta ? share - meta + 1 : 1;
+		copyText(posts[i].text, txt, fits < sizeof(txt) ? fits : sizeof(txt));
 		int l = snprintf(line, sizeof(line), "@%s: %s\n", posts[i].author_name, txt);
 		appendItem(reply, cap, used, line, l, sizeof(line));
 	}
@@ -765,22 +776,31 @@ void BbsEngine::renderRooms(const UserRecord& u, uint32_t now_secs, char* reply,
 	}
 	int n = snprintf(reply, cap, "Rooms (%d):\n", (has_local ? 1 : 0) + remote_tot);
 	size_t used = n < 0 ? 0 : (size_t)n;
-	if (has_local) {
-		char pk[9];
-		formatHexPrefix(local.pubkey, 4, pk, sizeof(pk));
-		char line[48];
-		int l = snprintf(line, sizeof(line), "*%s [%s]\n", local.name, pk);
+	/* The rooms share what the title leaves of the reply: a long name is cut, never its room. */
+	auto addRoom = [&](const char* mark, const char* name, const char* tail, int left) {
+		const size_t share = cap > used ? (cap - used - 1) / (size_t)left : 0;
+		const size_t meta = strlen(mark) + strlen(tail);
+		const size_t fits = share > meta ? share - meta + 1 : 1;
+		char cut[ROOM_NAME_MAX + 1];
+		copyText(name, cut, fits < sizeof(cut) ? fits : sizeof(cut));
+		char line[80];
+		int l = snprintf(line, sizeof(line), "%s%s%s", mark, cut, tail);
 		appendItem(reply, cap, used, line, l, sizeof(line));
+	};
+	if (has_local) {
+		char pk[9], tail[16];
+		formatHexPrefix(local.pubkey, 4, pk, sizeof(pk));
+		snprintf(tail, sizeof(tail), " [%s]\n", pk);
+		addRoom("*", local.name, tail, got + 1);
 	}
 	for (int i = 0; i < got; i++) {
 		char pk[9];
 		formatHexPrefix(entries[i].pubkey, 4, pk, sizeof(pk));
 		uint32_t age_m = (now_secs >= entries[i].last_heard)
 				 ? (now_secs - entries[i].last_heard) / 60 : 0;
-		char line[48];
-		int l = snprintf(line, sizeof(line), "%s [%s] %uh %um\n",
-				 entries[i].name, pk, (unsigned)entries[i].hops, (unsigned)age_m);
-		appendItem(reply, cap, used, line, l, sizeof(line));
+		char tail[40];
+		snprintf(tail, sizeof(tail), " [%s] %uh %um\n", pk, (unsigned)entries[i].hops, (unsigned)age_m);
+		addRoom("", entries[i].name, tail, got - i);
 	}
 	finishReply(reply, cap, used);
 }
@@ -1948,11 +1968,12 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 			int remote_tot = 0;
 			int remote_got = _room_bridge ? _room_bridge->listKnownRooms(1, MAX_KNOWN_ROOMS, entries, remote_tot) : 0;
 			int total = (has_local ? 1 : 0) + remote_got;
-			int total_pages = total > 0 ? (total + 2) / 3 : 1;
+			/* Two per page: three full names do not fit one reply. */
+			int total_pages = total > 0 ? (total + 1) / 2 : 1;
 			if (pg < 1) pg = 1;
-			if ((int)pg > total_pages) pg = (uint32_t)total_pages;
-			int start = (int)(pg - 1) * 3;
-			int end = start + 3;
+			if (pg > (uint32_t)total_pages) pg = (uint32_t)total_pages;
+			int start = (int)(pg - 1) * 2;
+			int end = start + 2;
 			for (int idx = start; idx < end && idx < total; idx++) {
 				char pk[13];
 				char name_clean[ROOM_NAME_MAX + 1];
@@ -2818,6 +2839,7 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		} else if (arg[0]) {
 			parseU32(arg, pg);
 			if (pg < 1) pg = 1;
+			if (pg > UINT16_MAX) pg = UINT16_MAX;
 		}
 		RoomPostView posts[2];
 		int total = 0;
@@ -2825,14 +2847,20 @@ void BbsEngine::handleClientB1(Session& s, UserRecord& u, int user_idx, uint32_t
 		int total_pages = total > 0 ? (total + 1) / 2 : 1;
 		char payload[136] = "";
 		size_t used = 0;
-		for (int i = 0; i < got; i++) {
-			char txt[44], auth[HANDLE_MAX + 1];
-			copyField(posts[i].text, txt, sizeof(txt));
+		/* The posts of a page share what the header leaves of the reply: cut, never drop. */
+		const size_t head = (size_t)snprintf(nullptr, 0, "@B1:OK:%s:%d/%d:", seq, (int)pg, total_pages);
+		const size_t room = clampCap(cap) <= head ? 0
+				  : clampCap(cap) - head < sizeof(payload) ? clampCap(cap) - head : sizeof(payload);
+		for (int i = 0; i < got && room > used; i++) {
+			char txt[44], auth[HANDLE_MAX + 1], item[80];
 			copyField(posts[i].author_name, auth, sizeof(auth));
-			char item[80];
-			int l = snprintf(item, sizeof(item), "%s%u@%s:%s",
-					 used ? "|" : "", (unsigned)posts[i].timestamp, auth, txt);
-			appendItem(payload, sizeof(payload), used, item, l, sizeof(item));
+			const int meta = snprintf(item, sizeof(item), "%s%u@%s:", used ? "|" : "",
+						  (unsigned)posts[i].timestamp, auth);
+			const size_t share = (room - used) / (size_t)(got - i);
+			const size_t fits = share > (size_t)meta ? share - (size_t)meta : 1;
+			copyField(posts[i].text, txt, fits < sizeof(txt) ? fits : sizeof(txt));
+			const int l = meta + snprintf(item + meta, sizeof(item) - (size_t)meta, "%s", txt);
+			appendItem(payload, room, used, item, l, sizeof(item));
 		}
 		payload[used] = '\0';
 		formatB1Reply(reply, cap, "OK", seq, (int)pg, total_pages, payload);
