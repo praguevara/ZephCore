@@ -17,7 +17,14 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${ZTC_SYNC_EXTRACT}"
   "${SX126X_PATCH}" "${ZTC_SYNC_OPS}" "${CMAKE_CURRENT_BINARY_DIR}/ztc_sx_sync.inc"
   COMMAND_ERROR_IS_FATAL ANY)
 
+set(ZTC_SX_HAL_EXTRACT "${CMAKE_CURRENT_LIST_DIR}/support/ztc_extract_sx_hal.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZTC_SX_HAL_EXTRACT}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${ZTC_SX_HAL_EXTRACT}"
+  "${SX126X_PATCH}" "${CMAKE_CURRENT_BINARY_DIR}/ztc_sx_hal.inc"
+  COMMAND_ERROR_IS_FATAL ANY)
+
 target_sources(zephcore_unit PRIVATE
+  unit/ztc_sx_hal_tests.cpp
   unit/ztc_sx_sync_tests.cpp
   unit/foreign_relay_tests.cpp
   unit/meshtastic_tests.cpp

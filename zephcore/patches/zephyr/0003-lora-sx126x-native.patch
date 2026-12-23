@@ -1841,11 +1841,38 @@ index 64a2a5834..bdf8645e0 100644
  
  struct sx126x_hal_data {
 diff --git a/drivers/lora/native/sx126x/sx126x_hal_common.c b/drivers/lora/native/sx126x/sx126x_hal_common.c
-index 19c715941..5f7eece39 100644
+index 19c715941..82775b705 100644
 --- a/drivers/lora/native/sx126x/sx126x_hal_common.c
 +++ b/drivers/lora/native/sx126x/sx126x_hal_common.c
-@@ -41,11 +41,29 @@ static int spi_transfer(const struct spi_dt_spec *spi,
+@@ -39,13 +39,56 @@ static int spi_transfer(const struct spi_dt_spec *spi,
+ 	return spi_transceive_dt(spi, &tx_set, read ? &rx_set : NULL);
+ }
  
++/* ZTC: the NSS edge of a write-only GET_STATUS wakes the chip from sleep.
++ * TX-only (spi_write_dt()) because the chip's SDO line is undefined during
++ * sleep mode. Does not wait for BUSY, so sx126x_hal_wait_busy() can use it. */
++static int sx126x_hal_wake_edge(const struct device *dev)
++{
++	const struct sx126x_hal_config *config = dev->config;
++	uint8_t buf[2] = { SX126X_CMD_GET_STATUS, 0x00 };
++	struct spi_buf tx_buf = {
++		.buf = buf,
++		.len = sizeof(buf),
++	};
++	struct spi_buf_set tx_set = {
++		.buffers = &tx_buf,
++		.count = 1,
++	};
++	int ret;
++
++	ret = spi_write_dt(&config->spi, &tx_set);
++	if (ret < 0) {
++		LOG_ERR("Wakeup SPI failed: %d", ret);
++	}
++
++	return ret;
++}
++
  int sx126x_hal_wait_busy(const struct device *dev, uint32_t timeout_ms)
  {
 +	/* Fast path: most SX126x commands finish BUSY in <650 us.
@@ -1864,7 +1891,7 @@ index 19c715941..5f7eece39 100644
 -		return -ETIMEDOUT;
 +		/* One-shot recovery: wake the chip and retry once. */
 +		LOG_WRN("Busy timeout after %u ms, wake+retry", timeout_ms);
-+		sx126x_hal_wakeup(dev);
++		sx126x_hal_wake_edge(dev);
 +		if (WAIT_FOR(!sx126x_hal_is_busy(dev), 2000, k_busy_wait(10))) {
 +			return 0;
 +		}
@@ -1877,6 +1904,40 @@ index 19c715941..5f7eece39 100644
  	}
  
  	return 0;
+@@ -98,31 +141,9 @@ int sx126x_hal_configure_gpio(const struct gpio_dt_spec *gpio,
+ 
+ int sx126x_hal_wakeup(const struct device *dev)
+ {
+-	const struct sx126x_hal_config *config = dev->config;
+-	uint8_t buf[2] = { SX126X_CMD_GET_STATUS, 0x00 };
+-	struct spi_buf tx_buf = {
+-		.buf = buf,
+-		.len = sizeof(buf),
+-	};
+-	struct spi_buf_set tx_set = {
+-		.buffers = &tx_buf,
+-		.count = 1,
+-	};
+-	int ret;
+-
+-	/*
+-	 * Send a write-only GET_STATUS command. The NSS falling edge wakes
+-	 * the chip from sleep. Use spi_write_dt() (TX-only) rather than
+-	 * spi_transceive_dt() because the chip's SDO line is undefined
+-	 * during sleep mode.
+-	 */
+-	ret = spi_write_dt(&config->spi, &tx_set);
+-	if (ret < 0) {
+-		LOG_ERR("Wakeup SPI failed: %d", ret);
+-		return ret;
+-	}
++	int ret = sx126x_hal_wake_edge(dev);
+ 
+-	return sx126x_hal_wait_busy(dev, SX126X_BUSY_DEFAULT_TIMEOUT);
++	return ret < 0 ? ret : sx126x_hal_wait_busy(dev, SX126X_BUSY_DEFAULT_TIMEOUT);
+ }
+ 
+ int sx126x_hal_write_cmd(const struct device *dev, uint8_t opcode,
 diff --git a/drivers/lora/native/sx126x/sx126x_hal_stm32wl.c b/drivers/lora/native/sx126x/sx126x_hal_stm32wl.c
 index e48d1e64b..3de473da3 100644
 --- a/drivers/lora/native/sx126x/sx126x_hal_stm32wl.c
