@@ -150,7 +150,7 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					else:
 						links = (("MtA", "MtB", 95),)
 					for a, b, loss in links:
-						wb.call("link.pin", {"a": a, "b": b, "loss_db": loss})
+						wb.call("link.pin", {"a": a, "b": b, "loss_db": 200 if case == "relay" else loss})
 					wb.call("radio.preset", {"preset": PRESET})
 					wb.sim.start(firmware_wait=timedelta(minutes=3))
 					if relay:
@@ -179,10 +179,6 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					for index, name in enumerate(ports):
 						client = TCPInterface(hostname="127.0.0.1", portNumber=ports[name], timeout=120)
 						node = client.localNode
-						if case == "relay":
-							# Only the candidate forwards in this topology.
-							node.localConfig.device.role = config_pb2.Config.DeviceConfig.CLIENT_MUTE
-							node.writeConfig("device")
 						node.localConfig.security.private_key = bytes([index + 1]) * 32
 						node.writeConfig("security")
 						node.channels[0].settings.psk = PSK
@@ -201,8 +197,15 @@ def test_meshtastic_official(case, monkeypatch, tmp_path):
 					for name in ports:
 						api[name] = TCPInterface(hostname="127.0.0.1", portNumber=ports[name], timeout=120)
 						assert api[name].localNode.localConfig.lora.region == config_pb2.Config.LoRaConfig.RegionCode.EU_868
-						if case == "relay":
-							assert api[name].localNode.localConfig.device.role == config_pb2.Config.DeviceConfig.CLIENT_MUTE
+					if case == "relay":
+						# Bring the links up after the repeater's autonomous NodeInfo leaves the air.
+						def startup_complete():
+							now = wb.sim.state().now_ms
+							return any(e.kind == "tx" and e.from_ == "Relay" and e.detail.startswith("88 bytes,")
+								and e.at_ms + int(e.detail.split(", ")[1].split()[0]) <= now for e in wb.events.recent(200))
+						wait("Relay startup NodeInfo", startup_complete)
+						for name in ports:
+							wb.call("link.pin", {"a": name, "b": "Relay", "loss_db": 95})
 					num = {name: api[name].myInfo.my_node_num for name in ports}
 					if case == "hop_limit_zero":
 						start = wb.sim.state().now_ms
