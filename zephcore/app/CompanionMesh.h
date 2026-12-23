@@ -181,6 +181,9 @@ public:
 	/* Streams the contact dump; call each loop. True while contacts remain. */
 	bool continueContactIteration();
 
+	/* ZTC: removes a contact and what is stored with it; false when unknown. */
+	bool deleteContact(const uint8_t *pub_key);
+
 	/* On disconnect: nobody to send CONTACT_END to. */
 	void cancelContactIterator() { _contact_iter_active = false; }
 
