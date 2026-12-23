@@ -18,10 +18,31 @@ if script.name == "node.resc" and script.parent.name in os.environ["ZTC_ZEPHYR_N
 		"sysbus Unregister sysbus.spi2\nsysbus Unregister sysbus.twi1")
 	replace(script.with_suffix(".repl"), "0x4002F000\n    easyDMA: true",
 		"0x40004000\n    easyDMA: false\n    -> nvic@4")
+	# RTC model with the OVRFLW event (docs/zephtacore/upstream-reports/renode-nrf52840-rtc-overflow.md).
+	here = Path(__file__).resolve().parent
+	replace(script, "\nmach create ", f"\ni @{here / 'ZtcNRF52840_RTC.cs'}\nmach create ")
+	replace(script, "machine LoadPlatformDescription @platforms/cpus/nrf52840.repl\n",
+		"machine LoadPlatformDescription @platforms/cpus/nrf52840.repl\n"
+		"sysbus Unregister sysbus.rtc0\nsysbus Unregister sysbus.rtc1\nsysbus Unregister sysbus.rtc2\n"
+		f"machine LoadPlatformDescription @{here / 'rtc.repl'}\n")
 official_companions = {n for n in os.environ.get("ZTC_OFFICIAL_COMPANIONS", "").split(",") if n}
 if script.name == "node.resc" and script.parent.name in official_companions:
 	# Official USB companion reads the active-low user button on P0.09.
 	replace(script, "\nstart\n",
 		'\nsysbus SetHookAfterPeripheralRead gpio0 "value = value | 512" <0x10,0x13>\nstart\n')
+mt_api = dict(n.split("=") for n in os.environ.get("ZTC_MT_NODES", "").split(",") if n)
+if script.name == "node.resc" and script.parent.name in mt_api:
+	# Official Meshtastic: VDD above its boot threshold, a second socket on the CDC for its API,
+	# and useSoftDevice cleared at setup() because the emulator cannot run the BLE SoftDevice.
+	setup, flag = os.environ["ZTC_MT_NO_SOFTDEVICE"].split(",")
+	replace(script, "\nstart\n", "\nsaadc Sample 3400\n"
+		f'emulation CreateServerSocketTerminal {mt_api[script.parent.name]} "api" false\n'
+		"connector Connect sysbus.usbd api\n"
+		f'cpu AddHook {setup} "machine.SystemBus.WriteByte({flag}, 0)"\nstart\n')
+usb_cli = dict(n.split("=") for n in os.environ.get("ZTC_USB_CLI_NODES", "").split(",") if n)
+if script.name == "node.resc" and script.parent.name in usb_cli:
+	replace(script, "\nstart\n",
+		f'\nemulation CreateServerSocketTerminal {usb_cli[script.parent.name]} "usbcli" false\n'
+		"connector Connect sysbus.usbd usbcli\nstart\n")
 binary = os.environ["RAK_RENODE"]
 os.execv(binary, [binary, *sys.argv[1:]])

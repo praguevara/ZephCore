@@ -597,8 +597,10 @@ bool ContactsScreen::handleSubmenuKey(char key)
 			return true;
 		}
 		if (_submenu_selected == _idx_delete) {
-			ContactInfo c = _active_contact;
-			_task->getMesh()->removeContact(c);
+			/* ZTC: as the app's command, or the contact is back after a reboot */
+			if (CompanionMesh *cm = static_cast<CompanionMesh *>(_task->getMesh())) {
+				cm->deleteContact(_active_contact.id.pub_key);
+			}
 			_active_contact_valid = false;
 			_mode = CMODE_LIST;
 			_task->showAlert("Deleted", 800);

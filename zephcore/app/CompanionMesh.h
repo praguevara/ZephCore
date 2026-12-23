@@ -142,7 +142,6 @@ public:
 				 uint32_t sender_timestamp, const char *text);
 	/* Continues a contact listing; run on every BBS modem event. */
 	void bbsModemPump();
-	int contactIndexOf(const ContactInfo &contact);
 #endif
 
 	/* As upstream: every frame to and from the app goes through `serial` */
@@ -180,6 +179,9 @@ public:
 
 	/* Streams the contact dump; call each loop. True while contacts remain. */
 	bool continueContactIteration();
+
+	/* ZTC: removes a contact and what is stored with it; false when unknown. */
+	bool deleteContact(const uint8_t *pub_key);
 
 	/* On disconnect: nobody to send CONTACT_END to. */
 	void cancelContactIterator() { _contact_iter_active = false; }
@@ -467,7 +469,6 @@ private:
 	 * its own (name and public key) when want_response. */
 	void mtSendNodeInfoTo(uint32_t node, uint8_t channel_id, bool want_response);
 	bool mtFavouriteAsks(const ContactInfo &existing, uint8_t new_flags, uint32_t node);
-	int mtContactIndex(const ContactInfo &contact);
 	void mtForgetContact(const ContactInfo &contact);
 public:
 	/* Bump when the default channel list changes; the next boot adds what is missing. */
@@ -534,6 +535,11 @@ private:
 	uint32_t _bbs_trace_tag = 0;
 	uint8_t _bbs_cli_peer[6]{};
 	bool _bbs_cli_waiting = false;
+	static constexpr int BBS_MAX_ROOM_PEERS = 4;
+	uint8_t _bbs_room_peers[BBS_MAX_ROOM_PEERS][6]{};
+	uint8_t _bbs_room_count = 0;
+	void bbsModemTrackRoom(const uint8_t pk6[6]);
+	bool bbsModemHasRoom(const uint8_t pk6[6]) const;
 	bool bbsReplying() const { return _bbs_reply != 0; }
 	bool bbsModemSend(uint32_t session, const uint8_t *data, size_t len);
 	void bbsModemCommand(uint32_t session, const uint8_t *data, size_t len);
@@ -545,6 +551,9 @@ private:
 	bool bbsModemTakeTrace(uint32_t tag, const uint8_t *frame, size_t len);
 	bool bbsModemTakeCliReply(const ContactInfo &contact, uint32_t sender_timestamp,
 				  const char *text);
+	bool bbsModemTakeSignedMessage(const ContactInfo &contact, mesh::Packet *pkt,
+				       uint32_t sender_timestamp, const uint8_t *sender_prefix,
+				       const char *text);
 	size_t bbsModemContactRecord(uint8_t *out, size_t cap, int &next);
 #else
 	static constexpr bool bbsReplying() { return false; }  /* ZTC */
@@ -561,7 +570,7 @@ private:
 	struct AckEntry {
 		uint32_t expected_ack;
 		uint32_t sent_time;
-		int contact_idx;
+		uint8_t peer_key[PUB_KEY_SIZE];  /* ZTC: not a table index, removals shift the table */
 		bool active;
 		bool direct;      /* sent over the contact's stored route */
 		bool missed;      /* its wait ran out, counted against that route */
@@ -645,7 +654,7 @@ public:
 	/* The joystick UI clears a stale out_path_len on its fallback flood. */
 	void markContactsDirtyPublic() { markContactsDirty(); }
 	/* ZTC: such a contact has no MeshCore path: its path field holds its key (MtContactKey.h). */
-	bool isMeshtasticContact(const ContactInfo &c)
+	bool isMeshtasticContact(const ContactInfo &c) override
 	{
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 		uint32_t node;
@@ -809,9 +818,9 @@ private:
 	/* Chunks `text` into v-contact messages on the offline queue. */
 	void vcontactQueueText(const char *text);
 
-	void addPendingAck(uint32_t expected, int contact_idx, const ContactInfo *direct_to = nullptr,
+	void addPendingAck(uint32_t expected, const ContactInfo &peer, bool direct = false,  /* ZTC */
 			   uint32_t wait_ms = 0);
-	int findAndRemoveAck(uint32_t ack, AckEntry *out = nullptr);
+	bool findAndRemoveAck(uint32_t ack, AckEntry &out);  /* ZTC */
 	void countMissedAcks();
 
 	uint8_t _pending_channel_idx[MAX_GROUP_CHANNELS];

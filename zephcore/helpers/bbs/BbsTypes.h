@@ -298,7 +298,7 @@ struct NotifyEvent {
 struct BbsStats {
 	uint16_t users;
 	uint16_t boards;
-	uint16_t posts;
+	uint32_t posts;
 	uint16_t mail;
 	uint16_t wall;
 	uint16_t polls;

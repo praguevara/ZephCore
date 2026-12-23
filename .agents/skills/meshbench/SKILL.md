@@ -11,8 +11,8 @@ description: >-
 MeshBench (`v0.5.0`) is an RF-accurate MeshCore network simulator bundling **Renode** (for nRF52840) and **Espressif `qemu-system-xtensa` (`v9.2.2_meshbench_sx1262_16`)** (for ESP32/ESP32-S3) with a virtual SX1262 model and shared RF engine. No external MeshBench MCP server exists; invoke it via CLI/`pytest` or direct emulator binaries.
 
 Reference docs in this repo:
-- [docs/zephtacore/MESHBENCH.md](../../docs/zephtacore/MESHBENCH.md)
-- [docs/zephtacore/MESHBENCH_ROADMAP.md](../../docs/zephtacore/MESHBENCH_ROADMAP.md)
+- [docs/zephtacore/MESHBENCH.md](../../../docs/zephtacore/MESHBENCH.md)
+- [docs/zephtacore/MESHBENCH_ROADMAP.md](../../../docs/zephtacore/MESHBENCH_ROADMAP.md)
 
 ---
 
@@ -53,17 +53,19 @@ Run sequentially (never parallelize across cases; each case launches 2–4 Renod
 
 ```bash
 source "$ZTC_LAB/venv/bin/activate"
+python -m pytest --collect-only -q tests/meshbench/test_relay.py > "$ZTC_LAB/collected.txt"
 python -m pytest -v tests/meshbench/test_relay.py --junitxml="$ZTC_LAB/report.xml"
-# Or filter specific cases:
+# Or filter specific cases (then collect with the same -k):
 # -k "candidate or persistence or chain or mixed_chain or companion or relayed_interop or remote_admin"
-python tests/meshbench/report.py "$ZTC_LAB"
+python tests/meshbench/report.py --check --expect-skip 'test_relay.py::test_relay[soak]' "$ZTC_LAB"
 ```
 
 ### nRF52840 Gotchas & Limits
 - **Persistence**: `NRF52840_NVMC.Keep()` only preserves `0xED000..0xF4000` across separate Renode launches, missing ZephtaCore `NVS` (`0xD0000`) and `LittleFS` (`0xD4000`). Use CLI `reboot` inside the same Renode instance (`persistence` case).
 - **No bootloader/OTA coverage**: Renode loads the `.uf2` directly at `0x26000`; it does **not** exercise Adafruit DFU (single/dual-bank), GDFU, or BLE OTA.
+- **Engine preset**: the engine times every frame (and the chip's TxDone) by the project preset, `EU/UK (Narrow)` by default, not by the modulation the firmware set. Call `wb.call("radio.preset", {"preset": ...})` after placing the nodes, with the preset that matches their radio, or a faster modulation outlasts the SX1262 TX timeout ([report](../../../docs/zephtacore/upstream-reports/meshbench-engine-airtime.md)).
 - **Timing**: Do not set `MESHBENCH_RENODE_LOCKSTEP=1` (14x slower, breaks official MeshCore `TxDone`).
-- **24-bit `RTC1` wrap-around (`~512 s` after boot / `~536 s` sim time)**: `2^24 / 32,768 Hz = 512.0 s`. Around `~536 s` simulated time, Renode's nRF52840 `RTC1` wraps and causes Zephyr `k_uptime_get()` on all running nodes simultaneously to jump by `+131,072 s` (`2^32 / 32,768 Hz`), stalling timers and console output. Keep single-run Renode simulations under `< 500 s` simulated time until Renode's `NRF52840_RTC` model is patched.
+- **RTC overflow**: Renode's bundled `NRF52840_RTC` has no OVRFLW event, so Zephyr's uptime jumps and timers stop after 512 s. `tests/meshbench/renode` loads `tests/meshbench/ZtcNRF52840_RTC.cs` for ZephtaCore nodes; official nodes keep the bundled model. See `docs/zephtacore/upstream-reports/renode-nrf52840-rtc-overflow.md`.
 
 ---
 
@@ -115,3 +117,77 @@ Always state clearly in reports that emulation does **not** cover:
 - Real WiFi HTTP OTA (`wifi_ota.c`), BLE OTA, or USB/UF2/DFU/GDFU bootloaders
 - Real QSPI NOR flash / power-loss during `mc.bbs.repair` or `mc.bbs.reset`
 - Real RF sensitivity, FEM/PA (`KCT8103L`), and deep-sleep current draw
+
+## 5. BBS firmware matrix
+
+For storage and host tests see [bbs-beta](../bbs-beta/SKILL.md). Use one immutable UF2 per run. A second build in the same folder can silently change the hash after import. Compare the SHA-256 from `results/<case>/images.json` with the exact firmware file. Preserve results before repeating a case. Use separate lab roots for concurrent runs. The tests clear old case output.
+
+Run from the prepared checkout with the Zephyr environment active. Keep the emulator venv separate from west. Use the existing ZTC_LAB from section 1. The full RAK4631 image below is for simulation only.
+
+```sh
+conf="boards/common/repeater.conf;boards/common/zephtacore.conf"
+west build --pristine -b rak4631 zephcore -d "$ZTC_LAB/lite" -- -DEXTRA_CONF_FILE="$conf;boards/common/bbs_lite.conf"
+west build --pristine -b rak4631 zephcore -d "$ZTC_LAB/full" -- -DEXTRA_CONF_FILE="$conf" -DCONFIG_ROM_END_OFFSET=0x28000 -DCONFIG_ZEPHCORE_REPEATER_BBS=y -DCONFIG_FILE_SYSTEM_MKFS=y -DEXTRA_DTC_OVERLAY_FILE=boards/common/bbs_lite.overlay
+west build --pristine -b rak4631 zephcore -d "$ZTC_LAB/comp" -- -DEXTRA_CONF_FILE=boards/common/zephtacore.conf
+export ZTC_BBS_LITE_UF2="$ZTC_LAB/lite/zephyr/zephyr.uf2"
+export ZTC_BBS_UF2="$ZTC_LAB/full/zephyr/zephyr.uf2"
+export ZTC_COMPANION="$ZTC_LAB/comp/zephyr/zephyr.uf2"
+"$ZTC_LAB/venv/bin/python" -m pytest -v tests/meshbench/test_bbs.py -k 'lite_rotation or lifecycle_isolation or sync_pair or private_no_public_leak or companion_dm' --junitxml="$ZTC_LAB/bbs.xml"
+```
+
+Inspect selected, skipped and failed cases independently. The six long multi-sweep cases are outside this smoke set because each takes 15 to 50 minutes. Check whether Renode still needs the RTC model when upgrading it. The Lite test posts 140 messages to a 160 KiB volume and can take over ten minutes. An empty redirected pytest log alone gives no evidence of a hang. Check the per-case engine log, process lifetime and console traces before intervening.
+
+For the V4.3 sysbuild root containing both mcuboot and zephcore directories, use the repository test instead of manually editing a flash dump.
+
+```sh
+export ZTC_ESP32S3_BUILD="$ZTC_LAB/v43"
+"$ZTC_LAB/venv/bin/python" -m pytest -v tests/meshbench/test_esp32s3_mcuboot.py
+```
+
+Report the verified memory regions and the image hash. Keep the original loader, logs and signed image together. This check covers the emulated upgrade path only.
+
+## 6. Reading a failure
+
+A failure is a finding until it is classified. Decide which of three it is, with evidence, before changing anything:
+
+| Class | Action |
+|---|---|
+| ZephtaCore firmware | Fix the firmware, with host tests and the case before/after |
+| Upstream behaviour (ZephCore, MeshCore, Meshtastic) | File an issue or PR upstream; a fork change only with an ADR |
+| Simulator artefact | Prove it, fix the measurement (never the expectation) and report it to MeshBench |
+
+Never reorder, relax or retry a test to avoid a collision or a hard case that can happen on a real mesh.
+`report.py --check` gives each case a verdict (functional failure, infrastructure error, expected or
+unexpected skip, missing); a functional failure is still not proof of a firmware bug.
+
+Known causes, 2026-12:
+
+- **Clocks disagree.** Free-running Renode nodes keep their own clock: firmware time against engine time
+  measured 0.09x-3.7x, Arduino images 6-27x behind, worse on a loaded host. Engine-time gaps between two
+  nodes' transmissions do not show what the firmware timing would do on air. Bound windows by the node's
+  own `uptime_secs` from `stats-core` (`test_relay.py`); upstream: MeshBench/meshbench#774.
+- **An engine `rx` is not a firmware reception.** virtual-sx1262 drops a frame if the chip is not back in RX
+  within about 50 ms of its end; a slow firmware misses it. Compare with `stats-packets` counters;
+  `node.radio` returns no chip counters for Renode nodes.
+- **Engine radio differs from the chip's.** The engine takes airtime and `TxDone` from the node's project radio
+  (default `EU/UK (Narrow)`, SF8 CR 4/8), not from what the firmware sets (MeshBench/meshbench#830). If it exceeds
+  2 x the firmware's airtime + 100 ms the Zephyr driver aborts the TX and the node's own frames overlap. Use
+  `tests/meshbench/radio_profile.py`: `apply_engine()` after placing every node (before, `radio.preset` answers
+  `nodes: 0`), `tempradio()` on Zephyr repeaters, `set radio` + `reboot` on official ones. `ZTC_RADIO_PRESET`
+  selects the preset (default `Portugal 868`). Check `results/<case>/radio.json` and the `ms on air` of each event
+  before comparing timings. It does not explain slot ties or an official node that counts no reception.
+- **CAD is modelled** (virtual-sx1262 `src/cad.cpp`): two nodes in different LBT slots do not collide,
+  two in the same slot do.
+- **Forward slot ties are real.** Two repeaters that hear the same flood and draw the same LBT slot collide
+  at their common neighbour (about 1 in 10 at the 10-slot floor). `diamond` and `route_recovery` fail at
+  that rate: liquidraver/ZephCore#137, docs/zephtacore/FORWARD_SLOT_TIE_STUDY.md when merged.
+- **Host load causes failures.** One MeshBench lab at a time on a laptop; with several running (load average
+  above 30) official nodes miss boot banners or do not transmit an accepted advert. Repeat on a quiet host
+  before drawing a conclusion.
+
+## 7. Local first, CI once
+
+Iterate locally on the affected cases, several runs each. Dispatch `tests.yml` once per PR when it is
+ready, for Linux evidence (the Linux runner shows failures macOS does not, e.g. a console socket
+`Address already in use`). Merging a PR that changes `.github/workflows/` with `gh` needs the
+`workflow` token scope (`gh auth refresh -h github.com -s workflow`).

@@ -390,6 +390,8 @@ mesh::Radio (abstract interface)
 
 Compile-time selection via the `CONFIG_ZEPHCORE_RADIO_NATIVE` / `_LR1110` / `_LR2021` / `_SX127X` Kconfig options, resolved in `RadioIncludes.h`. The native SX126x path is the default and covers SX1261/62/68, LLCC68, and the STM32WL integrated sub-GHz radio.
 
+ZTC dual reception on LR11xx and LR20xx uses [timed sync words](zephtacore/LR_DUAL_RX.md) on the main detector in continuous RX with 32/16-symbol preambles. The LR11xx dual SF7/BW62.5 profile also uses dynamic sync during hardware duty cycling. Its first preamble opens a bounded individual reception. LR11xx acknowledges the sampled IRQ bits plus CMD_ERROR so a late terminal event remains visible on DIO1. Other duty profiles, equal preambles and side detectors retain static hybrid RX.
+
 The three native radios run on upstream's shared operation handling, `drivers/lora/native/common/lora_radio.c` (ADR 0016): one
 mutex and one operation in flight (`LORA_RADIO_OP_*`), interrupt work dispatched by the operation, the radio woken
 when an operation claims it and put to rest when it ends. Each radio runs the interrupt work on its own queue
@@ -411,6 +413,10 @@ starts with `struct lora_radio_data` then `struct lora_radio_zc` (`BUILD_ASSERT`
 The three native drivers share `zc_lora_timing.h`: the true LoRa bandwidths (`zc_lora_bw_hz()`; the SX126x uses upstream's own table, which has the same values), the LDRO rule (`zc_lora_ldro()`, symbol time over 16.38 ms; both ends of a link must agree on it), and the RX-busy bounds. Packet SNR reaches `LoRaRadio` in quarter dB from all three native drivers (`last_snr_x4` in the ops table); the SX127x backend reports whole dB. A radio bandwidth is accepted only when `zcRadioBwValid()` (`NodePrefs.h`) knows it as a LoRa bandwidth of the build's radio; every setter and prefs loader uses that one test.
 
 ### 5.2 LoRaRadio State Machine
+
+The LR11xx driver propagates modem configuration errors and restores DIO1 before returning a failed TX setup.
+A failed payload or IRQ write prevents SetTx. [Channel echo tests](zephtacore/lr-rx/TX.md) distinguish
+local TX completion from a repeated packet reaching the Companion transport.
 
 **TX Flow** (LBT — current default; `cad.mode == LORA_CAD_MODE_LBT` is set unconditionally in `buildModemConfig`):
 1. `startSendRaw()` → `isReceiving()` final gate → `_tx_active = 1` → **skip** `hwCancelReceive()` and leave `_in_recv_mode = 1` so the driver sees state == RX → `configureTx()` → async send.
@@ -491,7 +497,7 @@ In explicit-header mode the chip checks the payload CRC only when the received h
 | LR20xx | `crc` of `lr20xx_radio_lora_get_packet_status()` |
 | SX127x | `RegHopChannel` `CrcOnPayload` via `ral_get_lora_rx_pkt_cr_crc()` in the LBM backend's async RX (patch 0022) |
 
-One register or command read per received LoRa frame. GFSK and a CRC-off configuration are unchanged. Evidence and limits: `devdocs/lld/03-radio-contract.md` §15.
+One register or command read per received LoRa frame. GFSK and a CRC-off configuration are unchanged. See [ztc ADR 0049](adr/ztc/0049-rx-drop-frames-with-crc-flag-off.md).
 
 ### 5.2.4 SX1262 AGC lockup fix (register 0x08B5)
 
@@ -719,6 +725,12 @@ Handles the binary BLE protocol with ~50 command opcodes. Key features:
   `CompanionMesh::setOffgridMode()`: on = nearest off-grid frequency, the one left kept in `zc.og_home`; off = back
   to it. BW, SF, CR and TX power are never touched
 
+#### Companion contact storage
+
+The companion caches 16 peer secrets by public key by default. Changing the local identity invalidates the cache (ztc ADR 0050).
+
+With overwrite disabled, a new MeshCore contact can replace the least recently active eligible Meshtastic contact. A new Meshtastic node cannot rotate the full table. With overwrite enabled both use this priority before the normal fallback. Favourites, anonymous slots and recently heard services retain their protections (ztc ADR 0051).
+
 ### 6.2.1 V-Contact (Loopback Admin Contact)
 
 ZephCore-only feature (no Arduino equivalent). The companion synthesizes a CHAT
@@ -846,7 +858,7 @@ Autonomous operation features:
 
 The Companion remembers the latest direct B1 request on either BLE service. After a missed ACK deadline the next B1 request for the same key and unchanged path uses scoped discovery. The BBS replies to a flooded request with PATH carrying its ACK and learns the reciprocal path. Duplicate timestamps are acknowledged without repeating the command. No autonomous firmware retransmission occurs.
 
-The ZephtaCore native repeater BBS rotates the oldest unpinned local post at 90% volume usage or the volume-based cap ([ztc ADR 0037](adr/ztc/0037-bbs-volume-limit.md)); mail and `wall.dat` share the same storage-scaled budget, exempting SysOps from the per-sender mail quota. Local posts, shared entries, mail, and `wall.dat` store strings by length ([ztc ADR 0038](adr/ztc/0038-bbs-packed-messages.md)). On SPIRAM boards (such as Heltec V4.3, promoted via `bbs_internal_16: true` in `zephcore.yml`), static BBS state (`BbsStore`, `BbsEngine`, peers, sync, and the board scratch index) lives in PSRAM while Flash I/O bounces through a 256 B SRAM buffer. The local index shares memory with the synchronization buffer. Lite seeds four of eight board slots. Authors can remove local and shared posts by full identity key on the BBS where they posted. Shared withdrawals propagate with deletion markers ([ztc ADR 0041](adr/ztc/0041-bbs-shared-withdrawal.md)). Media storage and transfers are compiled out by default. Optional Public announcements use the repeater maintenance deadline and count local posts only. Companion eviction skips rooms and BBS contacts for 72 hours after their last local update.
+The ZephtaCore native repeater BBS rotates the oldest unpinned local post at 90% volume usage or the volume-based cap ([ztc ADR 0037](adr/ztc/0037-bbs-volume-limit.md)); mail and `wall.dat` share the same storage-scaled budget, exempting SysOps from the per-sender mail quota. Local posts, shared entries, mail, and `wall.dat` store strings by length ([ztc ADR 0038](adr/ztc/0038-bbs-packed-messages.md)). On SPIRAM boards (such as Heltec V4.3, promoted via `bbs_internal_16: true` in `zephcore.yml`), static BBS state (`BbsStore`, `BbsEngine`, peers, sync, and the board scratch index) lives in PSRAM while Flash I/O bounces through a 256 B SRAM buffer. The local index shares memory with the synchronization buffer. It caches one sorted window of keys. Posts beyond that window stay in the packed file and are selected by rescanning after the last key (ztc ADR 0042). Lite seeds four of eight board slots. Authors can remove local and shared posts by full identity key on the BBS where they posted. Shared withdrawals propagate with deletion markers ([ztc ADR 0041](adr/ztc/0041-bbs-shared-withdrawal.md)). Media storage and transfers are compiled out by default. Optional Public announcements use the repeater maintenance deadline and count local posts only. Companion eviction skips rooms and BBS contacts for 72 hours after their last local update.
 
 The ZephtaCore native repeater BBS also supports opt-in, multi-writer [shared boards over MeshCore](zephtacore/BBS_DESIGN.md#shared-boards-over-lora). Each repeater keeps a bounded local copy and authorizes peers per board.
 
@@ -945,6 +957,8 @@ server roles. No UI: at boot the LEDs are driven off and a display is blanked (`
 and xiao_esp32c3. Build with `boards/common/kiss_modem.conf`.
 
 ### 6.6 CommonCLI Commands
+
+Factory resets of individual fields use a temporary `NodePrefs` initialized by `initNodePrefs` on the CLI stack.
 
 System: `ver`, `board`, `reboot`, `start dfu`, `start ota`, `erase`
 Config: `set name/freq/radio/tx/flood.max/password/...`, corresponding getters
@@ -1147,6 +1161,8 @@ command it answers: that client gets it in order and never loses it (held while 
 command is read meanwhile); every other connected client gets a copy only if it has room, so a client that stops
 reading holds up nobody. Pushes go to every client, lossy. A held reply whose client leaves is dropped and any
 un-confirmed queued message stays queued for the next sync, also while other clients stay connected.
+The contact dump stays with the client that asked for it, also when another sends a command meanwhile;
+only an app opening its session (`CMD_APP_START`) ends it.
 
 - **`adapters/ble/ZephyrBLE.cpp`** (+ `ble_gatt_layout.cpp`, `ble_dfu.cpp`): BLE NUS. Blocks ESP32 light sleep from
   connect until the link is encrypted (pairing does not survive sleep); an encrypted link and advertising do not

@@ -38,13 +38,7 @@ is the default of `mt.hops`, the hop limit of the frames we originate: 3 as in M
 uses the hops its request spent plus two instead, never above this limit, as Meshtastic does.
 
 SX127x boards build, but cannot pick the sync word per frame, so Meshtastic is neither heard nor sent there.
-On LR1110 and LR2021 the sync word is the 8-bit LoRa word: MeshCore `0x12`, Meshtastic `0x2B`, hybrid receive `0x22`
-(Meshtastic's high nibble, MeshCore's low one). On a T1000-E (LR1110) a strong frame whose low nibble differs from
-the receive word ends in a header error, while weak ones pass: with meshtacore's `0x1B` every nearby MeshCore node was
-lost (0 of 24 adverts at -29 dBm) and only farther ones, repeated, were heard. `0x22` keeps MeshCore at every level and
-hears only weak Meshtastic. Measured again on 1.19.0-ztc.1 (2026-12-17, ThinkNode M1 next to the T1000-E, MeshCore at
--33 dBm): 6 of 6 MeshCore adverts and 0 of 6 Meshtastic texts received. Measured on the LR1110 only; the LR2021 takes the same word unmeasured. The driver applies it at the next RX or TX start.
-The LR2021 side detectors (other SFs) use the same word as the main detector.
+On LR1110 and LR2021, MeshCore transmits with 0x12 and Meshtastic with 0x2B. In continuous dual RX with a 32-symbol MeshCore preamble, the main detector starts on 0x2B and changes to 0x12 after preamble detection. SF and bandwidth scale the interval. Equal preambles, hardware duty cycling and LR2021 side detectors retain the static hybrid word 0x22. The LR1110 bench results and the limits of the LR2021 port are in [Dual LR reception](LR_DUAL_RX.md).
 
 ## Defaults
 
@@ -213,7 +207,7 @@ The table records individual bench and build checks.
 | Firmware build `wio_tracker_l1` repeater, feature off | OK |
 | SX126x patch | Applies to the pinned Zephyr (`add26c03`) |
 | Receive limits and reception statistics (repeater) | Host tests (`UNIT-FW-*`, `UNIT-RX-*`) and builds of `wio_tracker_l1` as repeater with and without Meshtastic and as companion. Not run on hardware |
-| **Recorded radio measurements** | ThinkNode M1 (SX1262, hybrid `0x14B4`) hears nearby MeshCore and Meshtastic frames. T1000-E (LR1110, hybrid `0x22`) hears nearby MeshCore again; whether `0x22` loses weak MeshCore frames is open. Not done: text and direct messages exchanged with a Meshtastic node and its app, frames over 184 bytes, echo backoff, any LR2021 board, and a loss measurement against a build without the feature |
+| **Recorded radio measurements** | ThinkNode M1 (SX1262, hybrid `0x14B4`) hears nearby MeshCore and Meshtastic frames. T1000-E (LR1110, timed RX prototype) matched 47/48 probes at SF7/BW62.5. Not done: text and direct messages exchanged with a Meshtastic node and its app, frames over 184 bytes, echo backoff, any LR2021 board, and a loss measurement against a build without the feature |
 
 First on-air checks, in order: (1) a Meshtastic node on the same frequency, bandwidth, SF and CR sends text on
 `SFNarrow`: it must show in the app; (2) the app sends on `#mt-sfnarrow`: the Meshtastic node must show it;

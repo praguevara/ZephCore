@@ -13,6 +13,45 @@ import time
 
 import pytest
 
+import radio_profile
+
+
+def late_ack(data):
+	"""Correlate RESP_CODE_SENT and PUSH_CODE_SEND_CONFIRMED after a single send."""
+	expected = None
+	pos = 0
+	while (pos := data.find(b">", pos)) >= 0 and pos + 3 <= len(data):
+		size = int.from_bytes(data[pos + 1:pos + 3], "little")
+		pos += 3
+		frame = data[pos:pos + size]
+		if len(frame) != size:
+			break
+		pos += size
+		if size == 10 and frame[0] == 6:
+			expected, estimate = struct.unpack_from("<4sI", frame, 2)
+		elif size == 9 and frame[0] == 0x82 and frame[1:5] == expected:
+			elapsed = int.from_bytes(frame[5:], "little")
+			if elapsed > estimate:
+				return {"estimate_ms": estimate, "confirmed_ms": elapsed}
+	return None
+
+
+def confirmation(console, mark, text, record, dest=""):
+	def matches(state):
+		for line in state["recent"] or []:
+			if not line.endswith(f"ms: {text}"):
+				continue
+			if (f"delivered to {dest} after " if dest else "delivered to ") in line:
+				return True
+			if (f"no ack from {dest} within " if dest else "no ack from ") in line:
+				timing = late_ack(console.read_bytes()[mark:])
+				if timing:
+					record["late_ack"] = timing
+					return True
+		return False
+
+	return matches
+
 
 def verify_flash(node, image):
 	uf2 = image.read_bytes()
@@ -33,6 +72,56 @@ def expect(log, text, start=0):
 				return output
 		time.sleep(0.25)
 	pytest.fail(f"{log}: missing {text!r}")
+
+
+def extract_json_object(output, key):
+	"""Return the first complete JSON dict containing key from output, or None."""
+	decoder = json.JSONDecoder()
+	pos = 0
+	while True:
+		brace = output.find("{", pos)
+		if brace < 0:
+			return None
+		try:
+			data, end = decoder.raw_decode(output, brace)
+		except json.JSONDecodeError:
+			pos = brace + 1
+			continue
+		if isinstance(data, dict) and key in output[brace:end]:
+			return data
+		pos = end
+
+
+def expect_json(log, key, start=0, timeout=120):
+	deadline = time.monotonic() + timeout
+	while time.monotonic() < deadline:
+		if log.exists():
+			data = extract_json_object(log.read_text(errors="replace")[start:], key)
+			if data is not None:
+				return data
+		time.sleep(0.25)
+	pytest.fail(f"{log}: missing complete JSON containing {key!r}")
+
+
+def soak_flood(events, delta):
+	# A periodic direct advert can have the same size as the commanded flood.
+	assert delta["flood_tx"] == 1, delta
+	origins = [e for e in events if e.kind == "tx" and e.from_ == "Alice" and e.detail.startswith("116 bytes,")]
+	assert len(origins) <= 1 + delta["direct_tx"], delta
+	forwarded = {e.message_id for e in events if e.kind == "tx" and e.from_ == "Relay"}
+	floods = [e for e in origins if e.message_id in forwarded]
+	assert len(floods) == 1, (origins, forwarded)
+	return floods[0]
+
+
+def channel_rx(events, source):
+	# ztc-ping and ztc-pong are 37-byte channel frames. NodeInfo can arrive in the same window.
+	packets = [e.packet_id for e in events if e.kind == "tx" and e.from_ == source
+		and e.detail.startswith("37 bytes,")]
+	assert len(packets) == 1, packets
+	received = [e for e in events if e.kind == "rx" and e.to == "Relay" and e.packet_id == packets[0]]
+	assert len(received) == 1, received
+	return received[0]
 
 
 def check_route(events, case):
@@ -87,17 +176,17 @@ needs_usb = pytest.mark.skipif("ZTC_COMPANION" not in os.environ, reason="requir
 
 
 @pytest.mark.skipif("ZTC_LAB" not in os.environ, reason="requires prepared MeshBench lab")
-@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "chain", "mixed_chain", "diamond", "route_recovery",
-	pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
+@pytest.mark.parametrize("case", ["candidate", "repeat", "off", "region_deny", "region_hot_toggle", "persistence", "collision_recovery", "isolated", "official", "stable", "upstream", "previous", "upstream_sync", "chain", "mixed_chain", "diamond", "route_recovery",
+	pytest.param("channel_echo", marks=needs_usb), pytest.param("companion", marks=needs_usb), pytest.param("interop", marks=needs_usb),
 	pytest.param("relayed_interop", marks=needs_usb), pytest.param("remote_admin", marks=needs_usb),
 	pytest.param("soak", marks=pytest.mark.skipif(os.getenv("ZTC_SOAK") != "true", reason="extended run"))])
 def test_relay(case, monkeypatch, tmp_path):
 	from meshbench import Workbench
 
 	lab = Path(os.environ["ZTC_LAB"]).resolve()
-	usb = case in ("companion", "interop", "relayed_interop", "remote_admin")
+	usb = case in ("channel_echo", "companion", "interop", "relayed_interop", "remote_admin")
 	candidate = Path(os.environ["ZTC_COMPANION" if usb else "ZTC_UF2"]).resolve()
-	if case in ("stable", "upstream"):
+	if case in ("stable", "upstream", "previous", "upstream_sync"):
 		candidate = lab / f"{case}.uf2"
 	official = lab / "official.uf2"
 	zephyr = case not in ("official", "isolated")
@@ -115,7 +204,8 @@ def test_relay(case, monkeypatch, tmp_path):
 		cache = home / "Library/Caches/meshbench"
 	out = lab / "results" / case
 	out.mkdir(parents=True, exist_ok=True)
-	for pattern in ("events*.json", "usb.json", "sizes.json", "*-console.log", "*-emulator.log"):
+	for pattern in ("events*.json", "events-all.jsonl", "radio.json", "usb.json", "sizes.json", "run.json", "config.json", "commands.json",
+			"timing.json", "diagnosis.json", "messages.json", "*-console.log", "*-emulator.log"):
 		for old in out.glob(pattern):
 			old.unlink()
 	nodes = cache / "nodefs"
@@ -125,7 +215,10 @@ def test_relay(case, monkeypatch, tmp_path):
 	renode = Path(__file__).with_name("renode") if zephyr else emulator
 	monkeypatch.setenv("MESHBENCH_RENODE", str(renode))
 	monkeypatch.setenv("MESHBENCH_RENODE_SUPPORT", str(lab / "support" if zephyr else bin_dir / "renode-support"))
-	if case == "relayed_interop":
+	if case == "channel_echo":
+		images = {"Alice": candidate, "Relay": Path(os.environ["ZTC_UF2"]).resolve(), "Bob": candidate}
+		zephyr_nodes = "Alice,Relay,Bob"
+	elif case == "relayed_interop":
 		images = {"Alice": candidate, "Relay": Path(os.environ["ZTC_UF2"]).resolve(), "Bob": lab / "peer.uf2"}
 		zephyr_nodes = "Alice,Relay"
 	elif case == "remote_admin":
@@ -154,22 +247,48 @@ def test_relay(case, monkeypatch, tmp_path):
 	(out / "sizes.json").write_text(json.dumps({
 		name: path.stat().st_size for name, path in images.items()
 	}, indent=2))
+	record = {}
 	try:
 		with tempfile.TemporaryDirectory(dir="/tmp") as sock, (out / "engine.log").open("w") as log:
 			with Workbench.headless(binary=str(binary),
 					socket=f"{sock}/mb.sock", stderr=log) as wb:
-				if case == "remote_admin":
-					run_remote_admin(wb, nodes, images, out)
-				elif usb:
-					run_companions(wb, nodes, images, out)
-				else:
-					run_mesh(wb, nodes, images, case, zephyr, out)
+				try:
+					if case == "remote_admin":
+						run_remote_admin(wb, nodes, images, out)
+					elif usb:
+						run_companions(wb, nodes, images, out, record)
+					else:
+						run_mesh(wb, nodes, images, case, zephyr, out, record)
+				finally:
+					wb.events.dump(str(out / "events-all.jsonl"))
+					write_run(out, wb, case, images)
 	finally:
+		for name, value in record.items():
+			(out / f"{name}.json").write_text(json.dumps(value, indent=2))
 		for path in nodes.glob("*/*.log"):
 			shutil.copyfile(path, out / f"{path.parent.name}-{path.name}")
 
 
-def run_mesh(wb, nodes, images, case, zephyr, out):
+def write_run(out, wb, case, images):
+	from importlib.metadata import version
+
+	harness = Path(__file__).parent
+	(out / "run.json").write_text(json.dumps({
+		"case": case,
+		"sim": asdict(wb.sim.state()),
+		"workbench": asdict(wb.hello),
+		"client": version("meshbench"),
+		"python": sys.version,
+		"platform": sys.platform,
+		"images": {name: str(path) for name, path in images.items()},
+		"env": {name: os.environ.get(name, "") for name in ("MESHBENCH_RENODE", "MESHBENCH_RENODE_SUPPORT",
+			"RAK_RENODE", "ZTC_ZEPHYR_NODES", "ZTC_OFFICIAL_COMPANIONS")},
+		"harness": {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+			for path in (harness / "test_relay.py", harness / "renode", harness / "saadc.patch")},
+	}, indent=2))
+
+
+def run_mesh(wb, nodes, images, case, zephyr, out, record):
 	from meshbench import Board
 
 	wb.project.new()
@@ -189,6 +308,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 		else:
 			lat = 56.19
 		peers[name] = wb.nodes.place(name, board=Board.RAK_4631, lat=lat, lon=lon)
+	radio_profile.apply_engine(wb, len(peers), out)
 	official = wb.firmware.import_(str(images["Alice"]), "repeater", board=Board.RAK_4631,
 		label="official", dialect="none")
 	def is_zephyr(name):
@@ -214,27 +334,57 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 		links.extend([("Alice", "Alice2", 200), ("Alice2", "Relay", 95), ("Alice2", "Bob", 200)])
 	for a, b, loss in links:
 		wb.call("link.pin", {"a": a, "b": b, "loss_db": loss})
+	record["config"] = {"locations": locations, "links": links,
+		"zephyr": [name for name in peers if is_zephyr(name)]}
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	for name, image in images.items():
 		verify_flash(nodes / name, image)
 		banner = "=== ZephCore Repeater ===" if is_zephyr(name) else "Repeater ID:"
+		boot = {"node": name, "line": None, "reply": banner, "sent_ms": wb.sim.state().now_ms}
+		record.setdefault("commands", []).append(boot)
 		expect(nodes / name / "console.log", banner)
+		boot["accepted_ms"] = wb.sim.state().now_ms
+
+	commands = record.setdefault("commands", [])
 
 	def command(name, line, reply):
 		log = nodes / name / "console.log"
 		start = len(log.read_text(errors="replace"))
+		entry = {"node": name, "line": line, "reply": reply, "sent_ms": wb.sim.state().now_ms}
+		commands.append(entry)
 		peers[name].console.send(line)
-		return expect(log, reply, start)
+		response = expect(log, reply, start)
+		entry["accepted_ms"] = wb.sim.state().now_ms
+		return response
 
-	def firmware_uptime(name):
-		response = command(name, "stats-core", '"uptime_secs"')
-		return json.loads(response[response.index("{"):].splitlines()[0])["uptime_secs"]
+	def sample(name, line, key):
+		# Firmware counters bracketed by the engine clock before the command and at its reply.
+		log = nodes / name / "console.log"
+		start = len(log.read_text(errors="replace"))
+		sent = wb.sim.state().now_ms
+		entry = {"node": name, "line": line, "reply": key, "sent_ms": sent}
+		commands.append(entry)
+		peers[name].console.send(line)
+		data = expect_json(log, key, start)
+		accepted = wb.sim.state().now_ms
+		entry["accepted_ms"] = accepted
+		return {"engine_sent_ms": sent, "engine_reply_ms": accepted, **data}
 
 	# Provision after each board has booted. The automatic script can precede USB readiness.
+	# Official images save the run's radio and reboot: after tempradio some stayed deaf until their next TX.
+	booting = {}
 	for name in peers:
 		if not is_zephyr(name):
-			command(name, f"set name {name}", "-> OK")
-			command(name, "time 1788220800", "OK - clock set")
+			command(name, f"set radio {radio_profile.params()}", "OK - reboot to apply")
+			log = nodes / name / "console.log"
+			booting[name] = len(log.read_text(errors="replace"))
+			peers[name].console.send("reboot")
+	for name, start in booting.items():
+		expect(nodes / name / "console.log", "Repeater ID:", start)
+		# Named after the reboot: the startup advert then keeps the default name and not the 116 bytes of the test's.
+		command(name, f"set name {name}", "-> OK")
+		command(name, "time 1788220800", "OK - clock set")
+		command(name, "get radio", radio_profile.params().split(",", 1)[1])
 	settle_target_ms = 52000
 	if case == "persistence":
 		command("Relay", "set name PersistNode", "-> OK")
@@ -258,7 +408,7 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 	if zephyr:
 		for name in peers:
 			if is_zephyr(name):
-				command(name, "tempradio 869.618,62.5,8,5,10", "OK - temp params")
+				command(name, radio_profile.tempradio(), "OK - temp params")
 		if case == "off":
 			command("Relay", "set repeat off", "repeat is now OFF")
 			command("Relay", "get repeat", "-> > off")
@@ -276,17 +426,34 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 	else:
 		for line in ("set repeat on", "region allowf *", "region save"):
 			command("Relay", line, "-> OK")
-	for name in ("Alice", "Alice2", "Bob", "Relay2"):
-		if name in peers and not is_zephyr(name):
-			command(name, "get radio", "62.5,8,5")
-	rounds = 10 if case == "soak" else 2 if case in ("route_recovery", "collision_recovery") else 1
+	if zephyr:
+		# Official peers start with a local advert under their pre-provisioning name.
+		pending = set(booting)
+		deadline = time.monotonic() + 240
+		while pending:
+			now = wb.sim.state().now_ms
+			for event in wb.events.recent(200):
+				if event.kind != "tx" or not event.detail.startswith("127 bytes,"):
+					continue
+				if event.at_ms + int(event.detail.split(", ")[1].split()[0]) <= now:
+					pending.discard(event.from_)
+			if pending and time.monotonic() >= deadline:
+				pytest.fail(f"Missing startup adverts from {sorted(pending)}")
+			if pending:
+				time.sleep(0.25)
+	rounds = 10 if case == "soak" else 3 if case == "region_hot_toggle" else 2 if case in ("route_recovery", "collision_recovery") else 1
 	clock_node = "Relay" if case == "official" else "Relay2" if case == "mixed_chain" else None
 	seen = set()
 	for index in range(rounds):
 		if case == "route_recovery" and index == 1:
 			command("Relay", "set repeat off", "repeat is now OFF")
 			command("Relay", "get repeat", "-> > off")
-		relay_uptime = firmware_uptime(clock_node) if clock_node else None
+		elif case == "region_hot_toggle" and index == 1:
+			command("Relay", "region denyf *", "-> OK")
+		elif case == "region_hot_toggle" and index == 2:
+			command("Relay", "region allowf *", "-> OK")
+		before = {name: sample(name, "stats-packets", '"flood_rx"') for name in peers}
+		reference = sample(clock_node, "stats-core", '"uptime_secs"') if clock_node else None
 		start = wb.sim.state().now_ms
 		if case == "collision_recovery" and index == 0:
 			a1_start = len((nodes / "Alice" / "console.log").read_text(errors="replace"))
@@ -297,38 +464,95 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 			expect(nodes / "Alice2" / "console.log", "OK - Advert sent", a2_start)
 		else:
 			command("Alice", "advert", "OK - Advert sent")
-		# Include late duplicates in each observation window.
-		end = timedelta(milliseconds=wb.sim.state().now_ms, seconds=35)
-		wb.sim.wait_until(end, timeout=timedelta(minutes=4))
-		if clock_node:
-			# Free-running Renode stretches Arduino firmware timers behind engine time.
-			# Bound the window by the official relay's clock so 0-2.91 s delay + 1.16 s TX complete.
-			deadline = time.monotonic() + 240
-			while firmware_uptime(clock_node) - relay_uptime < 6:
-				if time.monotonic() >= deadline:
-					pytest.fail(f"{clock_node} firmware clock did not advance 6 s during observation")
-				step = timedelta(milliseconds=wb.sim.state().now_ms, seconds=10)
-				wb.sim.wait_until(step, timeout=timedelta(minutes=2))
+		timing = {"round": index, "start_ms": start, "advert_ms": wb.sim.state().now_ms,
+			"clock_node": clock_node, "reference_before_advert": reference, "clock_checks": [],
+			"relays": {name: {} for name in peers if name.startswith("Relay")}}
+		record.setdefault("timing", []).append(timing)
+		# Official Alice lags the engine like an official relay: wait for her TX by her own clock.
+		timing["origin_reference"] = sample("Alice", "stats-core", '"uptime_secs"')
+		timing["origin_checks"] = []
+		origin_check_ms = timing["advert_ms"] + 10000
+		check_ms = None
+		deadline = time.monotonic() + 480
+		while True:
+			now = wb.sim.state().now_ms
+			events = [e for e in wb.events.recent(200) if e.at_ms >= start]
+			origin = next((e for e in events if e.kind == "tx" and e.from_ == "Alice"
+				and e.detail.startswith("116 bytes,")), None)
+			if origin:
+				timing["origin"] = asdict(origin)
+				group = [e for e in events if e.message_id == origin.message_id]
+				# Include late duplicates in each observation window.
+				check_ms = check_ms or origin.at_ms + 35000
+			elif now >= origin_check_ms:
+				check = sample("Alice", "stats-core", '"uptime_secs"')
+				timing["origin_checks"].append(check)
+				if check["uptime_secs"] - timing["origin_reference"]["uptime_secs"] >= 6:
+					break
+				origin_check_ms = wb.sim.state().now_ms + 10000
+			for name, marks in timing["relays"].items() if origin else ():
+				heard = next((e for e in group if e.kind == "rx" and e.to == name), None)
+				sent = next((e for e in group if e.kind == "tx" and e.from_ == name), None)
+				if heard and "rx" not in marks:
+					marks["rx"] = {"event": asdict(heard), **sample(name, "stats-core", '"uptime_secs"')}
+				if sent and "tx" not in marks:
+					marks["tx"] = {"event": asdict(sent), **sample(name, "stats-core", '"uptime_secs"')}
+				if sent and "tx_done" not in marks:
+					done_ms = sent.at_ms + int(sent.detail.split(", ")[1].split()[0])
+					if now >= done_ms:
+						marks["tx_done"] = {"engine_ms": done_ms, **sample(name, "stats-core", '"uptime_secs"')}
+			if check_ms and now >= check_ms:
+				# Free-running Renode stretches Arduino firmware timers behind engine time.
+				# Hold the window until the clock node's own clock has run 6 s past its RX.
+				received = timing["relays"].get(clock_node, {}).get("rx")
+				if not received:
+					break
+				check = sample(clock_node, "stats-core", '"uptime_secs"')
+				timing["clock_checks"].append(check)
+				if check["uptime_secs"] - received["uptime_secs"] >= 6:
+					break
+				check_ms = wb.sim.state().now_ms + 10000
+			if time.monotonic() >= deadline:
+				pytest.fail(f"observation window did not close, clock node {clock_node}")
+			time.sleep(0.25)
+		timing["end_ms"] = wb.sim.state().now_ms
 		events = [e for e in wb.events.recent(200) if e.at_ms >= start]
 		path = out / ("events.json" if not index else f"events-{index}.json")
 		path.write_text(json.dumps([asdict(e) for e in events], indent=2))
-		if index == rounds - 1:
-			replies = {name: command(name, "stats-packets", '"flood_rx"') for name in peers if name != "Alice"}
+		after = {name: sample(name, "stats-packets", '"flood_rx"') for name in peers}
+		record.setdefault("diagnosis", []).append(diagnose(index, events, before, after, timing.get("origin")))
+		replies = {name: stats for name, stats in after.items() if name != "Alice"}
 		if case == "collision_recovery" and index == 0:
 			for sender, prefix in (("Alice", "116 bytes,"), ("Alice2", "117 bytes,")):
 				assert any(e.kind == "tx" and e.from_ == sender and e.detail.startswith(prefix)
 					for e in events)
 			continue
-		round_case = "diamond" if (case == "route_recovery" and index == 0) else "candidate" if case == "collision_recovery" else case
+		round_case = (
+			"diamond" if (case == "route_recovery" and index == 0)
+			else "region_deny" if (case == "region_hot_toggle" and index == 1)
+			else "candidate" if (case in ("collision_recovery", "region_hot_toggle"))
+			else case
+		)
+		if case == "soak":
+			diagnosis = record["diagnosis"][-1]
+			flood = soak_flood(events, diagnosis["nodes"]["Alice"]["delta"])
+			diagnosis["flood_packet"] = flood.packet_id
+			events = [e for e in events if e.message_id == flood.message_id]
 		message = check_route(events, round_case)
 		assert message not in seen
 		seen.add(message)
-	for name, response in replies.items():
-		stats = json.loads(response[response.index("{"):].splitlines()[0])
+	for name, stats in replies.items():
 		if case == "collision_recovery":
 			assert stats["flood_rx"] >= 1
 			if name == "Relay":
 				assert stats["flood_tx"] >= 1
+			continue
+		if case == "region_hot_toggle":
+			if name == "Relay":
+				assert stats["flood_rx"] >= 3
+				assert stats["flood_tx"] == 2
+			else:
+				assert stats["flood_rx"] == 2
 			continue
 		if case == "route_recovery":
 			assert stats["flood_rx"] >= 2
@@ -341,20 +565,34 @@ def run_mesh(wb, nodes, images, case, zephyr, out):
 		assert (stats["flood_rx"] > 0) == received
 		if name.startswith("Relay"):
 			if case == "soak":
-				assert stats["flood_tx"] >= rounds
+				assert stats["flood_tx"] == rounds
 			elif case == "diamond":
 				assert stats["flood_tx"] <= 1
 			else:
 				assert stats["flood_tx"] == int(case not in ("off", "isolated", "region_deny"))
 	if case == "diamond":
-		total_tx = sum(
-			json.loads(replies[n][replies[n].index("{"):].splitlines()[0])["flood_tx"]
-			for n in ("Relay", "Relay2")
-		)
+		total_tx = sum(replies[n]["flood_tx"] for n in ("Relay", "Relay2"))
 		assert total_tx >= 1
 
 
-def run_companions(wb, nodes, images, out):
+def diagnose(index, events, before, after, origin):
+	# Per node: counter deltas over the round next to the engine's view of that node.
+	message = origin and origin["message_id"]
+	result = {"round": index, "origin": origin, "nodes": {}}
+	for name, counters in after.items():
+		heard = [asdict(e) for e in events if e.to == name]
+		sent = [asdict(e) for e in events if e.kind == "tx" and e.from_ == name]
+		result["nodes"][name] = {
+			"delta": {key: value - before[name][key] for key, value in counters.items()
+				if key in before[name] and not key.startswith("engine_")},
+			"before": before[name], "after": counters, "heard": heard, "sent": sent,
+			"origin_heard": [e["packet_id"] for e in heard if e["message_id"] == message],
+			"origin_sent": [e["packet_id"] for e in sent if e["message_id"] == message],
+		}
+	return result
+
+
+def run_companions(wb, nodes, images, out, record):
 	from meshbench import Board, Kind, Role
 
 	wb.project.new()
@@ -373,24 +611,32 @@ def run_companions(wb, nodes, images, out):
 		links = [("Alice", "Bob", 200), ("Alice", "Relay", 95), ("Bob", "Relay", 95)]
 	else:
 		links = [("Alice", "Bob", 95)]
+	# companion.connect sends each companion the engine's radio.
+	radio_profile.apply_engine(wb, len(images), out)
 	for a, b, loss in links:
 		wb.call("link.pin", {"a": a, "b": b, "loss_db": loss})
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	for name, image in images.items():
 		verify_flash(nodes / name, image)
 		if image == images["Alice"]:
-			expect(nodes / name / "console.log", "[RNG] === end")
+			expect(nodes / name / "console.log", "*** Booting Zephyr")
 		elif name == "Relay":
 			expect(nodes / name / "console.log", "=== ZephCore Repeater ===")
-	# Let any ZephyrRNG 0x00/0xFF first-boot identity retry (~650 ms each) finish before USB connect.
-	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
-		timeout=timedelta(minutes=1))
 	if has_relay:
 		relay_log = nodes / "Relay" / "console.log"
 		start_pos = len(relay_log.read_text(errors="replace"))
-		relay_peer.console.send("tempradio 869.618,62.5,8,5,10")
+		relay_peer.console.send(radio_profile.tempradio())
 		expect(relay_log, "OK - temp params", start_pos)
+	steps = record.setdefault("messages", [])
+
+	def step(name, **fields):
+		steps.append({"step": name, "engine_ms": wb.sim.state().now_ms, **fields})
+		return steps[-1]
+
 	for name in companions:
+		# MeshBench 0.5.0 types AppStart, clock, radio, power, name, AppStart, device query, scope and
+		# channel queries in one burst (internal/app/session/companion.go).
+		step("connect", node=name)
 		wb.call("companion.connect", {"node": name})
 
 	def wait_state(name, matches):
@@ -406,14 +652,15 @@ def run_companions(wb, nodes, images, out):
 		wait_state(name, lambda info: any(fragment in line for line in info["recent"] or []))
 
 	names = {}
-	for name in companions:
-		info = wait_state(name, lambda s: s.get("name") and s.get("freq_khz") == 869618
-			and (s["recent"] or []).count("frame 0") >= 3
-			and (images[name] == images["Alice"] or s["name"] == name))
-		names[name] = info["name"]
-	assert names["Alice"] != names["Bob"]
 	directions = (("Alice", "Bob", "ztc-ping"), ("Bob", "Alice", "ztc-pong"))
 	try:
+		for name in companions:
+			info = wait_state(name, lambda s: s.get("name") and s.get("freq_khz") == 869618
+				and (s["recent"] or []).count("frame 0") >= 3
+				and (images[name] == images["Alice"] or s["name"] == name))
+			names[name] = info["name"]
+			step("session", node=name)
+		assert names["Alice"] != names["Bob"]
 		if images["Alice"] != images["Bob"]:
 			# Start the advert/ACK exchange after Alice's autonomous startup broadcast leaves the air.
 			rx_target = "Relay" if has_relay else "Bob"
@@ -428,6 +675,7 @@ def run_companions(wb, nodes, images, out):
 				if time.monotonic() >= deadline:
 					pytest.fail(f"Missing startup broadcast from Alice to {rx_target}")
 				time.sleep(0.25)
+			step("startup broadcast", to=rx_target)
 			if has_relay:
 				wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=5),
 					timeout=timedelta(minutes=2))
@@ -451,34 +699,73 @@ def run_companions(wb, nodes, images, out):
 				else:
 					wb.call("companion.advert", {"node": source, "flood": False})
 					transcript(dest, "frame 128")
+				step("advert", source=source, dest=dest)
 			for source, dest, _ in directions:
 				wb.call("companion.refresh", {"node": source})
 				transcript(source, f"contact: {names[dest]}")
+				step("contact", source=source, dest=dest)
+			updates = wb.call("companion.state", {"node": "Bob"})["recent"].count("frame 129")
 			for index, (source, dest, text) in enumerate(directions):
-				if has_relay and index:
-					wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
-						timeout=timedelta(minutes=1))
+				if index:
+					# Bob must learn Alice's reciprocal path before sending pong over it.
+					wait_state("Bob", lambda state: state["recent"].count("frame 129") > updates)
+					step("path updated", node="Bob")
+				console = nodes / source / "console.log"
+				mark = console.stat().st_size
+				sent = step("message", source=source, dest=dest, text=text)
 				wb.call("console.cli", {"node": source, "command": f"msg {names[dest]} {text}"})
 				transcript(dest, f"message: {text}")
-				wait_state(source, lambda s: any(f"delivered to {names[dest]} after " in line
-					and line.endswith(f"ms: {text}") for line in s["recent"]))
+				sent["received_ms"] = wb.sim.state().now_ms
+				wait_state(source, confirmation(console, mark, text, sent, names[dest]))
+				sent["ack_ms"] = wb.sim.state().now_ms
 			events = wb.events.recent(200)
 			if has_relay:
 				assert not any(e.kind == "rx" and {e.from_, e.to} == {"Alice", "Bob"} for e in events)
 				start_pos = len(relay_log.read_text(errors="replace"))
 				relay_peer.console.send("stats-packets")
-				stats_out = expect(relay_log, '"flood_rx"', start_pos)
-				stats = json.loads(stats_out[stats_out.index("{"):].splitlines()[0])
+				stats = expect_json(relay_log, '"flood_rx"', start_pos)
 				assert stats["sent"] >= 2
 		else:
+			if has_relay:
+				# A valid first transmission can go unheard by the sender even when the relay decoded it.
+				pos = len(relay_log.read_text(errors="replace"))
+				relay_peer.console.send("set repeat off")
+				expect(relay_log, "repeat is now OFF", pos)
+				start = wb.sim.state().now_ms
+				wb.call("companion.send", {"node": "Alice", "channel": 0, "text": directions[0][2]})
+				wb.sim.wait_until(timedelta(milliseconds=start, seconds=4), timeout=timedelta(minutes=1))
+				events = [e for e in wb.events.recent(200) if e.at_ms >= start]
+				first = channel_rx(events, "Alice")
+				assert not any(e.kind == "tx" and e.from_ == "Relay" and e.message_id == first.message_id
+					for e in events)
+				step("no_echo", packet=first.packet_id)
+				pos = len(relay_log.read_text(errors="replace"))
+				relay_peer.console.send("set repeat on")
+				expect(relay_log, "-> OK", pos)
 			for source, dest, text in directions:
+				start = wb.sim.state().now_ms
+				if has_relay:
+					recent = wb.call("companion.state", {"node": source})["recent"]
+					raw_count = recent.count("frame 136")
 				wb.call("companion.send", {"node": source, "channel": 0, "text": text})
 				expect(nodes / dest / "console.log", f"{names[source]}: {text}")
+				if has_relay:
+					events = [e for e in wb.events.recent(200) if e.at_ms >= start]
+					origin = channel_rx(events, source)
+					relay, = [e for e in events if e.kind == "tx" and e.from_ == "Relay"
+						and e.message_id == origin.message_id]
+					assert {e.to for e in events if e.kind == "rx" and e.packet_id == relay.packet_id} == {source, dest}
+					wait_state(source, lambda info: info["recent"].count("frame 136") > raw_count)
+					step("echo", source=source, dest=dest, packet=relay.packet_id)
 	finally:
 		(out / "events.json").write_text(json.dumps([asdict(e) for e in wb.events.recent(200)], indent=2))
-		(out / "usb.json").write_text(json.dumps({
-			name: wb.call("companion.state", {"node": name}) for name in companions
-		}, indent=2))
+		usb = {name: wb.call("companion.state", {"node": name}) for name in companions}
+		(out / "usb.json").write_text(json.dumps(usb, indent=2))
+		# Each text's lines at both ends: the reply message and the ACK of the first one are separate lines.
+		for sent in steps:
+			if "text" in sent:
+				for end in ("source", "dest"):
+					sent[end + "_lines"] = [line for line in usb[sent[end]]["recent"] or [] if sent["text"] in line]
 
 
 def run_remote_admin(wb, nodes, images, out):
@@ -493,11 +780,12 @@ def run_remote_admin(wb, nodes, images, out):
 	rep_build = wb.firmware.import_(str(images["Relay"]), "repeater", board=Board.RAK_4631,
 		label="remote-admin-relay", dialect="none")
 	relay.set_firmware(rep_build, apply=False)
+	radio_profile.apply_engine(wb, 2, out)
 	wb.call("link.pin", {"a": "Alice", "b": "Relay", "loss_db": 95})
 	wb.sim.start(firmware_wait=timedelta(minutes=3))
 	verify_flash(nodes / "Alice", images["Alice"])
 	verify_flash(nodes / "Relay", images["Relay"])
-	expect(nodes / "Alice" / "console.log", "[RNG] === end")
+	expect(nodes / "Alice" / "console.log", "*** Booting Zephyr")
 	expect(nodes / "Relay" / "console.log", "=== ZephCore Repeater ===")
 	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),
 		timeout=timedelta(minutes=1))
@@ -510,7 +798,7 @@ def run_remote_admin(wb, nodes, images, out):
 		relay.console.send(line)
 		return expect(relay_log, reply, start)
 
-	relay_cmd("tempradio 869.618,62.5,8,5,10", "OK - temp params")
+	relay_cmd(radio_profile.tempradio(), "OK - temp params")
 	relay_cmd("password ztcadmin", "password now: ztcadmin")
 	relay_cmd("set name ZtcRelay", "-> OK")
 	wb.sim.wait_until(timedelta(milliseconds=wb.sim.state().now_ms, seconds=3),

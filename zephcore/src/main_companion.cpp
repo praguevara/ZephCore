@@ -77,6 +77,15 @@ LOG_MODULE_REGISTER(zephcore_main, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 #endif
 #endif
 
+/* ZTC: the companion's wire port (ZephyrCompanionUSB.cpp backend selection) is the console. */
+#if DT_HAS_CHOSEN(zephyr_console) && DT_HAS_CHOSEN(zephcore_companion_uart)
+#define COMPANION_PORT_IS_CONSOLE DT_SAME_NODE(DT_CHOSEN(zephyr_console), DT_CHOSEN(zephcore_companion_uart))
+#elif DT_HAS_CHOSEN(zephyr_console)
+#define COMPANION_PORT_IS_CONSOLE DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_console), zephyr_cdc_acm_uart)
+#else
+#define COMPANION_PORT_IS_CONSOLE 0
+#endif
+
 #if IS_ENABLED(CONFIG_ZEPHCORE_PACKET_LOGGING)
 /* helpers/PacketLog.h hook, a no-op here: packet_logging.conf is for the
  * repeater, room server and observer consoles. A companion's USB port carries
@@ -220,6 +229,7 @@ extern "C" void zephcore_persist_before_off(void)
  * every frame; a command from any of them is served. */
 static MultiSerialInterface interface_manager;
 static CompanionSerial companion_serial(interface_manager);
+static BaseSerialInterface *contact_dump_client;  /* who asked for the running dump */
 #if IS_ENABLED(CONFIG_BT)
 static ZephyrBLEInterface ble_interface;
 #endif
@@ -367,10 +377,15 @@ static void process_companion_rx(void)
 #ifdef ZEPHCORE_LORA
 		/* A contact dump survives commands in between (the app talks to us
 		 * mid-sync); only CMD_APP_START or a disconnect ends it. */
+		bool was_dumping = companion_mesh_ptr->isContactIterActive();
+
 		if (!companion_mesh_ptr->handleCmdFrame(buf, len)) {
 			LOG_DBG("rx_process: unknown cmd 0x%02x len=%u", buf[0], (unsigned)len);
 			uint8_t err_rsp[] = { 0x01, 0x01 };  /* PACKET_ERROR, ERR_UNSUPPORTED */
 			companion_serial.writeFrame(err_rsp, sizeof(err_rsp));
+		}
+		if (!was_dumping && companion_mesh_ptr->isContactIterActive()) {
+			contact_dump_client = companion_serial.source();
 		}
 #endif
 	}
@@ -392,11 +407,14 @@ static void run_contact_iteration(void)
 	if (!companion_mesh_ptr) {
 		return;
 	}
+	/* The dump follows the client that asked, not the last command's */
+	companion_serial.answer(contact_dump_client);
 	while (companion_serial.isConnected() && !companion_serial.isWriteBusy()) {
 		if (!companion_mesh_ptr->continueContactIteration()) {
 			break;  /* iteration complete */
 		}
 	}
+	companion_serial.answerSource();
 #endif
 }
 
@@ -1133,6 +1151,8 @@ int main(void)
 	/* First boot generates the identity (ZephyrRNG::generateFirstBootIdentity). */
 	mesh::LocalIdentity self_identity;
 	if (!data_store.loadMainIdentity(self_identity)) {
+		/* ZTC: the seed report is printk text; keep it off a console that is the app's port. */
+		mesh::ZephyrRNG::setSeedHealthQuiet(COMPANION_PORT_IS_CONSOLE);
 		mesh::ZephyrRNG::generateFirstBootIdentity(self_identity);
 		data_store.saveMainIdentity(self_identity);
 	}

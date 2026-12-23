@@ -50,6 +50,7 @@
       <button data-tab="node" type="button">8. Node &amp; SNR</button>
       <button data-tab="feeds" type="button">9. Feeds (Wx/Solar/RSS)</button>
       <button data-tab="media" type="button">10. Media (ANSI/Img/Audio)</button>
+      <button data-tab="rooms" type="button">11. Rooms</button>
     </nav>
 
     <main class="main-grid">
@@ -308,6 +309,24 @@
             <img id="media-img" class="hidden" style="max-width:100%;margin-top:8px;border:1px solid var(--border);" alt="BBS media">
             <audio id="media-aud" class="hidden" controls style="width:100%;margin-top:8px;"></audio>
           </div>
+        </div>
+      </section>
+
+      <!-- Rooms Tab -->
+      <section class="panel tab-view hidden" id="tab-rooms">
+        <h2>Room Servers (Local BBS Room &amp; Direct Mesh Rooms)</h2>
+        <div class="flex-row" style="margin-bottom:8px;">
+          <select id="sel-room-target" class="grow"></select>
+          <button id="btn-rooms-discover" type="button">Discover (@B1:LIST:rooms)</button>
+          <input id="txt-room-pass" type="password" placeholder="Room password (optional)" style="width:170px;">
+          <button id="btn-room-auth" type="button">Login / Auth</button>
+          <button id="btn-room-sync" type="button">Sync</button>
+        </div>
+        <div class="muted" id="lbl-room-status" style="margin-bottom:6px;">Select Local BBS Room or an ADV_TYPE_ROOM contact.</div>
+        <div class="terminal-log" id="room-log" style="height:240px;"></div>
+        <div class="flex-row" style="margin-top:8px;">
+          <input id="txt-room-msg" class="grow" type="text" maxlength="150" placeholder="Write room message...">
+          <button id="btn-room-send" type="button">SEND</button>
         </div>
       </section>
     </main>

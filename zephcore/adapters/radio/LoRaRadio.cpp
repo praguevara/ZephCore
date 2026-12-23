@@ -5,6 +5,7 @@
 
 #include "LoRaRadio.h"
 #include "radio_common.h"
+#include <zephyr/drivers/lora/ztc_lr_duty.h>
 #include "pm_sleep_guard.h"
 #include <zephyr/drivers/lora/zc_lora_timing.h>  /* ZTC: zc_lora_rx_duty_window */
 #include <mesh/MeshCore.h>   /* MAX_TRANS_UNIT */
@@ -690,10 +691,13 @@ void LoRaRadio::startReceive()
 		const uint32_t bw_hz = bandwidth_to_hz(cfg.bandwidth);
 		const uint16_t P = atomic_get(&_mt_listen) && cfg.preamble_len > kMeshtasticPreambleLen
 					   ? kMeshtasticPreambleLen : cfg.preamble_len;
-		const uint16_t D = rxDutyDetectSymbols(sf);
+		const uint16_t longest = IS_ENABLED(CONFIG_ZEPHCORE_RADIO_LR1110) &&
+					 IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC) ? cfg.preamble_len : P;
+		const bool split = P == 16 && ztc_lr_split(sf, bw_hz, longest);
+		const uint16_t D = split ? 5 : rxDutyDetectSymbols(sf);
 		const uint32_t trans_us = hwWakeupTimeUs();
 		const struct zc_lora_rx_duty w =
-			zc_lora_rx_duty_window(sf, bw_hz, P, D,
+			ztc_lr_window(sf, bw_hz, P, longest, D,
 					       CONFIG_ZEPHCORE_LORA_DC_MARGIN_PCT, trans_us);
 
 		if (w.reason == ZC_LORA_RX_DUTY_OK) {
@@ -815,6 +819,13 @@ void LoRaRadio::printRxEnds()
 int LoRaRadio::recvRaw(uint8_t *bytes, int sz)
 {
 	printRxEnds();
+	/* ZTC: finish only a deferred survey on the first receive event. */
+	if (_floor_on_rx && atomic_get(&_rx_end_seq) != _floor_rx_seq) {
+		triggerNoiseFloorCalibrate(_calibration_threshold);
+		if (_sample_fresh) {
+			cadMaintenance();
+		}
+	}
 
 	uint8_t tail = (uint8_t)atomic_get(&_rx_tail);
 	if (atomic_get(&_rx_head) == tail) {
@@ -1118,7 +1129,9 @@ void LoRaRadio::triggerNoiseFloorCalibrate(int threshold)
 	 * after and treats the verdict as current. */
 	_sample_fresh = false;
 
-	if (_noise_floor_next_ms != 0 && now < _noise_floor_next_ms) {
+	if (_floor_on_rx && atomic_get(&_rx_end_seq) != _floor_rx_seq) {
+		_noise_floor_retries = 0;
+	} else if (_noise_floor_next_ms != 0 && now < _noise_floor_next_ms) {
 		return;
 	}
 
@@ -1129,6 +1142,8 @@ void LoRaRadio::triggerNoiseFloorCalibrate(int threshold)
 		_noise_floor_next_ms = now + _measure_interval_ms;
 		return;
 	}
+	_floor_on_rx = false;
+	_floor_rx_seq = atomic_get(&_rx_end_seq);
 	_noise_floor_retries++;
 	_noise_floor_next_ms = now + NOISE_FLOOR_RETRY_MS;
 
@@ -1167,6 +1182,7 @@ void LoRaRadio::triggerNoiseFloorCalibrate(int threshold)
 	int got = hwGetRssiBurst(samples, NOISE_FLOOR_SAMPLES_PER_TICK, window_us);
 
 	if (got < 0) {
+		_floor_on_rx = got == -EINPROGRESS;
 		/* A preamble/header landed mid-burst: the samples measured a
 		 * signal. Abandoned, not a read fault. The clear _sample_fresh also
 		 * keeps the CAD probe off the air on the LR families. */
@@ -1197,6 +1213,7 @@ void LoRaRadio::triggerNoiseFloorCalibrate(int threshold)
 		}
 		got = hwGetRssiBurst(samples, NOISE_FLOOR_SAMPLES_PER_TICK, window_us);
 		if (got < 0) {
+			_floor_on_rx = got == -EINPROGRESS;
 			_rssi_bursts_abandoned++;
 			return;
 		}

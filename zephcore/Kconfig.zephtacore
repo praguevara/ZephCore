@@ -1,5 +1,13 @@
 # ZephtaCore Kconfig additions, sourced from Kconfig via the # ZTC: seam.
 
+config ZEPHCORE_SECRET_CACHE_SIZE
+	int "Shared secrets kept in RAM"
+	depends on ZEPHCORE_ROLE_COMPANION
+	default 16
+	range 1 255
+	help
+	  Cache peer secrets by public key. Each entry occupies 68 bytes.
+
 menu "Zephtacore (Meshtastic bridge)"
 
 config ZEPHTACORE_MESHTASTIC
@@ -195,3 +203,12 @@ config ZEPHCORE_BATTERY_WAKE
 	  above `battery-wake-mv` in `zephyr,user`, the lowest voltage measured
 	  to wake that board. Every role then runs auto-shutdown, with its
 	  threshold capped 300 mV below that voltage.
+
+config ZEPHTACORE_VIRTUAL_SX1262
+	bool "Virtual SX1262 radio bridge for native_sim"
+	depends on BOARD_NATIVE_SIM
+	default n
+	help
+	  Zephtacore: disables forcing native_sim into real-time wall-clock
+	  mode so an external MeshBench RF engine can step simulation ticks
+	  against libvirtualsx1262 (docs/zephtacore/NATIVE_SIM_VIRTUAL_RADIO.md).

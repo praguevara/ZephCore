@@ -9,7 +9,25 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${SERIAL_ESP32_USB_EXTRACT}"
   "${SERIAL_ESP32_USB_PATCH}" "${CMAKE_CURRENT_BINARY_DIR}/serial_esp32_usb.inc"
   COMMAND_ERROR_IS_FATAL ANY)
 
+set(ZTC_SYNC_OPS "${PRODUCTION}/adapters/radio/radio_ops_sx126x.cpp")
+set(ZTC_SYNC_EXTRACT "${CMAKE_CURRENT_LIST_DIR}/support/ztc_extract_sync.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${ZTC_SYNC_OPS}" "${ZTC_SYNC_EXTRACT}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${ZTC_SYNC_EXTRACT}"
+  "${SX126X_PATCH}" "${ZTC_SYNC_OPS}" "${CMAKE_CURRENT_BINARY_DIR}/ztc_sx_sync.inc"
+  COMMAND_ERROR_IS_FATAL ANY)
+
+set(ZTC_SX_HAL_EXTRACT "${CMAKE_CURRENT_LIST_DIR}/support/ztc_extract_sx_hal.py")
+set(ZTC_LORA_RADIO_PATCH "${PRODUCTION}/patches/zephyr/0021-lora-radio-hooks.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${ZTC_SX_HAL_EXTRACT}" "${ZTC_LORA_RADIO_PATCH}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${ZTC_SX_HAL_EXTRACT}"
+  "${SX126X_PATCH}" "${ZTC_LORA_RADIO_PATCH}" "${CMAKE_CURRENT_BINARY_DIR}/ztc_sx_hal.inc"
+  COMMAND_ERROR_IS_FATAL ANY)
+
 target_sources(zephcore_unit PRIVATE
+  unit/ztc_sx_hal_tests.cpp
+  unit/ztc_sx_sync_tests.cpp
   unit/foreign_relay_tests.cpp
   unit/meshtastic_tests.cpp
   unit/neighbour_tests.cpp
@@ -25,16 +43,21 @@ target_sources(zephcore_unit PRIVATE
   unit/rescue_tests.cpp
   unit/region_pages_tests.cpp
   unit/vroom_tests.cpp
+  ${PRODUCTION}/helpers/SharedSecretCache.cpp
   unit/ztc_chat_tests.cpp
   unit/ztc_dispatcher_tests.cpp
   unit/ztc_esp32_usb_tests.cpp
   unit/ztc_lora_timing_tests.cpp
+  unit/ztc_lr_sync_tests.cpp
+  unit/ztc_lr_gate_tests.cpp
   unit/ztc_mt_contact_key_tests.cpp
   unit/ztc_policy_tests.cpp
   unit/ztc_prefs_json_tests.cpp
   unit/ztc_radio_tests.cpp
   unit/ztc_timesync_tests.cpp
   unit/ztc_bbs_tests.cpp
+  unit/ztc_advert_default_tests.cpp
+  unit/ztc_vsx_tests.cpp
   ${PRODUCTION}/helpers/cli_parse.cpp
   ${PRODUCTION}/helpers/meshtastic/MtWire.cpp
   ${PRODUCTION}/helpers/meshtastic/MtBridge.cpp
@@ -51,6 +74,7 @@ target_sources(zephcore_unit PRIVATE
 )
 
 target_compile_definitions(zephcore_unit PRIVATE
+  CONFIG_ZEPHCORE_SECRET_CACHE_SIZE=16
   CONFIG_ZEPHTACORE_MESHTASTIC=1
   CONFIG_ZEPHTACORE_FOREIGN_TAIL_SLOTS=4
   CONFIG_ZEPHCORE_AUTO_SHUTDOWN_MILLIVOLTS=3200
@@ -73,3 +97,10 @@ if(TARGET zephcore_fs_unit)
     ${PRODUCTION}/adapters/datastore/ContactChunks.c
   )
 endif()
+
+set(ZTC_LR_DRIVER "${PRODUCTION}/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c")
+set(ZTC_LR_EXTRACT "${CMAKE_CURRENT_LIST_DIR}/support/ztc_extract_lr_tx.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZTC_LR_DRIVER}" "${ZTC_LR_EXTRACT}")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${ZTC_LR_EXTRACT}"
+  "${ZTC_LR_DRIVER}" "${CMAKE_CURRENT_BINARY_DIR}/ztc_lr_tx.inc" COMMAND_ERROR_IS_FATAL ANY)
+target_sources(zephcore_unit PRIVATE support/ztc_lr_irq_bus.c support/ztc_lr_bus.c unit/ztc_lr_tx_tests.cpp)

@@ -33,6 +33,7 @@
 
 #include "lora_radio.h"
 #include "lora_radio_zc.h"
+#include "ztc_lr_sync.h"
 
 LOG_MODULE_REGISTER(lr20xx_lora, CONFIG_LORA_LOG_LEVEL);
 
@@ -82,6 +83,9 @@ struct lr20xx_data {
 	struct lora_radio_data common;
 	/* ZephCore operations; must be second (LORA_RADIO_ZC) */
 	struct lora_radio_zc zc;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	struct ztc_lr_sync dual; /* ZTC */
+#endif
 
 	struct lr20xx_hal_context hal_ctx;
 
@@ -938,6 +942,12 @@ static void lr20xx_apply_modem_config(struct lr20xx_data *data,
 
 	/* ZTC: per-direction sync word (0 = from modem_cfg) */
 	uint8_t sync = tx_mode ? data->tx_sync_word : data->rx_sync_word;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_config(&data->dual, data->rx_sync_word, mc);
+	if (!tx_mode && data->dual.switch_us) {
+		sync = 0x2b;
+	}
+#endif
 
 	if (sync == 0) {
 		sync = mc->public_network ? 0x34 : 0x12;
@@ -967,11 +977,12 @@ static void lr20xx_apply_modem_config(struct lr20xx_data *data,
 			(half_power & 1) ? 5 : 0, rc);
 	}
 
-	/* DIO1 events: the handled ones plus HEADER_VALID (the only RX-busy answer
-	 * with a duty cycle armed; fires once per real packet). PREAMBLE_DETECTED
-	 * stays off: it fires on noise, and the safety path would restart RX over
-	 * the arriving packet. Same split as the SX126x. */
+	/* ZTC: HEADER_VALID reports busy during duty cycling.
+	 * Only timed dual RX needs preamble interrupts. */
 	rc = lr20xx_system_set_dio_irq_cfg(ctx, lr20xx_irq_dio(cfg),
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+		(data->dual.switch_us ? LR20XX_SYSTEM_IRQ_PREAMBLE_DETECTED : 0) |
+#endif
 		LR20XX_SYSTEM_IRQ_RX_DONE |
 		LR20XX_SYSTEM_IRQ_SYNC_WORD_HEADER_VALID |
 		LR20XX_SYSTEM_IRQ_TX_DONE |
@@ -999,6 +1010,16 @@ static inline int lr20xx_status(lr20xx_status_t st)
 {
 	return st == LR20XX_STATUS_OK ? 0 : -EIO;
 }
+
+/* ZTC: sync changes must leave the detector in RX. */
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+static int lr20xx_write_sync(const struct device *dev, uint8_t word)
+{
+	struct lr20xx_data *data = dev->data;
+
+	return lr20xx_status(lr20xx_radio_lora_set_syncword(&data->hal_ctx, word));
+}
+#endif
 
 static inline bool op_is_rx(enum lora_radio_op op)
 {
@@ -1417,11 +1438,21 @@ static int lr20xx_irq_get(const struct device *dev, uint32_t *irq_out)
 	}
 
 	data->irq_unhandled = irq != 0 &&
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+		!(data->dual.switch_us && (irq & LR20XX_SYSTEM_IRQ_PREAMBLE_DETECTED)) &&
+#endif
 		!(irq & (LR20XX_SYSTEM_IRQ_RX_DONE | LR20XX_SYSTEM_IRQ_CRC_ERROR |
 			 LR20XX_SYSTEM_IRQ_LORA_HEADER_ERROR | LR20XX_SYSTEM_IRQ_TIMEOUT |
 			 LR20XX_SYSTEM_IRQ_SYNC_WORD_HEADER_VALID | LR20XX_SYSTEM_IRQ_TX_DONE |
 			 LR20XX_SYSTEM_IRQ_CAD_DONE));
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int sync_rc = ztc_lr_irq(&data->dual, &data->zc, irq);
+
+	if (sync_rc < 0) {
+		return sync_rc;
+	}
+#endif
 	lora_radio_zc_irq_note(dev, irq);
 	*irq_out = irq;
 	return 0;
@@ -1543,7 +1574,7 @@ static int lr20xx_rx_prepare(const struct device *dev)
  * or a CAD_LBT staged. Left alone, a node silently stops hearing every packet
  * bigger than its own last transmission; RadioLib restores it on each RX
  * entry for the same reason. */
-static void lr20xx_rx_rearm_prep(const struct device *dev)
+static int lr20xx_rx_rearm_prep(const struct device *dev, bool duty)
 {
 	struct lr20xx_data *data = dev->data;
 
@@ -1558,10 +1589,21 @@ static void lr20xx_rx_rearm_prep(const struct device *dev)
 	uint8_t rx_sync = data->rx_sync_word ? data->rx_sync_word : def;
 	uint8_t tx_sync = data->tx_sync_word ? data->tx_sync_word : def;
 
-	if (rx_sync != tx_sync) {
-		lr20xx_radio_lora_set_syncword(&data->hal_ctx, rx_sync);
-		CHECK_CMD(&data->hal_ctx, "rx set_syncword");
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_cancel(&data->dual);
+	if (data->dual.switch_us) {
+		return lr20xx_write_sync(dev, duty ? 0x22 : 0x2b);
 	}
+#else
+	ARG_UNUSED(duty);
+#endif
+	if (rx_sync != tx_sync) {
+		int rc = lr20xx_status(lr20xx_radio_lora_set_syncword(&data->hal_ctx, rx_sync));
+
+		CHECK_CMD(&data->hal_ctx, "rx set_syncword");
+		return rc;
+	}
+	return 0;
 }
 
 /* Listen for one packet, or until stopped when continuous. Continuous RX never leaves Rx
@@ -1578,7 +1620,10 @@ static int lr20xx_rx_start(const struct device *dev, bool continuous)
 	lr20xx_system_stat2_t s2 = { 0 };
 	int ret;
 
-	lr20xx_rx_rearm_prep(dev);
+	ret = lr20xx_rx_rearm_prep(dev, false);
+	if (ret < 0) {
+		return ret;
+	}
 
 	if (continuous &&
 	    lr20xx_system_get_status(ctx, NULL, &s2, NULL) == LR20XX_STATUS_OK &&
@@ -1638,7 +1683,10 @@ static int lr20xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
 		lr20xx_rx_prepare(dev);
 	}
 
-	lr20xx_rx_rearm_prep(dev);
+	int ret = lr20xx_rx_rearm_prep(dev, true);
+	if (ret < 0) {
+		return ret;
+	}
 
 	/* The CMD_PERR the HAL's clockless wake frame provokes says nothing about
 	 * the command below; left set it holds DIO1 high and poisons the arm. */
@@ -2367,6 +2415,13 @@ static int lr20xx_zc_cad_rx_arm(const struct device *dev)
 {
 	struct lr20xx_data *data = dev->data;
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int ret = ztc_lr_cad_rx(&data->dual, NULL);  /* ZTC */
+
+	if (ret < 0) {
+		return ret;
+	}
+#endif
 	return lr20xx_status(lr20xx_radio_common_set_rx_with_timeout_in_rtc_step(
 		&data->hal_ctx,
 		zc_lora_ms_to_steps24(lr20xx_max_payload_ms(data), LR20XX_RTC_FREQ_HZ)));
@@ -2650,6 +2705,12 @@ static int lr20xx_lora_init(const struct device *dev)
 			   K_PRIO_COOP(7),
 			   &(const struct k_work_queue_config){ .name = "lr20xx_dio1" });
 	data->common.irq_workq = &data->dio1_wq;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	data->dual.dev = dev;
+	data->dual.write = lr20xx_write_sync;
+	data->dual.recover = lr20xx_recover;
+	k_work_init_delayable(&data->dual.work, ztc_lr_work);
+#endif
 
 	if (!spi_is_ready_dt(&cfg->bus)) {
 		LOG_ERR("SPI bus not ready");

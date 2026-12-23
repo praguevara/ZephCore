@@ -467,7 +467,6 @@ void CompanionMesh::mtUpsertContact(uint32_t node, const char *name, bool create
 		fresh.type = ADV_TYPE_CHAT;
 		fresh.flags = 0;
 		fresh.out_path_len = OUT_PATH_UNKNOWN;
-		fresh.shared_secret_valid = false;
 		memset(fresh.out_path, 0, sizeof(fresh.out_path));
 		if (name && name[0]) {
 			mtContactName(fresh.name, sizeof(fresh.name), name);
@@ -669,12 +668,12 @@ void CompanionMesh::MtSink::onAck(uint32_t from, uint32_t request_id, uint32_t e
 	}
 	/* An ACK counts only from the node the message went to. */
 	for (const auto &e : m._ack_table) {
-		ContactInfo ci;
 		uint32_t node;
+		const ContactInfo *ci = e.active && e.expected_ack == request_id
+					    ? m.lookupContactByPubKey(e.peer_key, sizeof(e.peer_key))
+					    : nullptr;
 
-		if (e.active && e.expected_ack == request_id && e.contact_idx >= 0 &&
-		    m.getContactByIdx((uint32_t)e.contact_idx, ci) && m.mtNodeOf(ci, node) &&
-		    node == from) {
+		if (ci != nullptr && m.mtNodeOf(*ci, node) && node == from) {
 			m.processAck((const uint8_t *)&request_id);
 			return;
 		}
@@ -761,6 +760,8 @@ void CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t re
 		return;
 	}
 	m.mtAdoptContact(*c, from);  /* one the app restored has no node number yet */
+	c->lastmod = m.getRTCClock()->getCurrentTime();
+	m.markContactsDirty(false);
 	char line[MAX_TEXT_LEN + 1];
 
 	if (len > sizeof(line) - 1) {
@@ -974,7 +975,11 @@ bool CompanionMesh::mtSendDirectText(const ContactInfo &contact, uint32_t timest
 		sent = _mtport.send(frame, n);
 		if (sent) {
 			if (retry_id == 0) {
-				addPendingAck(h.id, mtContactIndex(contact));
+				if (auto *used = lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE)) {
+					used->lastmod = getRTCClock()->getCurrentTime();
+					markContactsDirty(false);
+				}
+				addPendingAck(h.id, contact);
 				mtNoteDirect(node, timestamp, h.id);
 			}
 			ack = h.id;
@@ -999,18 +1004,6 @@ void CompanionMesh::mtNoteDirect(uint32_t node, uint32_t timestamp, uint32_t id)
 {
 	_mt_direct[_mt_direct_next] = {node, timestamp, id};
 	_mt_direct_next = (uint8_t)((_mt_direct_next + 1) % MT_DIRECT_KEEP);
-}
-
-int CompanionMesh::mtContactIndex(const ContactInfo &contact)
-{
-	ContactInfo ci;
-
-	for (int i = 0; i < getNumContacts(); i++) {
-		if (getContactByIdx((uint32_t)i, ci) && ci.id.matches(contact.id)) {
-			return i;
-		}
-	}
-	return -1;
 }
 
 ContactInfo *CompanionMesh::mtContactOf(uint32_t node)

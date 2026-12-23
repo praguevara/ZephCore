@@ -139,7 +139,7 @@ class TestBbsLayout(unittest.TestCase):
         self.write_partitions(folder, layout)
         (folder / "zephyr.hex").write_text(make_hex(sd, hex_size))
         (folder / "zephyr.uf2").write_bytes(make_uf2(sd if uf2_addr is None else uf2_addr))
-        (folder / ".config").write_text(f"CONFIG_ZEPHCORE_SD_FWID={fwid:#x}\n")
+        (folder / ".config").write_text(f"CONFIG_BOARD=\"promicro_sx1262\"\nCONFIG_ZEPHCORE_SD_FWID={fwid:#x}\n")
         make_dfu_zip(folder / "zephyr.zip", dfu_size, fwid)
         return folder
 
@@ -169,7 +169,24 @@ class TestBbsLayout(unittest.TestCase):
         (boot / "zephyr.bin").write_bytes(b"\x00" * loader_size)
         (boot / ".config").write_text("CONFIG_BOOT_UPGRADE_ONLY=y\n" if upgrade_only else "")
         (app / "zephyr.signed.bin").write_bytes(bytes.fromhex("3db8f396") + b"\x00" * (img_size - 4))
+        board = "heltec_wifi_lora32_v43" if slot_size == 0x7C6000 else "heltec_wifi_lora32_v3"
+        (app / ".config").write_text(f'CONFIG_BOARD="{board}"\n')
         return root, app
+
+    def test_valid_geometry_wrong_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_nrf_build(root, sd=0x27000, fwid=0x123, experimental=False)
+            with self.assertRaisesRegex(SystemExit, "unexpected map"):
+                self.mod.main(["nrf", "--build", str(root)])
+            build, app = self.make_esp_build(root / "esp", experimental=False)
+            (app / ".config").write_text('CONFIG_BOARD="heltec_wifi_lora32_v3"\n')
+            with self.assertRaisesRegex(SystemExit, "unexpected map"):
+                self.mod.main(["esp32", "--build", str(build)])
+            (app / ".config").write_text('CONFIG_BOARD="unknown"\n')
+            with self.assertRaisesRegex(SystemExit, "unreviewed target"):
+                self.mod.main(["esp32", "--build", str(build)])
+
 
     def test_nrf_valid_and_negative(self):
         with tempfile.TemporaryDirectory() as tmp:

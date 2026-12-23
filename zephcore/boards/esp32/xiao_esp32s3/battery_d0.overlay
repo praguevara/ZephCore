@@ -1,0 +1,27 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Battery voltage on D0 (GPIO1 = ADC1 ch0) through an external 2 x 4.7k divider
+ * from BAT+. Only for kits with that divider soldered: without it D0 floats and
+ * the reading is not a voltage.
+ */
+
+/ {
+	zephyr,user {
+		io-channels = <&adc0 0>;
+		vbat-mv-multiplier = <8800>;
+	};
+};
+
+&adc0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_4";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};

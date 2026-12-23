@@ -1,5 +1,7 @@
 #include "dispatcher_fixture.h"
+#include <algorithm>
 #include <cstring>
+#include <mesh/LbtBackoff.h>
 using namespace test_support;
 
 TEST(dispatch_foreign_rx, "ZTC-DISPATCH-001", "A consumed foreign frame never reaches the MeshCore parser") {
@@ -306,4 +308,34 @@ TEST(dispatch_driver_error, "ZTC-DISPATCH-019", "A driver error keeps the packet
     CHECK(f.radio.sent.size() == 1 && f.radio.sent[0].back() == 0xA1);       // the refused one first
     f.complete(); f.dispatcher.loop(); f.complete();
     CHECK(f.radio.sent.size() == 2 && f.pool.getFreeCount() == 32);
+}
+
+TEST(lbt_forward_floor, "ZTC-LBT-001", "The LBT slot window is at least 16 slots until 2 * est + 2 passes it") {
+    CHECK(LBT_BACKOFF_SLOTS == 16 && LBT_BACKOFF_SLOTS_MAX == 64);
+    CHECK(mesh::lbtBackoffSlots(-1.0f) == 16 && mesh::lbtBackoffSlots(0.0f) == 16);
+    CHECK(mesh::lbtBackoffSlots(6.9f) == 16 && mesh::lbtBackoffSlots(7.0f) == 16);
+    CHECK(mesh::lbtBackoffSlots(7.5f) == 17 && mesh::lbtBackoffSlots(31.0f) == 64);
+    const uint32_t slot = 20;  // SF8/62.5 kHz: 4-symbol CAD + 3 ms
+    for (uint32_t rnd = 0; rnd < 64; ++rnd) {
+        uint32_t d = mesh::lbtBackoffDelayMs(slot * mesh::lbtBackoffSlots(-1.0f), slot, rnd);
+        CHECK(d == slot * (1 + rnd % 16));
+    }
+}
+
+TEST(lbt_forward_ties, "ZTC-LBT-002", "Forwarders released by one reception end tie in at most 1 of 16 draws") {
+    const uint32_t slot = 12, w = mesh::lbtBackoffSlots(-1.0f);
+    uint32_t pair_ties = 0, first_ties = 0;
+    for (uint32_t a = 0; a < w; ++a) {
+        for (uint32_t b = 0; b < w; ++b) {
+            uint32_t da = mesh::lbtBackoffDelayMs(slot * w, slot, a), db = mesh::lbtBackoffDelayMs(slot * w, slot, b);
+            pair_ties += da == db;
+            for (uint32_t c = 0; c < w; ++c) {
+                uint32_t dc = mesh::lbtBackoffDelayMs(slot * w, slot, c);
+                uint32_t first = std::min(da, std::min(db, dc));
+                first_ties += (da == first) + (db == first) + (dc == first) > 1;
+            }
+        }
+    }
+    CHECK(pair_ties == 16);     // 16 of 256: two forwarders, 6.25 %
+    CHECK(first_ties == 376);   // 376 of 4096: three, the first slot shared, 9.2 %
 }

@@ -41,6 +41,7 @@
 #include <helpers/bbs/BbsEngine.h>
 #include <helpers/bbs/BbsAnnouncements.h>  // ZTC
 #include "../helpers/bbs/BbsSync.h"
+#include <helpers/meshtastic/MtNodeInfo.h>  // mt::ChannelUtil
 #endif
 
 struct RepeaterStats {
@@ -304,6 +305,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   mesh::Packet* roomCreateSelfAdvert();
   void roomSendSelfAdvert(int delay_millis, bool flood);
   void roomScheduleStaggeredAdvert(bool flood);
+  void roomDropMembers();
   void roomOnAccessChanged();
   void roomAddPost(const mesh::Identity& author, const char* postData);
   void roomPushPostToClient(ClientInfo* client, RoomPostInfo& post);
@@ -335,38 +337,22 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     uint8_t board;
     uint8_t path[MAX_PATH_SIZE];
     uint8_t path_len;
-    uint64_t next;
-    uint64_t discover_after;
+    bbs::sync::Timing timing;
     uint64_t last_ok;
   };
   struct BbsSyncState {
     BbsSyncLink links[bbs::SYNC_LINKS];
-    struct Pull {
-      int link;
-      bbs::sync::Op op;
-      uint64_t nonce;
-      uint64_t deadline;
-      bbs::SharedKey cursor;
-      bbs::SharedKey keys[bbs::sync::PAGE_KEYS];
-      unsigned count;
-      unsigned index;
-      unsigned wanted;
-      unsigned scanned;
-      bbs::sync::Fragments fragments;
-    } pulls[bbs::SYNC_LINKS];
+    bbs::sync::Pull pulls[bbs::SYNC_LINKS];
     int active;
-    struct {
-      int link;
-      bbs::sync::Op op;
-      uint64_t nonce;
-      size_t size;
-      uint8_t data[bbs::sync::MAX_BODY];
-    } reply;
+    bbs::sync::Replies replies;
     uint64_t radio_due;
     uint64_t last_rx_nonce[bbs::SYNC_LINKS];
     uint32_t airtime;
     uint32_t sent;
+    uint32_t deferred;
+    mt::ChannelUtil util;
     unsigned next_link;
+    bool last_tx_was_reply;
     const char* error;
     mesh::Packet* queued;
     uint8_t queued_hash[MAX_HASH_SIZE];
@@ -395,8 +381,17 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t bbsSyncDeadline() const { return mesh::MAINTENANCE_IDLE; }
   bool bbsSyncCommand(bool, const char*, const char*, char*, size_t) { return false; }
 #endif
+  struct BbsKnownRoom {
+    bool valid;
+    uint8_t pubkey[PUB_KEY_SIZE];
+    char name[bbs::ROOM_NAME_MAX + 1];
+    uint32_t last_heard;
+    int8_t snr_x4;
+    uint8_t hops;
+  };
   struct BbsRam {
     BbsPeer peers[bbs::MAX_USERS];
+    BbsKnownRoom rooms[bbs::MAX_KNOWN_ROOMS];
 #ifndef CONFIG_ZEPHCORE_BBS_LITE
     BbsSyncState sync{};
 #endif
@@ -442,6 +437,17 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   void bbsSendSelfAdvert(int delay_millis, bool flood);
   void bbsScheduleStaggeredAdvert(bool flood);
   void bbsOnChatAdvert(const mesh::Identity& id, const char* name);
+  void bbsOnRoomAdvert(const mesh::Identity& id, const char* name, int8_t snr_x4, uint8_t hops);
+public:
+  int bbsListKnownRooms(int page, int per_page, bbs::RoomDirEntry* out, int& total_out) const;
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_ROOM)
+  bool roomGetBridgeInfo(bbs::RoomInfo& out) const;
+  bool roomCheckBbsAccess(const uint8_t* pub, bool session_authed, bool is_sysop, bool write);
+  bbs::RoomPostResult roomAuthBbs(const uint8_t* pub, const char* pw, uint32_t now_secs);
+  int roomCopyPosts(uint32_t since_ts, int page, int per_page, bbs::RoomPostView* out, int& total_out);
+  bbs::RoomPostResult roomPostFromBbs(const uint8_t* pub, const char* text, uint32_t& out_ts);
+#endif
+private:
   int bbsSearchPeersByHash(const uint8_t* hash);
   void bbsGetPeerSharedSecret(uint8_t* dest_secret, int peer_idx);
   void bbsOnPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len);
@@ -636,6 +642,7 @@ public:
   }
 
   bool savePrefs() override;  // ZEPHCORE: through RepeaterDataStore (ZTC: bool)
+  void onReadOnlyPasswordChanged() override { acl.revokeSharedLogins(PERM_ACL_READ_ONLY); }  // ZTC: upstream PR #127
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 

@@ -5,6 +5,7 @@
 
 #include "CompanionMesh.h"
 #include <helpers/bbs/BbsModemFraming.h>  /* ZTC */
+#include <helpers/ListCursor.h>  /* ZTC */
 #include <mesh/Utils.h>
 #include <helpers/AdvertDataHelpers.h>  /* ZTC */
 #include <helpers/TxtDataHelpers.h>
@@ -640,19 +641,19 @@ int CompanionMesh::sendCompanionText(ContactInfo &contact, uint32_t timestamp, u
 	return result;
 }
 
-void CompanionMesh::addPendingAck(uint32_t expected, int contact_idx, const ContactInfo *direct_to,
+void CompanionMesh::addPendingAck(uint32_t expected, const ContactInfo &peer, bool direct,  /* ZTC */
 				 uint32_t wait_ms)
 {
 	uint32_t now_ms = (uint32_t)_ms->getMillis();
 	AckEntry e = {};
 
 	e.expected_ack = expected;
-	e.contact_idx = contact_idx;
+	memcpy(e.peer_key, peer.id.pub_key, sizeof(e.peer_key));  /* ZTC */
 	e.sent_time = now_ms;
 	e.active = true;
-	if (direct_to != nullptr) {
+	if (direct) {
 		e.direct = true;
-		e.route_fp = routeFingerprint(direct_to->out_path, direct_to->out_path_len, MAX_PATH_SIZE);
+		e.route_fp = routeFingerprint(peer.out_path, peer.out_path_len, MAX_PATH_SIZE);
 		e.wait_ms = wait_ms;
 	}
 	for (int i = 0; i < ACK_TABLE_SIZE; i++) {
@@ -676,18 +677,16 @@ void CompanionMesh::addPendingAck(uint32_t expected, int contact_idx, const Cont
 	_ack_table[idx] = e;
 }
 
-int CompanionMesh::findAndRemoveAck(uint32_t ack, AckEntry *out)
+bool CompanionMesh::findAndRemoveAck(uint32_t ack, AckEntry &out)  /* ZTC */
 {
 	for (int i = 0; i < ACK_TABLE_SIZE; i++) {
 		if (_ack_table[i].active && _ack_table[i].expected_ack == ack) {
-			if (out) {
-				*out = _ack_table[i];
-			}
+			out = _ack_table[i];
 			_ack_table[i].active = false;
-			return _ack_table[i].contact_idx;
+			return true;
 		}
 	}
-	return -1;
+	return false;
 }
 
 /* A direct text whose wait ran out without an ACK counts once against the route
@@ -698,15 +697,12 @@ void CompanionMesh::countMissedAcks()
 
 	for (int i = 0; i < ACK_TABLE_SIZE; i++) {
 		AckEntry &e = _ack_table[i];
-		ContactInfo ci;
 
 		if (!e.active || !e.direct || e.missed || (uint32_t)(now - e.sent_time) < e.wait_ms) {
 			continue;
 		}
 		e.missed = true;
-		if (getContactByIdx(e.contact_idx, ci)) {
-			_route_hold.missed(ci.id.pub_key, e.route_fp);
-		}
+		_route_hold.missed(e.peer_key, e.route_fp);  /* ZTC */
 	}
 }
 
@@ -717,7 +713,8 @@ bool CompanionMesh::onContactLoaded(const ContactInfo &c)
 	if (lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE)) {
 		return true;
 	}
-	return addContact(c);
+	/* ZTC: restoring a saved table must never evict a contact. */
+	return getNumContacts() < MAX_CONTACTS && addContact(c);
 }
 
 bool CompanionMesh::getContactForSave(uint32_t idx, ContactInfo &c)
@@ -884,23 +881,23 @@ ContactInfo *CompanionMesh::processAck(const uint8_t *data)
 	memcpy(&ack_crc, data, 4);
 
 	AckEntry e = {};
-	int contact_idx = findAndRemoveAck(ack_crc, &e);
+	const bool pending = findAndRemoveAck(ack_crc, e);  /* ZTC */
 	_bbs_direct.confirmed(ack_crc);  /* ZTC */
-	if (contact_idx >= 0) {
-		ContactInfo ci;
-		if (getContactByIdx(contact_idx, ci)) {
+	if (pending) {
+		ContactInfo *ci = lookupContactByPubKey(e.peer_key, sizeof(e.peer_key));  /* ZTC */
+		if (ci != nullptr) {
 			uint8_t ack_push[8];
 			memcpy(ack_push, data, 4);
 			uint32_t now = (uint32_t)_ms->getMillis();
 			uint32_t trip_time = now - e.sent_time;
 			/* A direct text acknowledged over the route still stored: it delivered */
 			if (e.direct &&
-			    routeFingerprint(ci.out_path, ci.out_path_len, MAX_PATH_SIZE) == e.route_fp) {
-				_route_hold.delivered(ci.id.pub_key, e.route_fp, now);
+			    routeFingerprint(ci->out_path, ci->out_path_len, MAX_PATH_SIZE) == e.route_fp) {
+				_route_hold.delivered(ci->id.pub_key, e.route_fp, now);
 			}
 			put_le32(&ack_push[4], trip_time);
 			sendPush(PUSH_CODE_SEND_CONFIRMED, ack_push, 8);
-			return lookupContactByPubKey(ci.id.pub_key, PUB_KEY_SIZE);
+			return ci;
 		}
 	}
 	{
@@ -1201,6 +1198,11 @@ void CompanionMesh::onSignedMessageRecv(const ContactInfo &contact, mesh::Packet
 
 	markConnectionActive(contact);
 	markContactsDirty();
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)
+	if (bbsModemTakeSignedMessage(contact, pkt, sender_timestamp, sender_prefix, text)) {  // ZTC
+		return;
+	}
+#endif
 	// sender_prefix is 4 bytes
 	queueMessage(contact, TXT_TYPE_SIGNED_PLAIN, pkt, sender_timestamp, sender_prefix, 4, text);
 	pushMsgWaiting();
@@ -1857,6 +1859,12 @@ void CompanionMesh::onContactsFull()
 
 void CompanionMesh::onContactOverwrite(const uint8_t *pub_key)
 {
+	/* ZTC: pending ACKs must not follow the recycled slot. */
+	for (auto &entry : _ack_table) {
+		if (entry.active && memcmp(entry.peer_key, pub_key, PUB_KEY_SIZE) == 0) {
+			entry.active = false;
+		}
+	}
 	_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);
 	sendPush(PUSH_CODE_CONTACT_DELETED, pub_key, PUB_KEY_SIZE);
 }
@@ -2217,16 +2225,7 @@ bool CompanionMesh::handleCmdSendTxtMsg(const uint8_t *data, size_t len)
 			if (result != MSG_SEND_FAILED) {
 				if (expected_ack) {
 					// Track ACK
-					int idx = -1;
-					ContactInfo ci;
-					for (int k = 0; k < getNumContacts(); k++) {
-						if (getContactByIdx(k, ci) && ci.id.matches(contact->id)) {
-							idx = k;
-							break;
-						}
-					}
-					addPendingAck(expected_ack, idx,
-						      result == MSG_SEND_SENT_DIRECT ? contact : nullptr,
+					addPendingAck(expected_ack, *contact, result == MSG_SEND_SENT_DIRECT,  /* ZTC */
 						      est_timeout);
 				}
 
@@ -2540,7 +2539,6 @@ bool CompanionMesh::handleCmdAddUpdateContact(const uint8_t *data, size_t len)
 			}
 		}
 		c.sync_since = 0;
-		c.shared_secret_valid = false;
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 		/* ZTC: preserve Meshtastic sync_since node number and ask favourite for NodeInfo */
 		uint32_t mt_node = 0;
@@ -2585,18 +2583,43 @@ bool CompanionMesh::handleCmdAddUpdateContact(const uint8_t *data, size_t len)
 	return true;
 }
 
+/* ZTC: shared by the app command and the joystick UI. */
+bool CompanionMesh::deleteContact(const uint8_t *pub_key)
+{
+	int idx = 0;
+	ContactInfo ci;
+
+	while (idx < getNumContacts() &&
+	       !(getContactByIdx(idx, ci) && memcmp(ci.id.pub_key, pub_key, PUB_KEY_SIZE) == 0)) {
+		idx++;
+	}
+	if (idx >= getNumContacts()) {
+		return false;
+	}
+#if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
+	mtForgetContact(ci);
+#endif
+	const int total = getNumContacts();
+	if (!removeContact(ci)) {
+		return false;
+	}
+	/* The table moved down: a dump under way must not skip a contact. */
+	listItemRemoved(idx, _contact_iter_idx, _contact_iter_num);
+#if IS_ENABLED(CONFIG_ZEPHCORE_COMPANION_BBS_BLE)
+	int bbs_end = total;
+	listItemRemoved(idx, _bbs_contacts_next, bbs_end);
+#else
+	ARG_UNUSED(total);
+#endif
+	_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);
+	markContactsDirty();
+	return true;
+}
+
 bool CompanionMesh::handleCmdRemoveContact(const uint8_t *data, size_t len)
 {
 	if (len >= 1 + PUB_KEY_SIZE) {
-		ContactInfo *c = lookupContactByPubKey(&data[1], PUB_KEY_SIZE);
-#if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
-		if (c) {  /* ZTC */
-			mtForgetContact(*c);
-		}
-#endif
-		if (c && removeContact(*c)) {
-			_store->deleteBlobByKey(&data[1], PUB_KEY_SIZE);
-			markContactsDirty();
+		if (deleteContact(&data[1])) {  /* ZTC */
 			writeOKFrame();
 		} else {
 			writeErrFrame(ERR_NOT_FOUND);

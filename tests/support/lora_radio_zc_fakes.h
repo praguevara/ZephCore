@@ -108,7 +108,7 @@ struct lora_radio_zc {
 	const lora_radio_zc_ops *ops;
 	lora_radio_op rx_resume;
 	bool rx_packet_active;
-	atomic_t header_seen_at_ms, raw_header_seen_at_ms, preamble_seen_at_ms;
+	atomic_t header_seen_at_ms, raw_header_seen_at_ms, preamble_seen_at_ms, preamble_taken_at_ms;
 	atomic_t dc_timeout_restarts;
 	lora_cad_cb cad_cb;
 	void *cad_user_data;

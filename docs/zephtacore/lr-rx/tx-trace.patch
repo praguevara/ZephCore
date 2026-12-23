@@ -1,0 +1,91 @@
+diff --git a/zephcore/app/CompanionMesh.cpp b/zephcore/app/CompanionMesh.cpp
+index 884c7df4..1cded550 100644
+--- a/zephcore/app/CompanionMesh.cpp
++++ b/zephcore/app/CompanionMesh.cpp
+@@ -386,2 +386,4 @@ void CompanionMesh::sendPacketSent(uint8_t result, uint32_t tag, uint32_t est_ti
+ /* [push_code][data...], only while an app is listening (pushes are lossy) */
++extern "C" atomic_t path_tx[13];
++extern "C" void lab_echo(const uint8_t *, size_t, bool);
+ void CompanionMesh::sendPush(uint8_t code, const uint8_t *data, size_t len)
+@@ -403,3 +405,4 @@ void CompanionMesh::sendPush(uint8_t code, const uint8_t *data, size_t len)
+ 	LOG_DBG("sendPush: code=0x%02x len=%u", code, (unsigned)(1 + len));
+-	writeFrame(frame, 1 + len);
++	if (writeFrame(frame, 1 + len) && code == PUSH_CODE_LOG_RX_DATA && len > 2)
++		lab_echo(data + 2, len - 2, true);
+ }
+@@ -1695,2 +1698,3 @@ void CompanionMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len
+ 
++	lab_echo(raw, len, false);
+ 	sendPush(buf[0], &buf[1], i - 1);
+@@ -2288,3 +2292,7 @@ bool CompanionMesh::handleCmdSendChannelTxtMsg(const uint8_t *data, size_t len)
+ #endif
++				atomic_inc(path_tx);
++				atomic_set(path_tx+1, k_uptime_get_32());
++				atomic_set(path_tx+2, 0);
+ 				if (sendGroupMessage(msg_timestamp, ch.channel, prefs.node_name, text, text_len)) {
++					atomic_set(path_tx+2, k_uptime_get_32());
+ 					writeOKFrame();
+diff --git a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+index 7ead8cf2..2d8cbf6d 100644
+--- a/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
++++ b/zephcore/patches/zephyr-new/drivers/lora/lr11xx/lr11xx_lora.c
+@@ -250,2 +250,13 @@ extern atomic_t diag[20];
+ atomic_t bank[7];
++atomic_t path_tx[13];
++static uint8_t last_group[256];
++static size_t group_len;
++void lab_echo(const uint8_t *raw, size_t len, bool delivered)
++{
++	if (!group_len || len < 2 || raw[0] != 0x15 || !(raw[1] & 63)) return;
++	size_t pos = 2 + (raw[1] & 63) * (1 + (raw[1] >> 6));
++	if (pos + group_len != len || memcmp(last_group, raw + pos, group_len)) return;
++	atomic_inc(path_tx + (delivered ? 11 : 9));
++	atomic_set(path_tx + (delivered ? 12 : 10), k_uptime_get_32());
++}
+ atomic_t dc_us = ATOMIC_INIT(35000);
+@@ -604,2 +615,4 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
+ 	lora_radio_zc_irq_note(dev, irq);
++	if ((irq & LR11XX_SYSTEM_IRQ_TX_DONE) && atomic_get(path_tx+5) > 0 && !atomic_get(path_tx+6))
++		atomic_set(path_tx+6,k_uptime_get_32());
+ 	*irq_out = irq;
+@@ -661,2 +674,9 @@ static int lr11xx_tx_start(const struct device *dev, const uint8_t *buf, uint32_
+ 
++	if (data_len > 2 && data_len <= sizeof(last_group) && buf[0] == 0x15 && !(buf[1] & 63)) {
++		group_len = data_len - 2;
++		memcpy(last_group, buf + 2, group_len);
++		for (int i = 3; i < 13; ++i) atomic_set(path_tx+i, 0);
++		atomic_set(path_tx+3, k_uptime_get_32());
++		atomic_set(path_tx+4, data->tx_sync_word);
++	}
+ 	/* ZTC: restore DIO1 on every exit, including a rejected setup. */
+@@ -687,2 +707,3 @@ static int lr11xx_tx_start(const struct device *dev, const uint8_t *buf, uint32_
+ out:
++	if (ret < 0) atomic_set(path_tx+5, ret);
+ 	lr11xx_hal_enable_dio1_irq(&data->hal_ctx);
+@@ -697,2 +718,5 @@ out:
+ 		ctx, zc_lora_ms_to_steps24(timeout_ms, 32768U)));
++	if (data_len > 2 && buf[0] == 0x15 && !(buf[1] & 63)) {
++		atomic_set(path_tx+5, ret ? ret : k_uptime_get_32());
++	}
+ 
+@@ -843,2 +867,3 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
+ 		ctx, rx_steps, slp_steps, LR11XX_RADIO_RX_DUTY_CYCLE_MODE_RX));
++	if (!ret && atomic_get(path_tx+6) && !atomic_get(path_tx+7)) atomic_set(path_tx+7,k_uptime_get_32());
+ 	if(!ret){atomic_inc(diag+14); atomic_set(bank,2); atomic_set(bank+1,rx_us); atomic_set(bank+2,sleep_us);}
+diff --git a/zephcore/src/main_companion.cpp b/zephcore/src/main_companion.cpp
+index a2457f0b..16b50de2 100644
+--- a/zephcore/src/main_companion.cpp
++++ b/zephcore/src/main_companion.cpp
+@@ -861,2 +861,3 @@ static void companion_cli_exec(const char *line, uint32_t sender_timestamp,
+  * ("\r\n  -> <reply>\r\n") so web serial consoles render it the same. */
++extern "C" atomic_t path_tx[13];
+ extern "C" atomic_t bank[7], dc_us, diag[20], first[20];
+@@ -867,3 +868,7 @@ static void companion_cli_run(const char *line)
+ 	char reply[COMPANION_CLI_PREFIX_ROOM + CLI_REPLY_SIZE];
+-	if(!strcmp(line,"acq")){snprintf(reply,sizeof reply,"A %d",(int)atomic_get(&acquisitions));}else if(!strcmp(line,"guard")){snprintf(reply,sizeof reply,"G %d %d %d %d",(int)atomic_get(guarded),(int)atomic_get(guarded+1),(int)atomic_get(guarded+2),(int)atomic_get(guarded+3));}else if(!strcmp(line,"floors")){snprintf(reply,sizeof reply,"R %d %d %d",(int)atomic_get(diag+18),(int)atomic_get(diag+19),(int)atomic_get(&lab_safe));}else if(!strcmp(line,"sample")){snprintf(reply,sizeof reply,"S %d %d",lab_sample(),(int)atomic_get(diag+8));}else if(!strcmp(line,"safe 3")||!strcmp(line,"safe 2")||!strcmp(line,"safe 1")||!strcmp(line,"safe 0")){atomic_set(&lab_safe,line[5]-'0');snprintf(reply,sizeof reply,"SAFE %d",(int)atomic_get(&lab_safe));}else if(!strcmp(line,"first")){snprintf(reply,sizeof reply,"F %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",lab_state(),(int)atomic_get(first+0),(int)atomic_get(first+1),(int)atomic_get(first+2),(int)atomic_get(first+3),(int)atomic_get(first+4),(int)atomic_get(first+5),(int)atomic_get(first+6),(int)atomic_get(first+7),(int)atomic_get(first+8),(int)atomic_get(first+9),(int)atomic_get(first+10),(int)atomic_get(first+11),(int)atomic_get(first+12),(int)atomic_get(first+13),(int)atomic_get(first+14),(int)atomic_get(first+15),(int)atomic_get(first+16),(int)atomic_get(first+17),(int)atomic_get(first+18));}else if(!strcmp(line,"hist")){snprintf(reply,sizeof reply,"H %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",(int)k_uptime_get_32(),(int)atomic_get(diag+0),(int)atomic_get(diag+1),(int)atomic_get(diag+2),(int)atomic_get(diag+3),(int)atomic_get(diag+4),(int)atomic_get(diag+5),(int)atomic_get(diag+6),(int)atomic_get(diag+7),(int)atomic_get(diag+8),(int)atomic_get(diag+9),(int)atomic_get(diag+10),(int)atomic_get(diag+11),(int)atomic_get(diag+12),(int)atomic_get(diag+13),(int)atomic_get(diag+14),(int)atomic_get(diag+15),(int)atomic_get(diag+16),(int)atomic_get(diag+17));}else if(!strncmp(line,"dcus ",5) && atoi(line+5)>=24000 && atoi(line+5)<=46000){atomic_set(&dc_us,atoi(line+5));snprintf(reply,sizeof reply,"DC %d",(int)atomic_get(&dc_us));}else if(!strcmp(line,"bank"))snprintf(reply,sizeof reply,"RX %d %d %d %d %d %d %d",(int)atomic_get(bank+0),(int)atomic_get(bank+1),(int)atomic_get(bank+2),(int)atomic_get(bank+3),(int)atomic_get(bank+4),(int)atomic_get(bank+5),(int)atomic_get(bank+6));else companion_mesh.handleCommand(line, 0, reply);
++	if (!strcmp(line,"txdiag")) {
++		int used = snprintf(reply, sizeof reply, "T");
++		for (int i = 0; i < 13 && used > 0 && used < (int)sizeof reply; i++)
++			used += snprintf(reply + used, sizeof reply - used, " %d", (int)atomic_get(path_tx+i));
++	} else if(!strcmp(line,"acq")){snprintf(reply,sizeof reply,"A %d",(int)atomic_get(&acquisitions));}else if(!strcmp(line,"guard")){snprintf(reply,sizeof reply,"G %d %d %d %d",(int)atomic_get(guarded),(int)atomic_get(guarded+1),(int)atomic_get(guarded+2),(int)atomic_get(guarded+3));}else if(!strcmp(line,"floors")){snprintf(reply,sizeof reply,"R %d %d %d",(int)atomic_get(diag+18),(int)atomic_get(diag+19),(int)atomic_get(&lab_safe));}else if(!strcmp(line,"sample")){snprintf(reply,sizeof reply,"S %d %d",lab_sample(),(int)atomic_get(diag+8));}else if(!strcmp(line,"safe 3")||!strcmp(line,"safe 2")||!strcmp(line,"safe 1")||!strcmp(line,"safe 0")){atomic_set(&lab_safe,line[5]-'0');snprintf(reply,sizeof reply,"SAFE %d",(int)atomic_get(&lab_safe));}else if(!strcmp(line,"first")){snprintf(reply,sizeof reply,"F %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",lab_state(),(int)atomic_get(first+0),(int)atomic_get(first+1),(int)atomic_get(first+2),(int)atomic_get(first+3),(int)atomic_get(first+4),(int)atomic_get(first+5),(int)atomic_get(first+6),(int)atomic_get(first+7),(int)atomic_get(first+8),(int)atomic_get(first+9),(int)atomic_get(first+10),(int)atomic_get(first+11),(int)atomic_get(first+12),(int)atomic_get(first+13),(int)atomic_get(first+14),(int)atomic_get(first+15),(int)atomic_get(first+16),(int)atomic_get(first+17),(int)atomic_get(first+18));}else if(!strcmp(line,"hist")){snprintf(reply,sizeof reply,"H %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",(int)k_uptime_get_32(),(int)atomic_get(diag+0),(int)atomic_get(diag+1),(int)atomic_get(diag+2),(int)atomic_get(diag+3),(int)atomic_get(diag+4),(int)atomic_get(diag+5),(int)atomic_get(diag+6),(int)atomic_get(diag+7),(int)atomic_get(diag+8),(int)atomic_get(diag+9),(int)atomic_get(diag+10),(int)atomic_get(diag+11),(int)atomic_get(diag+12),(int)atomic_get(diag+13),(int)atomic_get(diag+14),(int)atomic_get(diag+15),(int)atomic_get(diag+16),(int)atomic_get(diag+17));}else if(!strncmp(line,"dcus ",5) && atoi(line+5)>=24000 && atoi(line+5)<=46000){atomic_set(&dc_us,atoi(line+5));snprintf(reply,sizeof reply,"DC %d",(int)atomic_get(&dc_us));}else if(!strcmp(line,"bank"))snprintf(reply,sizeof reply,"RX %d %d %d %d %d %d %d",(int)atomic_get(bank+0),(int)atomic_get(bank+1),(int)atomic_get(bank+2),(int)atomic_get(bank+3),(int)atomic_get(bank+4),(int)atomic_get(bank+5),(int)atomic_get(bank+6));else companion_mesh.handleCommand(line, 0, reply);
+ 	if (reply[0] != '\0') {

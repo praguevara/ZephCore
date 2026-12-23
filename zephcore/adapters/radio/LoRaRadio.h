@@ -296,6 +296,8 @@ private:
 	/* Deadline of the next floor sample: an interval after a sample, the
 	 * short retry after a blocked attempt. */
 	int64_t _noise_floor_next_ms;
+	bool _floor_on_rx = false;
+	atomic_val_t _floor_rx_seq = 0;
 	uint8_t _noise_floor_retries;   /* consecutive blocked attempts, capped */
 	/* Shared cadence for every periodic radio measurement (floor sample +
 	 * CAD probe).  Runtime, from the probe.interval pref. */

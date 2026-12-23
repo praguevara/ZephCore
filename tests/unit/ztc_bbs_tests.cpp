@@ -15,8 +15,10 @@
 #include "bbs/BbsLocation.h"
 #include "bbs/BbsText.h"
 #include "bbs/BbsSync.h"
+#include "meshtastic/MtNodeInfo.h"
 #include "PrefsJson.h"
 #include "ZCommand.h"
+#include <mesh/LbtBackoff.h>
 #include <mesh/Mesh.h>
 #include <algorithm>
 #include <cstring>
@@ -38,6 +40,7 @@ public:
 	std::string unwritable;
 	std::string interrupted_record;
 	std::string probe_error_path;
+	uint32_t bad_post_offset = UINT32_MAX;
 	int probe_error = -5;
 
 	bool ensureDir(const char *) override { return mounted; }
@@ -56,6 +59,7 @@ public:
 		      size_t *actual_read) override
 	{
 		if (actual_read) *actual_read = 0;
+		if (offset == bad_post_offset && !strcmp(rel_path, "boards/b1.dat")) return false;
 		auto it = files.find(rel_path);
 		if (it == files.end() || offset >= it->second.size()) return false;
 		size_t avail = it->second.size() - offset;
@@ -68,10 +72,9 @@ public:
 	unsigned index_reads = 0;
 	bbs::BoardScratch workspace;
 	bbs::BoardScratch& scratch() override { return workspace; }
-	bbs::PostKey* readPostKeys(const char* path, uint16_t count) override
+	bool readPostKeys(const char* path, uint16_t count, bbs::PostWindow& window) override
 	{
 		++index_reads;
-		auto* keys = scratch().local();
 		uint32_t offset = sizeof(bbs::FileHeader);
 		bool ok = true;
 		size_t pos = sizeof(bbs::FileHeader);
@@ -85,10 +88,10 @@ public:
 			bbs::BoardPost post;
 			bbs::PackedMessage<bbs::BoardPost> packed;
 			ok = packed.read(read, post, post.author_name) && post.pinned <= 1;
-			if (ok) keys[i] = {offset, post.pinned, post.valid, post.seq};
+			if (ok) window.accept({offset, post.pinned, post.valid, post.seq});
 			offset += ok ? packed.size() : 0;
 		}
-		return ok && offset == fileSize(path) ? keys : nullptr;
+		return ok && offset == fileSize(path);
 	}
 
 	std::map<std::string, int> writes;
@@ -652,6 +655,8 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	src.bbs.announce = bbs::ANNOUNCE_DAILY;
 	CHECK(src.bbs.sync_enabled == 0);
 	src.bbs.sync_enabled = 1;
+	CHECK(src.bbs.sync_interval_min == 180);
+	src.bbs.sync_interval_min = 15;
 	strcpy(src.bbs.publication, "0123456789abcdef0123456789abcdef");
 	memset(src.bbs.sync_links[0], 'b', bbs::SYNC_LINK_HEX);
 	src.bbs.access = bbs::ACCESS_PRIVATE;
@@ -668,6 +673,12 @@ TEST(bbs_prefs_and_cli_help, "ZTC-BBS-006", "prefs.json round-trips bbs{} and mc
 	CHECK(dst.bbs.enabled == 1);
 	CHECK(dst.bbs.announce == bbs::ANNOUNCE_DAILY);
 	CHECK(dst.bbs.sync_enabled == 1);
+	CHECK(dst.bbs.sync_interval_min == 15);
+	for (uint16_t bad : {0, 14, 1441}) {
+		dst.bbs.sync_interval_min = bad;
+		bbs::sanitize(dst.bbs);
+		CHECK(dst.bbs.sync_interval_min == 180);
+	}
 	CHECK(strcmp(dst.bbs.publication, "0123456789abcdef0123456789abcdef") == 0);
 	CHECK(strlen(dst.bbs.sync_links[0]) == bbs::SYNC_LINK_HEX);
 	CHECK(strcmp(dst.bbs.sync_links[0], src.bbs.sync_links[0]) == 0);
@@ -1448,7 +1459,7 @@ TEST(bbs_modem_framing, "ZTC-BBS-026", "BbsModemFraming detects @B1: frames and 
 	size_t n = bbs::encodeSelfInfo(buf, sizeof(buf), pk, "V43-Comp");
 	CHECK(n == 9 + 8 && buf[0] == bbs::MODEM_EVT_SELF_INFO && buf[7] == 8);
 	CHECK(memcmp(buf + 1, pk, 6) == 0);
-	CHECK(buf[16] == bbs::MODEM_CAP_COMPANION);
+	CHECK((buf[16] & bbs::MODEM_CAP_COMPANION) != 0);
 
 	n = bbs::encodeSendAck(buf, sizeof(buf), 0, 0x12345678U, 2500U);
 	CHECK(n == 10 && buf[0] == bbs::MODEM_EVT_SEND_ACK && buf[1] == 0);
@@ -3596,6 +3607,192 @@ TEST(bbs_shared_bytes, "ZTC-BBS-083", "Shared boards use byte lengths without re
 	CHECK(restored.getPost(board, 33, post) && !strcmp(post.text, "tiny"));
 }
 
+TEST(bbs_sync_replies, "ZTC-BBS-SYNC-007", "A peer's request waits while another peer's reply is held by the airtime budget")
+{
+	bbs::sync::Replies replies{};
+	CHECK(replies.due() == -1);
+	auto request = [&](unsigned link, bbs::sync::Op op, uint64_t nonce) {
+		CHECK(!replies.links[link].pending);
+		replies.links[link].pending = true;
+		replies.links[link].op = op;
+		replies.links[link].nonce = nonce;
+	};
+	request(1, bbs::sync::Route, 11);
+	request(0, bbs::sync::Summary, 10);
+	CHECK(replies.due() == 0 && replies.links[0].nonce == 10);
+	replies.done(0);
+	// The peer just served asks again; the other one still goes first.
+	request(0, bbs::sync::Page, 12);
+	CHECK(replies.due() == 1 && replies.links[1].nonce == 11);
+	replies.done(1);
+	CHECK(replies.due() == 0 && replies.links[0].nonce == 12);
+	replies.done(0);
+	CHECK(replies.due() == -1);
+}
+
+namespace {
+
+constexpr uint64_t SYNC_INTERVAL = bbs::SYNC_INTERVAL_DEFAULT * 60000ULL;
+constexpr uint64_t SYNC_WINDOW_MIN = SYNC_INTERVAL * 9 / 10;
+constexpr uint64_t SYNC_WINDOW_MAX = SYNC_INTERVAL * 11 / 10;
+
+class SyncRandom : public mesh::RNG {
+public:
+	explicit SyncRandom(uint32_t seed) : state(seed) {}
+	void random(uint8_t *out, size_t size) override
+	{
+		for (size_t i = 0; i < size; ++i) {
+			state = state * 1664525 + 1013904223;
+			out[i] = state >> 24;
+		}
+	}
+
+private:
+	uint32_t state;
+};
+
+} // namespace
+
+TEST(bbs_sync_window, "ZTC-BBS-SYNC-008", "Rounds keep the interval and two hidden nodes that start together drift apart")
+{
+	using namespace bbs::sync;
+	SyncRandom a{1}, b{2};
+	for (int i = 0; i < 1000; ++i) {
+		const uint32_t start = startMs(a);
+		const uint32_t window = windowMs(180, a);
+		CHECK(start >= 60000 && start < 300000);
+		CHECK(window >= SYNC_WINDOW_MIN && window <= SYNC_WINDOW_MAX);
+	}
+	uint64_t at_a = 0, at_b = 0; // a power cut restarted both
+	int together = 0, in_a_row = 0, worst = 0;
+	for (int round = 0; round < 1000; ++round) {
+		const uint64_t apart = at_a > at_b ? at_a - at_b : at_b - at_a;
+		in_a_row = apart < 1000 ? in_a_row + 1 : 0;
+		if (in_a_row) ++together;
+		if (in_a_row > worst) worst = in_a_row;
+		at_a += windowMs(180, a);
+		at_b += windowMs(180, b);
+	}
+	CHECK(together <= 5 && worst <= 1); // the first round, and chance
+}
+
+TEST(bbs_sync_defers, "ZTC-BBS-SYNC-009", "A busy channel puts every round off one window and never stops one under way")
+{
+	using namespace bbs::sync;
+	SyncRandom random{3};
+	mt::ChannelUtil util;
+	Timing timing{startMs(random), 0};
+	uint32_t airtime = 0;
+	int deferred = 0;
+	uint64_t last = 0, quiet = 0, started = 0;
+	// One second steps: 12% busy for two days, then 5%.
+	for (uint64_t now = 0; !started && now < 4 * 86400000ULL; now += 1000) {
+		const bool loaded = now < 2 * 86400000ULL;
+		if (!loaded && !quiet) quiet = now;
+		airtime += loaded ? 120 : 50;
+		util.note(now, airtime);
+		const bool busy = !util.below(now, BUSY_PERCENT);
+		CHECK(timing.turn(timing.next, true, true, busy) == Turn::Go);
+		switch (timing.turn(now, true, false, busy)) {
+		case Turn::Wait:
+			break;
+		case Turn::Defer:
+			CHECK(loaded && (!last || now - last >= SYNC_WINDOW_MIN));
+			last = now;
+			++deferred;
+			timing.next = now + windowMs(180, random);
+			break;
+		case Turn::Go:
+			started = now;
+		}
+	}
+	CHECK(deferred >= 14 && deferred <= 18);
+	CHECK(started >= quiet && started - quiet <= SYNC_WINDOW_MAX + 1000);
+}
+
+TEST(bbs_sync_absent_peer, "ZTC-BBS-SYNC-010", "Two links to an absent peer flood one discovery per window")
+{
+	using namespace bbs::sync;
+	constexpr uint64_t TIMEOUT = 10 * 60000;
+	SyncRandom random{4};
+	Timing links[2] = {{startMs(random), 0}, {startMs(random), 0}};
+	std::vector<uint64_t> floods;
+	int active = -1;
+	uint64_t deadline = 0;
+	for (uint64_t now = 0; now < 7 * 86400000ULL; now += 1000) {
+		if (active >= 0) {
+			if (now < deadline) continue;
+			links[active].next = now + windowMs(180, random);
+			active = -1;
+		}
+		for (int i = 0; i < 2 && active < 0; ++i) {
+			if (links[i].turn(now, false, false, false) != Turn::Go) continue;
+			const uint64_t again = now + windowMs(180, random);
+			for (auto& link : links) link.discover_after = again;
+			floods.push_back(now);
+			active = i;
+			deadline = now + TIMEOUT;
+		}
+	}
+	CHECK(floods.size() >= 48 && floods.size() <= 63);
+	for (size_t i = 1; i < floods.size(); ++i) CHECK(floods[i] - floods[i - 1] >= SYNC_WINDOW_MIN);
+	// A known route does not wait for the discovery window.
+	CHECK(Timing({5, 900}).ready(true) == 5 && Timing({5, 900}).ready(false) == 900);
+}
+
+TEST(bbs_sync_route_delay, "ZTC-BBS-SYNC-011", "The answer to a flood starts after any forward of it has ended")
+{
+	using namespace bbs::sync;
+	// Slot and airtime of a 56 byte forward: SF7/500 CR 4/5, SF7/62.5 CR 4/6, SF8/62.5 CR 4/8.
+	const struct { uint32_t slot, airtime; bool fits_300; } radios[] = {{5, 33, true}, {12, 300, false}, {20, 673, false}};
+	for (const auto& radio : radios) {
+		for (float contention : {-1.0f, 12.0f, 64.0f}) {
+			const uint32_t window = radio.slot * mesh::lbtBackoffSlots(contention);
+			const uint32_t delay = routeDelayMs(window, radio.airtime);
+			CHECK(delay >= 300);
+			for (uint32_t draw = 0; draw < 64; ++draw) {
+				CHECK(mesh::lbtBackoffDelayMs(window, radio.slot, draw) + radio.airtime <= delay);
+			}
+		}
+		// MeshCore's 300 ms alone end before the last forward on both mesh presets.
+		CHECK((radio.slot * LBT_BACKOFF_SLOTS + radio.airtime <= ROUTE_DELAY_MS) == radio.fits_300);
+	}
+	CHECK(routeDelayMs(60000, 60000) == UINT16_MAX);
+}
+
+TEST(bbs_sync_discover_restart, "ZTC-BBS-SYNC-012", "Restarting a pull on peer Discover clears stale paging and fragment state")
+{
+	using namespace bbs::sync;
+	for (Op op : {Discover, Summary, Page, Post}) {
+		Pull pull{};
+		pull.link = 2;
+		pull.op = op;
+		pull.nonce = 0x123456789abcdefULL;
+		pull.deadline = 999999;
+		pull.cursor.counter = 42;
+		pull.cursor.origin[0] = 0xaa;
+		pull.keys[0].counter = 41;
+		pull.count = PAGE_KEYS;
+		pull.index = 1;
+		pull.wanted = 0x3;
+		pull.scanned = 8;
+		pull.fragments.received = 12;
+		pull.fragments.total = 40;
+		pull.fragments.post[0] = 0x55;
+
+		pull.restart(2);
+
+		CHECK(pull.link == 2);
+		CHECK(pull.op == Summary);
+		CHECK(pull.nonce == 0);
+		CHECK(pull.deadline == 0);
+		CHECK(pull.cursor.counter == 0 && pull.cursor.origin[0] == 0);
+		CHECK(pull.keys[0].counter == 0);
+		CHECK(pull.count == 0 && pull.index == 0 && pull.wanted == 0 && pull.scanned == 0);
+		CHECK(pull.fragments.received == 0 && pull.fragments.total == 0 && pull.fragments.post[0] == 0);
+	}
+}
+
 TEST(bbs_shared_delete, "ZTC-BBS-SYNC-006", "Only the original author can withdraw a shared post and stale replicas cannot restore it")
 {
 	MemBackend b[3];
@@ -4039,4 +4236,462 @@ TEST(ztc_bbs_sync_stack_001, "ZTC-BBS-SYNC-STACK-001",
 	memcpy(unseen.origin, bob, bbs::PUBKEY_LEN);
 	unseen.counter = all[0].counter + 10;
 	CHECK(s.sharedWants(board, unseen) == 1);
+}
+
+namespace {
+
+class FakeRoomBridge final : public bbs::RoomBridge {
+public:
+	bool available = true;
+	uint8_t access = bbs::ACCESS_OPEN;
+	uint8_t pubkey[bbs::PUBKEY_LEN]{};
+	std::string name = "TestNode Room";
+	std::string password = "secret";
+	int fail_count = 0;
+	std::vector<bbs::RoomPostView> posts;
+	std::vector<bbs::RoomDirEntry> known_rooms;
+
+	FakeRoomBridge() { memset(pubkey, 0xaa, sizeof(pubkey)); }
+
+	bool getInfo(bbs::RoomInfo& out) const override {
+		out = {};
+		if (!available) return false;
+		out.available = true;
+		out.access = access;
+		memcpy(out.pubkey, pubkey, bbs::PUBKEY_LEN);
+		snprintf(out.name, sizeof(out.name), "%s", name.c_str());
+		out.post_count = (uint16_t)posts.size();
+		out.client_count = 2;
+		return true;
+	}
+
+	bool canRead(const uint8_t*, bool session_authed, bool is_sysop) const override {
+		if (!available) return false;
+		if (is_sysop || access != bbs::ACCESS_PRIVATE) return true;
+		return session_authed;
+	}
+
+	bool canPost(const uint8_t*, bool session_authed, bool is_sysop) const override {
+		if (!available) return false;
+		if (is_sysop || access == bbs::ACCESS_OPEN) return true;
+		return session_authed;
+	}
+
+	bbs::RoomPostResult authenticate(const uint8_t*, const char* pw, uint32_t) override {
+		if (!available) return bbs::RoomPostResult::RoomOff;
+		if (fail_count >= 4) return bbs::RoomPostResult::RateLimited;
+		if (pw && password == pw) {
+			fail_count = 0;
+			return bbs::RoomPostResult::Ok;
+		}
+		fail_count++;
+		return bbs::RoomPostResult::AuthRequired;
+	}
+
+	int listPosts(uint32_t since_ts, int page, int per_page,
+		      bbs::RoomPostView* out, int& total_out) const override {
+		std::vector<bbs::RoomPostView> filtered;
+		for (const auto& p : posts) {
+			if (since_ts == 0 || p.timestamp > since_ts) filtered.push_back(p);
+		}
+		total_out = (int)filtered.size();
+		if (filtered.empty() || per_page <= 0) return 0;
+		if (since_ts == 0) {
+			std::reverse(filtered.begin(), filtered.end());
+		}
+		int start = 0;
+		if (!bbs::pageStart(since_ts > 0 ? 1 : page, per_page, (int)filtered.size(), start)) return 0;
+		int got = 0;
+		for (int i = start; i < (int)filtered.size() && got < per_page; ++i) {
+			out[got++] = filtered[i];
+		}
+		return got;
+	}
+
+	bbs::RoomPostResult post(const uint8_t* pub, const char* handle, const char* text,
+				  uint32_t& out_ts) override {
+		if (!available) return bbs::RoomPostResult::RoomOff;
+		if (!text || !text[0]) return bbs::RoomPostResult::InvalidText;
+		bbs::RoomPostView v{};
+		v.timestamp = posts.empty() ? 1000 : posts.back().timestamp + 10;
+		memcpy(v.author_prefix, pub, 4);
+		snprintf(v.author_name, sizeof(v.author_name), "%s", handle ? handle : "user");
+		snprintf(v.text, sizeof(v.text), "%s", text);
+		posts.push_back(v);
+		out_ts = v.timestamp;
+		return bbs::RoomPostResult::Ok;
+	}
+
+	int listKnownRooms(int page, int per_page, bbs::RoomDirEntry* out,
+			   int& total_out) const override {
+		total_out = (int)known_rooms.size();
+		int start = 0;
+		if (!bbs::pageStart(page, per_page, (int)known_rooms.size(), start)) return 0;
+		int got = 0;
+		for (int i = start; i < (int)known_rooms.size() && got < per_page; ++i) {
+			out[got++] = known_rooms[i];
+		}
+		return got;
+	}
+};
+
+}  // namespace
+
+TEST(bbs_room_text_mode, "ZTC-BBS-ROOM-001",
+     "TEXT mode /room, /say, /room info, /rooms, pagination, and null bridge work within 150B") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x31, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	// Null bridge reports room off
+	eng.handleMessage(alice, "alice", 100, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("off") != std::string::npos);
+
+	FakeRoomBridge bridge;
+	bbs::RoomDirEntry dir{};
+	memset(dir.pubkey, 0x55, sizeof(dir.pubkey));
+	snprintf(dir.name, sizeof(dir.name), "Ridge Room");
+	dir.last_heard = 90;
+	dir.hops = 2;
+	bridge.known_rooms.push_back(dir);
+	eng.setRoomBridge(&bridge);
+
+	eng.handleMessage(alice, "alice", 110, "/say hello room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+	eng.handleMessage(alice, "alice", 115, "/room post second msg", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+	eng.handleMessage(alice, "alice", 120, "/say third msg", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+	CHECK(bridge.posts.size() == 3);
+
+	eng.handleMessage(alice, "alice", 125, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(strlen(reply) <= bbs::MAX_REPLY_BYTES);
+	CHECK(std::string(reply).find("1/2") != std::string::npos);
+	CHECK(std::string(reply).find("third msg") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 130, "n", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("2/2") != std::string::npos);
+	CHECK(std::string(reply).find("hello room") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 135, "/room info", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("TestNode Room [open]") != std::string::npos);
+	CHECK(std::string(reply).find("posts=3") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 140, "/rooms", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("*TestNode Room") != std::string::npos);
+	CHECK(std::string(reply).find("Ridge Room") != std::string::npos);
+}
+
+TEST(bbs_room_access_control, "ZTC-BBS-ROOM-002",
+     "Virtual room access modes (readonly, private), /room pass, rate limit, and SysOp override") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	FakeRoomBridge bridge;
+	bridge.access = bbs::ACCESS_READ_ONLY;
+	eng.setRoomBridge(&bridge);
+
+	uint8_t bob[bbs::PUBKEY_LEN]{};
+	memset(bob, 0x41, sizeof(bob));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(bob, "bob", 100, "/say nope", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("Read-only") != std::string::npos);
+	// SysOp bypasses read-only
+	eng.handleMessage(bob, "bob", 105, "/say sysop ok", snap, true, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+
+	bridge.access = bbs::ACCESS_PRIVATE;
+	eng.handleMessage(bob, "bob", 110, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("Private") != std::string::npos);
+
+	// 4 bad passwords hit rate limit
+	for (int i = 0; i < 4; ++i) {
+		eng.handleMessage(bob, "bob", 112 + i, "/room pass wrong", snap, false, reply, sizeof(reply), nev);
+		CHECK(std::string(reply) == "Invalid password.");
+	}
+	eng.handleMessage(bob, "bob", 120, "/room pass wrong", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("rate limit") != std::string::npos);
+
+	bridge.fail_count = 0;
+	eng.handleMessage(bob, "bob", 125, "/room pass secret", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Access granted!");
+	eng.handleMessage(bob, "bob", 130, "/say unlocked", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "Posted to room.");
+}
+
+TEST(bbs_room_b1_protocol, "ZTC-BBS-ROOM-003",
+     "@B1: HELLO rm/rmpk, ROOM_INFO, ROOM_READ paged & since=, ROOM_POST, ROOM_AUTH, LIST:rooms") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+
+	FakeRoomBridge bridge;
+	bridge.access = bbs::ACCESS_PRIVATE;
+	bbs::RoomDirEntry dir{};
+	memset(dir.pubkey, 0x77, sizeof(dir.pubkey));
+	snprintf(dir.name, sizeof(dir.name), "Peak Room");
+	dir.last_heard = 80;
+	dir.hops = 1;
+	bridge.known_rooms.push_back(dir);
+	eng.setRoomBridge(&bridge);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x51, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(alice, "alice", 100, "@B1:HELLO:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find(";rm=priv;rmpk=aaaaaaaaaaaa") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 105, "@B1:ROOM_INFO:2", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("on=1;acc=priv;rd=0;wr=0") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 110, "@B1:ROOM_READ:3:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:ERR:3:0/0:ROOM_AUTH");
+
+	eng.handleMessage(alice, "alice", 115, "@B1:ROOM_AUTH:4:secret", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:4:1/1:authed=1");
+
+	eng.handleMessage(alice, "alice", 120, "@B1:ROOM_POST:5:first b1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:5:1/1:ts=1000");
+
+	eng.handleMessage(alice, "alice", 125, "@B1:ROOM_POST:6:second b1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:6:1/1:ts=1010");
+
+	eng.handleMessage(alice, "alice", 130, "@B1:ROOM_READ:7:s=1000", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:7:1/1:1010@alice:second b1");
+
+	eng.handleMessage(alice, "alice", 135, "@B1:LIST:8:rooms:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("L:aaaaaaaaaaaa:TestNode Room:0:0|R:777777777777:Peak Room:") != std::string::npos);
+}
+
+TEST(bbs_room_page_bounds, "ZTC-BBS-ROOM-004",
+     "A page number from the network never indexes outside the list, and a page never drops an item") {
+	int start = -1;
+	CHECK(!bbs::pageStart(INT32_MAX, 2, 3, start));
+	CHECK(!bbs::pageStart(1073741825, 4, 3, start));
+	CHECK(!bbs::pageStart(3, 2, 3, start));
+	CHECK(bbs::pageStart(2, 2, 3, start) && start == 2);
+	CHECK(bbs::pageStart(-1, 2, 3, start) && start == 0);
+
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+	FakeRoomBridge bridge;
+	for (int i = 0; i < 2; i++) {
+		bbs::RoomPostView v{};
+		v.timestamp = 4000000000u + (uint32_t)i;
+		memset(v.author_name, 'a' + i, bbs::HANDLE_MAX);
+		memset(v.text, 'x', 60);
+		bridge.posts.push_back(v);
+		bbs::RoomDirEntry dir{};
+		memset(dir.pubkey, 0x70 + i, sizeof(dir.pubkey));
+		memset(dir.name, 'n', bbs::ROOM_NAME_MAX);
+		dir.last_heard = 1;
+		dir.hops = 63;
+		bridge.known_rooms.push_back(dir);
+	}
+	bridge.name = std::string(bbs::ROOM_NAME_MAX, 'r');  /* the longest title */
+	eng.setRoomBridge(&bridge);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x51, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(alice, "alice", 4000000, "@B1:ROOM_READ:1:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'a') + ":x") != std::string::npos);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'b') + ":x") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 4000010, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'a') + ": x") != std::string::npos);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'b') + ": x") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 4000020, "@B1:LIST:2:rooms:4294967295", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("@B1:OK:2:2/2:R:717171717171:") == 0);
+
+	eng.handleMessage(alice, "alice", 4000030, "@B1:ROOM_READ:3:4294967295", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:3:65535/1:");
+
+	eng.handleMessage(alice, "alice", 4000040, "/rooms", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("[aaaaaaaa]") != std::string::npos);
+	CHECK(std::string(reply).find("[70707070]") != std::string::npos);
+	CHECK(std::string(reply).find("[71717171]") != std::string::npos);
+}
+
+TEST(bbs_room_auth_revoked, "ZTC-BBS-ROOM-005",
+     "Revoking the room logins ends /room pass and ROOM_AUTH") {
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+	FakeRoomBridge bridge;
+	bridge.access = bbs::ACCESS_PRIVATE;
+	eng.setRoomBridge(&bridge);
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x51, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(alice, "alice", 100, "@B1:ROOM_AUTH:1:secret", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:1:1/1:authed=1");
+	eng.handleMessage(alice, "alice", 110, "@B1:ROOM_READ:2:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("@B1:OK:2:") == 0);
+	eng.revokeRoomAuth();
+	eng.handleMessage(alice, "alice", 120, "@B1:ROOM_READ:3:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:ERR:3:0/0:ROOM_AUTH");
+}
+
+TEST(bbs_modem_room_tunnel, "ZTC-BBS-MODEM-ROOM-001",
+     "BbsModemFraming advertises MODEM_CAP_ROOM, permits plain text only for ADV_TYPE_ROOM, and encodes signed room pushes") {
+	uint8_t self_buf[48]{};
+	uint8_t pk6[6] = {1, 2, 3, 4, 5, 6};
+	size_t n = bbs::encodeSelfInfo(self_buf, sizeof(self_buf), pk6, "Comp");
+	CHECK(n == 13);
+	CHECK(self_buf[12] == (bbs::MODEM_CAP_COMPANION | bbs::MODEM_CAP_ROOM));
+
+	uint8_t tx[20]{};
+	tx[0] = CMD_SEND_TXT_MSG;
+	tx[1] = TXT_TYPE_PLAIN;
+	CHECK(bbs::isRoomTextTunnelAllowed(tx, sizeof(tx), ADV_TYPE_ROOM));
+	CHECK(!bbs::isRoomTextTunnelAllowed(tx, sizeof(tx), ADV_TYPE_CHAT));
+	tx[1] = TXT_TYPE_CLI_DATA;
+	CHECK(!bbs::isRoomTextTunnelAllowed(tx, sizeof(tx), ADV_TYPE_ROOM));
+
+	uint8_t sender4[4] = {0xde, 0xad, 0xbe, 0xef};
+	uint8_t msg[64]{};
+	size_t mlen = bbs::encodeSignedMsg(msg, sizeof(msg), pk6, 1700000123u, sender4, "hi room");
+	CHECK(mlen == 17 + 7);
+	CHECK(msg[0] == PACKET_CONTACT_MSG_RECV);
+	CHECK(memcmp(msg + 1, pk6, 6) == 0);
+	CHECK(msg[7] == 0xff);
+	CHECK(msg[8] == TXT_TYPE_SIGNED_PLAIN);
+	CHECK(bbs::getLe32(msg + 9) == 1700000123u);
+	CHECK(memcmp(msg + 13, sender4, 4) == 0);
+	CHECK(memcmp(msg + 17, "hi room", 7) == 0);
+}
+
+TEST(bbs_paged_board, "ZTC-BBS-PAGE-001", "Packed posts beyond RAM survive paging, rotation, deletion, reboot and repair")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	const uint8_t alice[32] = {23};
+	const unsigned n = 2 * bbs::MAX_POSTS_PER_BOARD + 3;
+	for (unsigned i = 1; i <= n; ++i)
+		CHECK(store.addPost(1, alice, "a", "x", i) == i);
+	bool pinned = false;
+	CHECK(store.togglePin(1, 1, pinned) && pinned);
+	bbs::BoardPost page[2];
+	int total = 0, pages = 0;
+	CHECK(store.listPostsPage(1, 1, 2, page, total, pages) == 2);
+	CHECK(total == (int)n && page[0].seq == 1 && page[1].seq == n);
+	CHECK(store.listPostsPage(1, pages, 2, page, total, pages) == 1 && page[0].seq == 2);
+	const auto scans = b.index_reads;
+	CHECK(store.listPostsPage(1, pages - 1, 2, page, total, pages) == 2);
+	CHECK(page[0].seq == 4 && page[1].seq == 3 && scans == b.index_reads);
+	CHECK(store.listPostsPage(1, 1, 2, page, total, pages) == 2 && page[0].seq == 1);
+	b.usage_percent = 90;
+	CHECK(store.addPost(1, alice, "a", "y", n + 1) == n + 1);
+	CHECK(!store.getPost(1, 2, page[0]));
+	CHECK(store.deletePost(1, 3, alice));
+	CHECK(store.addPost(1, alice, "a", "z", n + 2) == n + 2);
+	bbs::BbsStore restored;
+	unsigned verified, repaired;
+	CHECK(restored.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(restored.getBoard(0)->post_count == n);
+	CHECK(restored.getPost(1, 1, page[0]) && page[0].pinned);
+	CHECK(restored.getPost(1, 4, page[0]));
+	CHECK(restored.getPost(1, n + 2, page[0]));
+
+	// The last window starts with a duplicate, followed by a truncated tail.
+	auto& raw = b.files.at("boards/b1.dat");
+	size_t pos = sizeof(bbs::FileHeader);
+	for (unsigned i = 0; i < 2 * bbs::MAX_POSTS_PER_BOARD; ++i) {
+		bbs::PackedMessage<bbs::BoardPost> packed{};
+		const size_t head = packed.prefix + 2;
+		CHECK(pos + head <= raw.size());
+		memcpy(&packed, raw.data() + pos, head);
+		CHECK(packed.lengthsValid());
+		pos += packed.size();
+	}
+	const uint32_t duplicate = 1;
+	CHECK(pos + offsetof(bbs::BoardPost, seq) + sizeof(duplicate) < raw.size());
+	memcpy(raw.data() + pos + offsetof(bbs::BoardPost, seq), &duplicate, sizeof(duplicate));
+	raw.pop_back();
+	const auto damaged = raw;
+	CHECK(!restored.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(raw == damaged);
+}
+
+TEST(bbs_repair_io_fault, "ZTC-BBS-PAGE-002", "A read error in a committed board must never truncate its tail")
+{
+	MemBackend b;
+	bbs::BbsStore store;
+	const uint8_t author[32] = {23};
+	CHECK(store.begin(&b, bbs::LANG_EN));
+	CHECK(store.addPost(1, author, "a", "first", 1) == 1);
+	b.bad_post_offset = b.fileSize("boards/b1.dat");
+	CHECK(store.addPost(1, author, "a", "second", 2) == 2);
+	const auto original = b.files.at("boards/b1.dat");
+	unsigned verified, repaired;
+	CHECK(!store.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(b.files.at("boards/b1.dat") == original);
+	b.bad_post_offset = UINT32_MAX;
+	CHECK(store.repair(&b, bbs::LANG_EN, verified, repaired));
+	CHECK(verified == 2 && repaired == 0);
+}
+
+TEST(bbs_sync_turn_alternation, "ZTC-BBS-SYNC-013", "Replies and in-progress pulls alternate turns when both are ready")
+{
+	using bbs::sync::preferReply;
+	CHECK(!preferReply(false, false, false));
+	CHECK(!preferReply(false, true, false));
+	CHECK(!preferReply(false, true, true));
+	CHECK(preferReply(true, false, false));
+	CHECK(preferReply(true, false, true));
+	CHECK(preferReply(true, true, false));
+	CHECK(!preferReply(true, true, true));
 }

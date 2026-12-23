@@ -9,14 +9,29 @@ on:
   workflow_dispatch:
     # ZTC
     inputs:
+      suite:
+        description: Test group (full keeps the nightly profile)
+        type: choice
+        default: full
+        options: [full, host, relay, mt-official, zcommands, bbs, bbs-multi, bbs-window, esp32s3]
+      cases:
+        description: Exact comma-separated pytest case names for a single MeshBench group (blank runs the group)
+        type: string
+        default: ''
       soak:
         description: Run ten consecutive adverts on one boot
+        type: boolean
+        default: false
+      repeats:
+        description: Run the relay cases on ten independent runners and summarize them per case
         type: boolean
         default: false
     # End ZTC
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # ZTC: targeted dispatches must not cancel an ongoing full validation.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite || github.event_name }}-${{ inputs.cases }}
+  # End ZTC
   cancel-in-progress: true
 
 permissions:
@@ -24,9 +39,17 @@ permissions:
 
 jobs:
   quick:
+    # ZTC
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'full' || inputs.suite == 'host'
+    # End ZTC
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # ZTC
+      - name: Reject a case list without a MeshBench group
+        if: inputs.cases != ''
+        run: exit 1
+      # End ZTC
       - uses: actions/checkout@v7
       # littlefs for zephcore_fs_unit, at the revision zephyr/west.yml pins; move both together.
       - run: |
@@ -35,23 +58,37 @@ jobs:
           git -C modules/fs/littlefs checkout -q FETCH_HEAD
       # The runner image ships Python 3.12, CMake, Ninja and GCC.
       - run: python3 tests/run.py run --sanitize
+      - run: python3 -m pip install intelhex==2.3.0  # ZTC
+      - run: python3 tests/unit/test_bbs_layout.py  # ZTC
       - run: test -x build-tests/sanitize/zephcore_fs_unit
       - run: python3 -m unittest discover -s tests/harness_tests -v
       - run: node --test tests/web/*.test.*
 
-  # ZTC: Informational RAK4631 checks, manual dispatch only, independent of release publication.
+  # ZTC: RAK4631 checks, manual dispatch only, independent of release publication.
   meshbench-build:
-    if: github.event_name == 'workflow_dispatch'
-    continue-on-error: true
-    outputs:
-      artifact: ${{ steps.uf2.outputs.artifact-id }}
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'relay' || inputs.suite == 'mt-official' || inputs.suite == 'zcommands' || inputs.suite == 'bbs' || inputs.suite == 'bbs-multi')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      relay: ${{ steps.plan.outputs.relay }}
+      mt-official: ${{ steps.plan.outputs.mt-official }}
+      bbs: ${{ steps.plan.outputs.bbs }}
+      bbs-multi: ${{ steps.plan.outputs.bbs-multi }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Plan MeshBench shards
+        id: plan
+        env:
+          SUITE: ${{ inputs.suite }}
+          CASES: ${{ inputs.cases }}
+          SOAK: ${{ inputs.soak }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          python -m pip install pytest==8.4.2
+          python tests/meshbench/ci_matrix.py >> "$GITHUB_OUTPUT"
       - run: python -m pip install -r requirements.txt
       - uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a
         with:
@@ -85,8 +122,7 @@ jobs:
           done
           sha256sum firmware/*.uf2
           cat firmware/memory.json
-      - id: uf2
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: meshbench-rak4631
           path: |
@@ -97,10 +133,15 @@ jobs:
 
   meshbench-relay:
     needs: meshbench-build
-    if: github.event_name == 'workflow_dispatch' && needs.meshbench-build.outputs.artifact != ''
-    continue-on-error: true
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'relay')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.relay) }}
+        attempt: ${{ fromJSON(inputs.repeats == true && '[1,2,3,4,5,6,7,8,9,10]' || '[1]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -116,33 +157,430 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run relay and companion tests
         env:
+          ZTC_CASES: ${{ matrix.shard.cases }}
           ZTC_SOAK: ${{ inputs.soak == true }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
           ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_relay.py > "$ZTC_LAB/collected.txt"
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
           if [ -f firmware/memory.json ]; then
             cp firmware/memory.json "$ZTC_LAB/memory.json"
           fi
-          python -m pytest -v tests/meshbench --junitxml="$ZTC_LAB/report.xml"
-      - name: Summarize relay evidence
+          python -m pytest -v tests/meshbench/test_relay.py --junitxml="$ZTC_LAB/report.xml"
+      # Fails the job unless every case passed or is a skip this profile expects.
+      - name: MeshBench verdict
         if: always()
+        env:
+          SOAK: ${{ inputs.soak == true }}
         run: |
           lab="$RUNNER_TEMP/meshbench"
-          if test -f "$lab/report.xml"; then
-            python tests/meshbench/report.py "$lab" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "MeshBench did not produce JUnit results." >> "$GITHUB_STEP_SUMMARY"
+          expect=()
+          if [ "$SOAK" != true ]; then
+            expect+=(--expect-skip 'test_relay.py::test_relay[soak]')
           fi
+          set +e
+          python tests/meshbench/report.py --check "${expect[@]}" "$lab" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: meshbench-results
+          name: meshbench-results-${{ matrix.shard.name }}${{ inputs.repeats == true && format('-{0}', matrix.attempt) || '' }}
           path: |
             ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
             ${{ runner.temp }}/meshbench/memory.json
             ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # One table per case over the ten relay attempts of this commit.
+  meshbench-repeats:
+    needs: meshbench-relay
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.repeats == true && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'relay') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: meshbench-results-*
+          path: attempts
+      - name: Summarize the attempts
+        env:
+          SOAK: ${{ inputs.soak == true }}
+        run: |
+          expect=()
+          if [ "$SOAK" != true ]; then
+            expect+=(--expect-skip 'test_relay.py::test_relay[soak]')
+          fi
+          set +e
+          python3 tests/meshbench/report.py --check --repeats 10 "${expect[@]}" attempts > "$RUNNER_TEMP/repeats.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/repeats.md"
+          exit $status
+
+  # Official Meshtastic firmware, alone and through the candidate repeater.
+  meshbench-mt-official:
+    needs: meshbench-build
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'mt-official')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.mt-official) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run official Meshtastic tests
+        env:
+          ZTC_CASES: ${{ matrix.shard.cases }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
+          ZTC_MT_OFFICIAL_UF2: ${{ runner.temp }}/meshbench/mt-official.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt meshtastic==2.7.11
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_meshtastic_official.py > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          bash tests/meshbench/prepare_mt_official.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_meshtastic_official.py --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-mt-official-results-${{ matrix.shard.name }}
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # ZephtaCore mt.*/mc.*/zc.* CLI commands on repeater and USB companion.
+  meshbench-zcommands:
+    needs: meshbench-build
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'zcommands')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run zcommands tests
+        env:
+          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
+          ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_zcommands.py > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_zcommands.py --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-zcommands-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # Full BBS (bbs_lite reservation, sync included) and BBS Lite on the RAK4631 repeater.
+  meshbench-build-bbs:
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'bbs' || inputs.suite == 'bbs-multi' || inputs.suite == 'bbs-window')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a
+        with:
+          app-path: zephcore
+          toolchains: arm-zephyr-eabi
+          sdk-version: 1.0.1
+          enable-ccache: 'false'
+      - name: Build RAK4631 BBS and BBS Lite repeaters
+        run: |
+          mkdir firmware
+          confs="boards/common/repeater.conf;boards/common/zephtacore.conf"
+          west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="$confs" \
+            -DCONFIG_ROM_END_OFFSET=0x28000 -DCONFIG_ZEPHCORE_REPEATER_BBS=y -DCONFIG_FILE_SYSTEM_MKFS=y \
+            -DEXTRA_DTC_OVERLAY_FILE="boards/common/bbs_lite.overlay"
+          python3 zephcore/scripts/bbs_layout.py nrf --experimental
+          cp build/zephyr/zephyr.uf2 firmware/bbs.uf2
+          west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="$confs;boards/common/bbs_lite.conf"
+          python3 zephcore/scripts/bbs_layout.py nrf --experimental
+          cp build/zephyr/zephyr.uf2 firmware/bbs-lite.uf2
+          sha256sum firmware/*.uf2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meshbench-rak4631-bbs
+          path: firmware/*.uf2
+          if-no-files-found: error
+          retention-days: 7
+
+  meshbench-bbs:
+    needs: [meshbench-build, meshbench-build-bbs]
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'bbs')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.bbs) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631-bbs
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run BBS tests
+        env:
+          ZTC_CASES: ${{ matrix.shard.cases }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
+          ZTC_BBS_LITE_UF2: ${{ github.workspace }}/firmware/bbs-lite.uf2
+          ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_bbs.py --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-bbs-results-${{ matrix.shard.name }}
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # Multi-node BBS sync cases run separately so no BBS job hits the 180 min timeout.
+  meshbench-bbs-multi:
+    needs: [meshbench-build, meshbench-build-bbs]
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'bbs-multi')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.bbs-multi) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631
+          path: firmware
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631-bbs
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run multi-node BBS sync tests
+        env:
+          ZTC_CASES: ${{ matrix.shard.cases }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
+          ZTC_BBS_LITE_UF2: ${{ github.workspace }}/firmware/bbs-lite.uf2
+          ZTC_COMPANION: ${{ github.workspace }}/firmware/companion.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_bbs.py --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-bbs-multi-results-${{ matrix.shard.name }}
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # Full 32-post window transfer runs separately (~90-110 min at the 0.1 % airtime budget).
+  meshbench-bbs-window:
+    needs: meshbench-build-bbs
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'bbs-window')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: meshbench-rak4631-bbs
+          path: firmware
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
+      - name: Run BBS 32-post window test
+        env:
+          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py -k 'bbs_sync_window_32' > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_bbs.py -k 'bbs_sync_window_32' --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-bbs-window-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            ${{ runner.temp }}/meshbench/results
+          retention-days: 7
+
+  # MCUboot slot1 -> slot0 overwrite on the Heltec V4.3 repeater in MeshBench's bundled QEMU.
+  meshbench-esp32s3:
+    if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'esp32s3')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a
+        with:
+          app-path: zephcore
+          toolchains: xtensa-espressif_esp32s3_zephyr-elf
+          sdk-version: 1.0.1
+          enable-ccache: 'false'
+      - run: west blobs fetch hal_espressif
+      - name: Build Heltec V4.3 repeater manifest row
+        run: |
+          row=$(python3 zephcore/scripts/board_manifest.py matrix esp32 | grep "^heltec_wifi_lora32_v43/esp32s3/procpu|repeater|zephtacore|")
+          IFS='|' read -r board role variant confs stem sysbuild rest <<< "$row"
+          west build -b "$board" zephcore --pristine --"$sysbuild" -- -DEXTRA_CONF_FILE="$confs"
+          sha256sum build/mcuboot/zephyr/zephyr.bin build/zephcore/zephyr/zephyr.signed.bin
+      - name: Run MCUboot test
+        env:
+          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_LAB: ${{ runner.temp }}/meshbench
+          ZTC_ESP32S3_BUILD: ${{ github.workspace }}/build
+        run: |
+          python -m pip install -r tests/meshbench/requirements.txt
+          mkdir -p "$ZTC_LAB"
+          python -m pytest --collect-only -q tests/meshbench/test_esp32s3_mcuboot.py > "$ZTC_LAB/collected.txt"
+          bash tests/meshbench/prepare.sh "$ZTC_LAB"
+          python -m pytest -v tests/meshbench/test_esp32s3_mcuboot.py --junitxml="$ZTC_LAB/report.xml"
+      - name: MeshBench verdict
+        if: always()
+        run: |
+          set +e
+          python tests/meshbench/report.py --check "$RUNNER_TEMP/meshbench" > "$RUNNER_TEMP/verdict.md"
+          status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/verdict.md"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: meshbench-esp32s3-results
+          path: |
+            ${{ runner.temp }}/meshbench/report.xml
+            ${{ runner.temp }}/meshbench/collected.txt
+            build/mcuboot/zephyr/zephyr.bin
+            build/zephcore/zephyr/zephyr.signed.bin
           retention-days: 7
   # End ZTC

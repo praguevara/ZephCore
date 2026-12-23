@@ -222,6 +222,12 @@ with explicit sequence numbers and pagination cursors so the client can render r
   - `@B1:MEDIA_PUT_END:<SEQ>:<SLOT>` — answers `id=<id>`. Errors `READ_ONLY`, `BAD_ARG`, `INCOMPLETE`, `BAD_CRC`,
     `FULL`, `IO_ERR` (also a slot that is not the sender's).
   - `@B1:MEDIA_DEL:<SEQ>:<ID>` — author or SysOp; answers `deleted`. Errors `NOT_FOUND`, `FORBIDDEN`, `IO_ERR`.
+  - `@B1:HELLO:<SEQ>` — includes `;rm=<0|open|ro|priv>` (and `;rmpk=<12hex>` when the local Virtual Room is active).
+  - `@B1:ROOM_INFO:<SEQ>` — returns `on=0` or `on=1;acc=<open|ro|priv>;rd=<0|1>;wr=<0|1>;n=<name>;pk=<12hex>;cnt=<posts>;cl=<clients>`.
+  - `@B1:ROOM_AUTH:<SEQ>:<PASSWORD>` — authenticates against the local Virtual Room password (rate-limited by `_room_login_fail_limiter`); answers `authed=1` or `ROOM_OFF` / `RATE_LIMIT` / `BAD_PASS`.
+  - `@B1:ROOM_READ:<SEQ>:<PAGE|s=TS>` — reads local Virtual Room posts (newest-first by page, or chronological ascending since `s=<unix_ts>`) as `<ts>@<author>:<text>` items separated by `|`. Errors: `ROOM_OFF`, `ROOM_AUTH`.
+  - `@B1:ROOM_POST:<SEQ>:<TEXT>` — posts directly into the local Virtual Room (`roomAddPost` with the user's real pubkey); answers `ts=<ts>`. Errors: `ROOM_OFF`, `ROOM_AUTH`, `ROOM_RO`, `RATE_LIMIT`, `BAD_TEXT`.
+  - `@B1:LIST:<SEQ>:rooms:<PAGE>` — lists the local Virtual Room (`L`) and up to 16 heard `ADV_TYPE_ROOM` servers (`R`) as `<L|R>:<12hex>:<name>:<age_s>:<hops>`, two per page.
 - **Response**: `@B1:<OK|ERR>:<SEQ>:<PAGE>/<TOTAL>:<PAYLOAD>`
 
 ### 4.3 Airtime Etiquette
@@ -245,6 +251,7 @@ with explicit sequence numbers and pagination cursors so the client can render r
 | **Text Door Games** | Full | Full + CRT UI | Wordle (ES/EN), Hangman, Blackjack, LoRa/Ham Trivia (no repeated question in a session) + shared Hall of Fame. Need write access like posting; at most 100 points per user per UTC day, saved with the batched `last_seen` write |
 | **WiFi Feeds** (opt-in build) | Full (summary) | Full | Open-Meteo (repeater lat/lon), HamQSL solar indices, RSS/Atom headlines; served from the cache with a stale mark after 6 h |
 | **Media** | `/media` list, `/art <id>` for ANSI | Full (list, view, upload, delete) | Up to 16 items of 4 KB in `/bbs/media/` (ANSI art, images, audio), 64 B Base64 chunks with CRC-16; 2 items per user, no eviction of other authors (§3.3.1) |
+| **Virtual Room & Room Directory** | `/room`, `/say`, `/room pass`, `/room info`, `/rooms` | `@B1:ROOM_*`, `@B1:LIST:rooms` | Bridges `BbsEngine` to the node's local Virtual Room (`_room_id`, `BbsRoomBridge`) with real author keys and `vroom` ACL/rate-limit parity, plus a 16-entry RAM directory of heard `ADV_TYPE_ROOM` servers |
 
 ---
 
@@ -298,6 +305,11 @@ Opt-in: a companion built with `boards/common/bbs_modem.conf` gets `CONFIG_ZEPHC
      or push it causes, clipped to 175 bytes. Only a repeater session's commands are taken: login, status request,
      binary request, trace, self advert and CLI text (`txt_type 1`); anything else answers `ERR_UNSUPPORTED`. A modem
      that has it ends `MODEM_EVT_SELF_INFO` with capability byte `0x01`.
+   - With `MODEM_CAP_ROOM (0x02)` (capabilities `0x03`), `MODEM_CMD_COMPANION` also tunnels `CMD_SEND_TXT_MSG`
+     with `TXT_TYPE_PLAIN` when the destination contact is `ADV_TYPE_ROOM` (normal 1-to-1 `ADV_TYPE_CHAT` DMs remain
+     blocked). Calling `CMD_SEND_LOGIN` on an `ADV_TYPE_ROOM` contact registers up to 4 active room prefixes on the
+     modem session; incoming `TXT_TYPE_SIGNED_PLAIN` messages from those rooms are pushed exclusively to BLE #2 as
+     V2 `PACKET_CONTACT_MSG_RECV` frames inside `MODEM_EVT_COMPANION (0x85)`.
    - The modem's requests keep their own pending slots, so neither link takes the other's responses; they lapse after
      60 s or when the modem session changes. A CLI reply carries no tag: the next one from the commanded node goes to
      the modem, in the V2 message format, and not to the app's queue. If both links ask one node at the same moment,
@@ -387,7 +399,8 @@ the BBS's existing board slots. In this example, A and B have their native BBS e
 2. On B, run `mc.bbs.sync.board.join <shared-id> Radio Club`. Keep the local board numbers returned by both nodes.
 3. Run `mc.bbs.sync.key` on both nodes and exchange the full keys between SysOps. On each node run
    `mc.bbs.sync.peer.add <local-board-number> <other-bbs-key>`.
-4. Run `mc.bbs.sync.enable on` on both. Use `mc.bbs.sync.status` to check the exchange. A site may configure up
+4. Run `mc.bbs.sync.enable on` on both. The first round starts 1 to 5 minutes later, the next ones every three
+   hours (`mc.bbs.sync.interval`) if the channel is quiet. Use `mc.bbs.sync.status` to check the exchange. A site may configure up
    to four peer-board links. If another site joins through B, authorize it on B and authorize B on that site.
 
 Shared posts must be valid UTF-8. At startup, a shared board removes records from older firmware that have
@@ -410,4 +423,4 @@ it and compare the retained posts across the three boards. Check local hiding on
 the nodes converge. Record `mc.bbs.sync.status` before and after the exchange, and compare the response latency
 of an ordinary BBS read with and without a backlog. Use the same radio preset for both measurements.
 
-Para el detalle del protocolo binario `ZS` v1, claves, HMAC, reglas de tiempo de aire (`AIRTIME_SCALE`, `SWEEP_MS`, `DISCOVERY_MS`) y hallazgos operativos, ver [BBS_SYNC.md](BBS_SYNC.md).
+Para el detalle del protocolo binario `ZS` v1, claves, HMAC, reglas de tiempo de aire (`AIRTIME_SCALE`, `mc.bbs.sync.interval`, canal ocupado) y hallazgos operativos, ver [BBS_SYNC.md](BBS_SYNC.md).

@@ -1,0 +1,99 @@
+diff --git a/zephcore/adapters/radio/LoRaRadio.cpp b/zephcore/adapters/radio/LoRaRadio.cpp
+index 60dc38c9..465eaffd 100644
+--- a/zephcore/adapters/radio/LoRaRadio.cpp
++++ b/zephcore/adapters/radio/LoRaRadio.cpp
+@@ -45,6 +45,8 @@ static uint16_t rxDutyDetectSymbols(uint8_t sf)
+ /* ZTC: Meshtastic's sub-GHz preamble and dual-protocol sync-word helpers */
+ static constexpr uint16_t kMeshtasticPreambleLen = 16;
+
++// ZTC lab
++atomic_t lab_done;
+ void LoRaRadio::applySyncWords()
+ {
+ 	if (!IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC) || !_ops.set_sync_words) {
+@@ -208,7 +210,9 @@ void LoRaRadio::txWaitThreadFn(void *p1, void *p2, void *p3)
+ 			 * dispatcher pass sees a finished TX as pending; the _tx_active
+ 			 * CAS in startSendRaw() makes publishing this early safe. */
+ 			if (result >= 0) {
+-				atomic_set(&self->_tx_complete, 1);
++				if (self->_tx_len==48 && !memcmp(self->_tx_buf,"ZLRA",4))
++     atomic_set(&lab_done,self->_tx_buf[5]);
++    atomic_set(&self->_tx_complete, 1);
+ 			}
+ 			/* ZTC: startReceive() applies the latest _mt_listen word */
+ 			atomic_set(&self->_rx_word_pending, 0);
+@@ -256,7 +260,9 @@ void LoRaRadio::txWaitThreadFn(void *p1, void *p2, void *p3)
+ 			k_poll_signal_reset(&self->_tx_signal);
+ 			/* Latched before the RX re-arm, as above. */
+ 			if (sig_result >= 0) {
+-				atomic_set(&self->_tx_complete, 1);
++				if (self->_tx_len==48 && !memcmp(self->_tx_buf,"ZLRA",4))
++     atomic_set(&lab_done,self->_tx_buf[5]);
++    atomic_set(&self->_tx_complete, 1);
+ 			}
+ 			atomic_set(&self->_rx_word_pending, 0);
+ 			self->_board->onAfterTransmit();
+@@ -899,7 +905,11 @@ bool LoRaRadio::sendRaw(const uint8_t *bytes, int len, bool lbt)
+ 	applySyncWords();   /* ZTC: dual-protocol RX/TX sync words */
+ 	applyTxPreamble();  /* ZTC: 16-symbol MT TX preamble when foreign */
+
+-	memcpy(_tx_buf, bytes, len);
++	if (_tx_foreign && len==48 && !memcmp(bytes,"ZLRA",4) && bytes[4]==0x12) {
++  _ops.set_sync_words(_dev, atomic_get(&_mt_listen)?SyncKind::HybridRx:SyncKind::MeshCore, SyncKind::MeshCore);
++  _ops.set_tx_preamble_len(_dev, 32);
++ }
++ memcpy(_tx_buf, bytes, len);
+ 	/* Published before the _tx_start_sem handoff below so txWaitBudgetMs()
+ 	 * sizes the wait for this packet, not the previous one. */
+ 	_tx_len = (uint16_t)len;
+diff --git a/zephcore/src/main_companion.cpp b/zephcore/src/main_companion.cpp
+index 9efb55f2..37e4cfb2 100644
+--- a/zephcore/src/main_companion.cpp
++++ b/zephcore/src/main_companion.cpp
+@@ -138,6 +138,9 @@ static void process_companion_rx(void);   /* runs on MAIN thread (see link_on_rx
+ static void run_contact_iteration(void);  /* runs on MAIN thread (see MESH_EVENT_CONTACT_ITER) */
+ static void housekeeping_timer_fn(struct k_timer *timer);
+ #if ZEPHCORE_USB_STACK
++// ZTC lab USB only
++extern "C" void lab_rx(char *,int);
++namespace mesh { extern atomic_t lab_done; }
+ static void companion_cli_run(const char *line);  /* main-thread text-CLI exec */
+ #endif
+
+@@ -850,10 +853,35 @@ static void companion_cli_exec(const char *line, uint32_t sender_timestamp,
+ #if ZEPHCORE_USB_STACK
+ /* A USB text-CLI line. The reply is framed like the repeater's serial CLI
+  * ("\r\n  -> <reply>\r\n") so web serial consoles render it the same. */
++// ZTC lab USB only
++extern "C" void lab_rx(char *,int);
++namespace mesh { extern atomic_t lab_done; }
+ static void companion_cli_run(const char *line)
+ {
+ 	char reply[COMPANION_CLI_PREFIX_ROOM + CLI_REPLY_SIZE];
+-	companion_mesh.handleCommand(line, 0, reply);
++	if (!strcmp(line,"lab")) {
++#ifdef CONFIG_ZEPHCORE_RADIO_LR1110
++ strcpy(reply,"LAB RX");
++#else
++ snprintf(reply,sizeof(reply),"LAB TX %d",(int)atomic_get(&mesh::lab_done));
++#endif
++ } else if (!strncmp(line,"lab ",4)){
++ strcpy(reply,"BAD");
++#ifdef CONFIG_ZEPHCORE_RADIO_LR1110
++ if(strlen(line)==6 && line[4]>='0' && line[4]<='3' && line[5]>='0' && line[5]<='5')
++  lab_rx(reply,(line[4]-'0')*10+line[5]-'0');
++#else
++ if(strlen(line)==8 && (line[4]=='M'||line[4]=='T') && strspn(line+5,"0123456789")==3){
++ int id=atoi(line+5);
++ if(id>0 && id<=255){
++ uint8_t p[48]={'Z','L','R','A',(uint8_t)(line[4]=='M'?0x12:0x2b),(uint8_t)id};
++ for(int i=6;i<48;i++) p[i]=(uint8_t)(id*73+i*37+i*i);
++ atomic_set(&mesh::lab_done,0);
++ strcpy(reply,companion_mesh.sendForeign(p,48,1)?"QUEUED":"BUSY");
++ }
++ }
++#endif
++ } else { companion_mesh.handleCommand(line, 0, reply); }
+ 	if (reply[0] != '\0') {
+ 		zephcore_usb_companion_write_text("\r\n  -> ", 7);
+ 		zephcore_usb_companion_write_text(reply, strlen(reply));

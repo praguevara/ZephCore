@@ -82,4 +82,4 @@ No MCP server exists for this kind of simulation (searched 2026-12-15). Plan:
 
 * Local (macOS arm64 seeded workspace): see MESHBENCH.md, "Phase 1 — run the checks".
 * CI: `gh workflow run tests.yml --ref <branch>` (add `-f soak=true` for the ten-advert soak), then download
-  `meshbench-results`.
+  `meshbench-results`, `meshbench-bbs-results` and `meshbench-esp32s3-results`.

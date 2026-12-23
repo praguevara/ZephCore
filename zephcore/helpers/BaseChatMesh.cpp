@@ -88,7 +88,26 @@ ContactInfo* BaseChatMesh::allocateContactSlot(bool transient_only) {
   int max_slots = transient_only ? (MAX_CONTACTS + MAX_ANON_CONTACTS) : MAX_CONTACTS;
   if (num_contacts < max_slots) {
     return &contacts[num_contacts++];
-  } else if (transient_only || shouldOverwriteWhenFull()) {
+  }
+  // ZEPHCORE: ZTC prefer the oldest eligible bridge contact (ztc ADR 0051).
+  if (!transient_only) {
+    const uint32_t now = getRTCClock()->getCurrentTime();
+    int victim = -1;
+    for (int i = 0; i < num_contacts; i++) {
+      const auto& c = contacts[i];
+      if (c.type == ADV_TYPE_CHAT && c.sync_since && !c.isFav() &&
+          (victim < 0 || c.lastmod < contacts[victim].lastmod) &&
+          !bbs::recentlyHeard(c, now) && isMeshtasticContact(c)) {
+        victim = i;
+      }
+    }
+    if (victim >= 0) {
+      onContactOverwrite(contacts[victim].id.pub_key);
+      return &contacts[victim];
+    }
+  }
+  // ZEPHCORE: end
+  if (transient_only || shouldOverwriteWhenFull()) {
     const uint32_t now = getRTCClock()->getCurrentTime();  // ZEPHCORE: ZTC
     int oldest_idx = -1;
     uint32_t oldest_lastmod = 0xFFFFFFFF;
@@ -154,7 +173,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
 
   ContactInfo* from = NULL;
   for (int i = 0; i < num_contacts; i++) {
-    if (contacts[i].isEmptySlot()) continue;
+    if (contacts[i].isEmptySlot()) continue;  // ZEPHCORE: upstream dev 060fd219
     if (id.matches(contacts[i].id)) {  // is from one of our contacts
       from = &contacts[i];
       if (timestamp <= from->last_advert_timestamp) {  // check for replay attacks!!
@@ -210,7 +229,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     
     populateContactFromAdvert(*from, id, parser, timestamp);
     from->sync_since = 0;
-    from->shared_secret_valid = false;
+    // ZEPHCORE: no shared_secret_valid to clear, the secret cache is keyed by pub_key
   }
 
   // update
@@ -230,11 +249,12 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
 int BaseChatMesh::searchPeersByHash(const uint8_t* hash) {
   int n = 0;
   for (int i = 0; i < num_contacts && n < MAX_SEARCH_RESULTS; i++) {
+    // ZEPHCORE: from upstream dev 060fd219.
     // Skip empty/unconfigured anon slots. An empty slot has an all-zero pub_key
     // (an order-4 Edwards25519 point whose clamped X25519 key exchange yields an
     // all-zero shared secret for any private key) and would otherwise match
     // src_hash == 0x00 as a null-key peer sink while consuming search slots.
-    if (contacts[i].isEmptySlot()) continue;
+    if (contacts[i].isEmptySlot()) continue;  // ZEPHCORE: upstream dev 060fd219
     if (contacts[i].id.isHashMatch(hash)) {
       matching_peer_indexes[n++] = i;  // store the INDEXES of matching contacts (for subsequent 'peer' methods)
     }
@@ -575,6 +595,7 @@ int  BaseChatMesh::sendCommandData(const ContactInfo& recipient, uint32_t timest
 }
 
 bool BaseChatMesh::sendGroupMessage(uint32_t timestamp, mesh::GroupChannel& channel, const char* sender_name, const char* text, int text_len, uint32_t* out_hash) {
+  // ZEPHCORE: from upstream dev 56b5f4e9 (not in main)
   if (text_len < 0) {   // memcpy() below would read this as a size_t, so clamping cannot catch it
     MESH_DEBUG_PRINTLN("sendGroupMessage: invalid negative text_len=%d", text_len);
     return false;
@@ -938,7 +959,7 @@ ContactInfo* BaseChatMesh::searchContactsByPrefix(const char* name_prefix) {
   int len = strlen(name_prefix);
   for (int i = 0; i < num_contacts; i++) {
     auto c = &contacts[i];
-    if (c->isEmptySlot() || c->name[0] == 0) continue;
+    if (c->isEmptySlot() || c->name[0] == 0) continue;  // ZEPHCORE: upstream dev 060fd219
     if (memcmp(c->name, name_prefix, len) == 0) return c;
   }
   return NULL;  // not found
@@ -947,17 +968,20 @@ ContactInfo* BaseChatMesh::searchContactsByPrefix(const char* name_prefix) {
 ContactInfo* BaseChatMesh::lookupContactByPubKey(const uint8_t* pub_key, int prefix_len) {
   for (int i = 0; i < num_contacts; i++) {
     auto c = &contacts[i];
-    if (c->isEmptySlot()) continue;
+    if (c->isEmptySlot()) continue;  // ZEPHCORE: upstream dev 060fd219
     if (memcmp(c->id.pub_key, pub_key, prefix_len) == 0) return c;
   }
   return NULL;  // not found
 }
 
 bool BaseChatMesh::addContact(const ContactInfo& contact) {
+  // ZEPHCORE: ZTC a new bridge node cannot rotate a full table with overwrite off.
+  if (num_contacts >= MAX_CONTACTS && contact.type == ADV_TYPE_CHAT &&
+      !shouldOverwriteWhenFull() && isMeshtasticContact(contact)) return false;
   ContactInfo* dest = allocateContactSlot(contact.type == ADV_TYPE_NONE);
   if (dest) {
     *dest = contact;
-    dest->shared_secret_valid = false; // mark shared_secret as needing calculation
+    // ZEPHCORE: no shared_secret_valid to clear, the secret cache is keyed by pub_key
     return true;  // success
   }
   return false;
@@ -965,7 +989,7 @@ bool BaseChatMesh::addContact(const ContactInfo& contact) {
 
 bool BaseChatMesh::removeContact(ContactInfo& contact) {
   int idx = 0;
-  while (idx < num_contacts && (contacts[idx].isEmptySlot() || !contacts[idx].id.matches(contact.id))) {
+  while (idx < num_contacts && (contacts[idx].isEmptySlot() || !contacts[idx].id.matches(contact.id))) {  // ZEPHCORE: upstream dev 060fd219
     idx++;
   }
   if (idx >= num_contacts) return false;   // not found

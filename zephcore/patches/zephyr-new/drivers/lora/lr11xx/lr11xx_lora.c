@@ -29,6 +29,8 @@
 #include "lr11xx_regmem.h"
 #include "lora_radio.h"
 #include "lora_radio_zc.h"
+#include <zephyr/drivers/lora/ztc_lr_duty.h>
+#include "ztc_lr_sync.h"
 
 LOG_MODULE_REGISTER(lr11xx_lora, CONFIG_LORA_LOG_LEVEL);
 
@@ -90,6 +92,11 @@ struct lr11xx_data {
 	struct lora_radio_data common;
 	/* ZephCore operations; must be second (LORA_RADIO_ZC) */
 	struct lora_radio_zc zc;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	struct ztc_lr_sync dual; /* ZTC */
+	int64_t duty_start;
+	bool acquired;
+#endif
 
 	struct lr11xx_hal_context hal_ctx;
 
@@ -223,6 +230,31 @@ static inline int lr11xx_status(lr11xx_status_t st)
 	return st == LR11XX_STATUS_OK ? 0 : -EIO;
 }
 
+static void lr11xx_recover(const struct device *dev);
+
+/* ZTC: sync changes must leave the detector in RX. */
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+static int lr11xx_write_sync(const struct device *dev, uint8_t word)
+{
+	struct lr11xx_data *data = dev->data;
+
+	bool change = word == 0x12 && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE;
+	uint32_t failures = data->hal_ctx.busy_timeouts;
+
+	if (change && (data->zc.rx_packet_active || gpio_pin_get_dt(&data->hal_ctx.dio1) ||
+		       gpio_pin_get_dt(&data->hal_ctx.busy))) {
+		return 0;
+	}
+	int rc = lr11xx_status(lr11xx_radio_set_lora_sync_word(&data->hal_ctx, word));
+
+	if (change && rc && failures != data->hal_ctx.busy_timeouts) {
+		lr11xx_recover(dev);
+		return data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE ? 0 : rc;
+	}
+	return rc;
+}
+#endif
+
 static inline bool op_is_rx(enum lora_radio_op op)
 {
 	return op == LORA_RADIO_OP_RX || op == LORA_RADIO_OP_RX_DUTY_CYCLE;
@@ -301,14 +333,17 @@ static uint16_t lr11xx_tx_preamble(const struct lr11xx_data *data)
 	return data->tx_preamble_len ? data->tx_preamble_len : data->modem_cfg.preamble_len;
 }
 
-static void lr11xx_apply_modem_config(struct lr11xx_data *data,
+/* ZTC: propagate setup failures before launching the packet. */
+static int lr11xx_apply_modem_config(struct lr11xx_data *data,
 				      const struct lr11xx_config *cfg,
 				      bool tx_mode)
 {
 	void *ctx = &data->hal_ctx;
 	struct lora_modem_config *mc = &data->modem_cfg;
 
-	lr11xx_radio_set_rf_freq(ctx, mc->frequency);
+	if (lr11xx_radio_set_rf_freq(ctx, mc->frequency) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	lr11xx_radio_mod_params_lora_t mod = {
 		.sf   = (lr11xx_radio_lora_sf_t)mc->datarate,
@@ -316,7 +351,9 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 		.cr   = cr_enum_to_lr11xx(mc->coding_rate),
 		.ldro = lr11xx_ldro(mc),
 	};
-	lr11xx_radio_set_lora_mod_params(ctx, &mod);
+	if (lr11xx_radio_set_lora_mod_params(ctx, &mod) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	lr11xx_radio_pkt_params_lora_t pkt = {
 		/* ZTC: per-frame TX preamble */
@@ -328,12 +365,26 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 		.iq = mc->iq_inverted ? LR11XX_RADIO_LORA_IQ_INVERTED
 				      : LR11XX_RADIO_LORA_IQ_STANDARD,
 	};
-	lr11xx_radio_set_lora_pkt_params(ctx, &pkt);
+	if (lr11xx_radio_set_lora_pkt_params(ctx, &pkt) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	/* ZTC: per-direction sync word (0 = from modem_cfg) */
 	uint8_t sync = tx_mode ? data->tx_sync_word : data->rx_sync_word;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_config(&data->dual, data->rx_sync_word, mc);
+	if (!tx_mode && data->dual.switch_us &&
+	    ztc_lr_split(mc->datarate, zc_lora_bw_hz(mc->bandwidth), mc->preamble_len)) {
+		data->dual.duty_us = 35000;
+	}
+	if (!tx_mode && data->dual.switch_us) {
+		sync = 0x2b;
+	}
+#endif
 
-	lr11xx_radio_set_lora_sync_word(ctx, sync ? sync : (mc->public_network ? 0x34 : 0x12));
+	if (lr11xx_radio_set_lora_sync_word(ctx, sync ? sync : (mc->public_network ? 0x34 : 0x12)) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 
 	if (tx_mode) {
 		/* PA config BEFORE TX params — the power byte in SetTxParams
@@ -347,25 +398,30 @@ static void lr11xx_apply_modem_config(struct lr11xx_data *data,
 			.pa_duty_cycle = cfg->pa_duty_cycle,
 			.pa_hp_sel = cfg->pa_hp_sel,
 		};
-		lr11xx_radio_set_pa_cfg(ctx, &pa);
-		lr11xx_radio_set_tx_params(ctx, mc->tx_power,
-					   LR11XX_RADIO_RAMP_48_US);
+		if (lr11xx_radio_set_pa_cfg(ctx, &pa) != LR11XX_STATUS_OK) {
+			return -EIO;
+		}
+		if (lr11xx_radio_set_tx_params(ctx, mc->tx_power,
+					   LR11XX_RADIO_RAMP_48_US) != LR11XX_STATUS_OK) {
+			return -EIO;
+		}
 	}
 
-	lr11xx_system_set_dio_irq_params(
+	return lr11xx_status(lr11xx_system_set_dio_irq_params(
 		ctx,
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+		(data->dual.switch_us ? LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED : 0) |
+#endif
 		LR11XX_SYSTEM_IRQ_RX_DONE | LR11XX_SYSTEM_IRQ_TX_DONE |
 		LR11XX_SYSTEM_IRQ_TIMEOUT | LR11XX_SYSTEM_IRQ_CRC_ERROR |
 		LR11XX_SYSTEM_IRQ_HEADER_ERROR |
-		/* HEADER_VALID on DIO1: the only thing that can stamp header_seen_at_ms
-		 * while a duty cycle forbids the poll any bus access. Safe to route (at
-		 * most once per real packet, after sync word + header CRC), unlike
-		 * PREAMBLE_DETECTED; same split as the SX126x. */
+		/* ZTC: HEADER_VALID reports busy during duty cycling.
+		 * Only timed dual RX needs preamble interrupts. */
 		LR11XX_SYSTEM_IRQ_SYNC_WORD_HEADER_VALID |
 		/* CAD_DONE/DETECTED on DIO1, or the blocking LBT CAD never completes (its
 		 * semaphore is given by the DIO1 handler). Inert outside a CAD. */
 		LR11XX_SYSTEM_IRQ_CAD_DONE | LR11XX_SYSTEM_IRQ_CAD_DETECTED,
-		0);
+		0));
 }
 
 static uint32_t lr11xx_airtime(const struct device *dev, uint32_t data_len);
@@ -404,6 +460,8 @@ static void lr11xx_dio1_callback(void *user_data)
 
 /* Standby wakes the chip from any sleep, and is the sanctioned end of a duty
  * cycle (UM §7.2.6). A chip that will not take it gets a hardware reset. */
+static int lr11xx_rx_prepare(const struct device *dev);
+
 static int lr11xx_wake(const struct device *dev)
 {
 	struct lr11xx_data *data = dev->data;
@@ -414,6 +472,9 @@ static int lr11xx_wake(const struct device *dev)
 	    LR11XX_STATUS_OK) {
 		LOG_ERR("standby failed — triggering HW reset");
 		lr11xx_hardware_reset(data, cfg);
+		if (op_is_rx(data->common.op)) {
+			return lr11xx_rx_prepare(dev);
+		}
 	}
 	data->in_standby = true;
 	return 0;
@@ -438,22 +499,61 @@ static int lr11xx_stop(const struct device *dev, enum lora_radio_op op)
 						       LR11XX_SYSTEM_STANDBY_CFG_RC));
 }
 
-/* Read and clear the interrupts. Always clear ALL: the LR1110 raises CMD_ERROR
- * when ClearIrq's mask excludes that bit (all FW versions). A header error
- * while our own header is valid is a foreign signal over our packet, not its
- * end, so it is not reported. A failed read reports nothing: the DIO1 line
- * stays high and irq_rearm() reads again. */
+/* CMD_ERROR goes with every partial clear: the LR1110 sets it whenever
+ * ClearIrq's mask excludes it (all FW versions). */
+static int lr11xx_zc_irq_clear(const struct device *dev, uint32_t mask)
+{
+	struct lr11xx_data *data = dev->data;
+
+	return lr11xx_status(lr11xx_system_clear_irq_status(
+		&data->hal_ctx, mask | LR11XX_SYSTEM_IRQ_CMD_ERROR));
+}
+
+/* ZTC: a late terminal bit must survive until irq_rearm sees DIO1 high. */
 static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
 {
 	struct lr11xx_data *data = dev->data;
 	lr11xx_system_irq_mask_t raw = 0;
-	lr11xx_status_t rc = lr11xx_system_get_irq_status(&data->hal_ctx, &raw);
+	uint32_t failures = data->hal_ctx.busy_timeouts;
+	int rc = lr11xx_status(lr11xx_system_get_irq_status(&data->hal_ctx, &raw));
 	uint32_t irq;
+	bool left_rx = false;
 
-	lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
-	if (rc != LR11XX_STATUS_OK) {
-		LOG_ERR("Failed to read IRQ status (rc=%d)", rc);
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	/* op_abort drains stale IRQs after stop, while op still names RX. */
+	bool duty = !data->in_standby && data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE &&
+	       data->dual.duty_us;
+	bool first = duty && !data->acquired && (raw & LR11XX_SYSTEM_IRQ_PREAMBLE_DETECTED) &&
+		     !(raw & (data->zc.ops->irq_terminal | data->zc.ops->irq_header_valid));
+
+	if (!rc && first) {
+		left_rx = true;
+		rc = lr11xx_status(lr11xx_system_set_standby(&data->hal_ctx,
+							     LR11XX_SYSTEM_STANDBY_CFG_XOSC));
+	}
+#endif
+	if (!rc) {
+		rc = lr11xx_zc_irq_clear(dev, raw);
+	}
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	if (!rc && first) {
+		uint32_t us = 2 * data->common.duty_cycle.rx_us + data->common.duty_cycle.sleep_us;
+		uint32_t steps = (uint32_t)(((uint64_t)us * 32768U + 999999U) / 1000000U);
+
+		rc = lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(&data->hal_ctx, steps));
+		data->acquired = !rc;
+	}
+#endif
+	if (rc) {
 		*irq_out = 0;
+		if (data->in_standby || !op_is_rx(data->common.op)) {
+			return rc;
+		}
+		/* ZTC: an error would end the reception, and nobody re-enters it. A
+		 * chip still in RX is read again while DIO1 stays high (irq_rearm). */
+		if (left_rx || failures != data->hal_ctx.busy_timeouts) {
+			lr11xx_recover(dev);
+		}
 		return 0;
 	}
 
@@ -472,12 +572,24 @@ static int lr11xx_irq_get(const struct device *dev, uint32_t *irq_out)
 		irq &= ~LR11XX_SYSTEM_IRQ_HEADER_ERROR;
 	}
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int sync_rc = 0;
+
+	if (data->common.op == LORA_RADIO_OP_RX || first) {
+		sync_rc = ztc_lr_irq(&data->dual, &data->zc, irq);
+	}
+
+	if (first) {
+		atomic_set(&data->zc.preamble_seen_at_ms, k_uptime_get_32());
+	}
+	if (sync_rc < 0) {
+		return sync_rc;
+	}
+#endif
 	lora_radio_zc_irq_note(dev, irq);
 	*irq_out = irq;
 	return 0;
 }
-
-static int lr11xx_rx_prepare(const struct device *dev);
 
 /* Hardware reset, then back to the operation in flight: a reception is
  * re-entered, anything else ends. Lock held. */
@@ -531,8 +643,11 @@ static int lr11xx_tx_start(const struct device *dev, const uint8_t *buf, uint32_
 
 	lr11xx_hal_disable_dio1_irq(&data->hal_ctx);
 
-	/* Apply TX config */
-	lr11xx_apply_modem_config(data, cfg, true);
+	/* ZTC: restore DIO1 on every exit, including a rejected setup. */
+	ret = lr11xx_apply_modem_config(data, cfg, true);
+	if (ret < 0) {
+		goto out;
+	}
 
 	/* Set TX packet length */
 	lr11xx_radio_pkt_params_lora_t pkt = {
@@ -547,14 +662,18 @@ static int lr11xx_tx_start(const struct device *dev, const uint8_t *buf, uint32_
 			? LR11XX_RADIO_LORA_IQ_INVERTED
 			: LR11XX_RADIO_LORA_IQ_STANDARD,
 	};
-	lr11xx_radio_set_lora_pkt_params(ctx, &pkt);
+	if (lr11xx_radio_set_lora_pkt_params(ctx, &pkt) != LR11XX_STATUS_OK ||
+	    lr11xx_regmem_write_buffer8(ctx, buf, data_len) != LR11XX_STATUS_OK ||
+	    lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK) != LR11XX_STATUS_OK) {
+		ret = -EIO;
+	}
 
-	/* Write TX buffer */
-	lr11xx_regmem_write_buffer8(ctx, buf, data_len);
-
-	/* Clear IRQ, enable DIO1 */
-	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
+out:
 	lr11xx_hal_enable_dio1_irq(&data->hal_ctx);
+
+	if (ret < 0) {
+		return ret;
+	}
 
 	/* Chip TX timeout (UM §7.2.3: it stops the transmission), saturated at
 	 * 24 bits: the SDK's ms helper overflows above 131 s. */
@@ -575,7 +694,11 @@ static int lr11xx_rx_prepare(const struct device *dev)
 	const struct lr11xx_config *cfg = dev->config;
 
 	lr11xx_system_clear_irq_status(&data->hal_ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
-	lr11xx_apply_modem_config(data, cfg, false);
+	/* ZTC: RX shares the checked modem configuration. */
+	int ret = lr11xx_apply_modem_config(data, cfg, false);
+	if (ret < 0) {
+		return ret;
+	}
 
 	if (data->rx_boost_enabled && !data->rx_boost_applied) {
 		lr11xx_radio_cfg_rx_boosted(&data->hal_ctx, true);
@@ -628,6 +751,15 @@ static int lr11xx_rx_start(const struct device *dev, bool continuous)
 		return ret;
 	}
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_cancel(&data->dual);
+	if (data->dual.switch_us) {
+		ret = lr11xx_write_sync(dev, 0x2b);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+#endif
 	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
 	lora_radio_zc_rx_reset(dev);
 
@@ -641,7 +773,11 @@ static int lr11xx_rx_start(const struct device *dev, bool continuous)
 	    s2.chip_mode != LR11XX_SYSTEM_CHIP_MODE_RX) {
 		LOG_WRN("RX entry: chip is in mode %d, not RX — full re-entry", (int)s2.chip_mode);
 		lr11xx_system_set_standby(ctx, LR11XX_SYSTEM_STANDBY_CFG_RC);
-		lr11xx_apply_modem_config(data, cfg, false);
+		/* ZTC: RX shares the checked modem configuration. */
+		ret = lr11xx_apply_modem_config(data, cfg, false);
+		if (ret < 0) {
+			return ret;
+		}
 		lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
 		ret = lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(ctx, steps));
 	}
@@ -672,9 +808,24 @@ static int lr11xx_rx_duty_cycle_start(const struct device *dev, uint32_t rx_us,
 		return ret;
 	}
 
-	lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK);
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	ztc_lr_cancel(&data->dual);
+	if (data->dual.switch_us) {
+		data->acquired = false;
+		ret = lr11xx_write_sync(dev, data->dual.duty_us ? 0x2b : 0x22);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+#endif
+	if (lr11xx_system_clear_irq_status(ctx, LR11XX_SYSTEM_IRQ_ALL_MASK) != LR11XX_STATUS_OK) {
+		return -EIO;
+	}
 	lora_radio_zc_rx_reset(dev);
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	data->duty_start = k_uptime_ticks();
+#endif
 	ret = lr11xx_status(lr11xx_radio_set_rx_duty_cycle_with_timings_in_rtc_step(
 		ctx, rx_steps, slp_steps, LR11XX_RADIO_RX_DUTY_CYCLE_MODE_RX));
 	data->in_standby = false;
@@ -860,6 +1011,12 @@ static bool lr11xx_dc_rx_in_flight(const struct device *dev)
 	if (data->common.op != LORA_RADIO_OP_RX_DUTY_CYCLE) {
 		return false;
 	}
+	/* ZTC: a bus access during duty sleep ends the cycle. */
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	if (data->dual.duty_us) {
+		return data->acquired || gpio_pin_get_dt(&data->hal_ctx.dio1);
+	}
+#endif
 	if (lr11xx_system_get_irq_status(&data->hal_ctx, &irq) != LR11XX_STATUS_OK) {
 		return false;
 	}
@@ -884,6 +1041,17 @@ static bool lr11xx_dc_rx_in_flight(const struct device *dev)
  * from Rx on this family, so a duty cycle is stood down into continuous Rx
  * for the reading, after the front-end settle; lr11xx_rssi_end() re-arms it.
  * False when there is nothing to read. Lock held. LLD 04 §13. */
+static bool lr11xx_survey_late(struct lr11xx_data *data)
+{
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	return data->dual.duty_us && k_ticks_to_us_ceil64(k_uptime_ticks() - data->duty_start) >=
+	       data->common.duty_cycle.rx_us / 2;
+#else
+	ARG_UNUSED(data);
+	return false;
+#endif
+}
+
 static bool lr11xx_rssi_begin(const struct device *dev)
 {
 	struct lr11xx_data *data = dev->data;
@@ -895,8 +1063,17 @@ static bool lr11xx_rssi_begin(const struct device *dev)
 		return false;
 	}
 
-	lr11xx_system_set_standby(&data->hal_ctx, LR11XX_SYSTEM_STANDBY_CFG_RC);
-	lr11xx_radio_set_rx_with_timeout_in_rtc_step(&data->hal_ctx, 0xFFFFFF);
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	if (data->dual.duty_us && (lr11xx_survey_late(data) || gpio_pin_get_dt(&data->hal_ctx.busy))) {
+		return false;
+	}
+#endif
+
+	if (lr11xx_system_set_standby(&data->hal_ctx, LR11XX_SYSTEM_STANDBY_CFG_RC) != LR11XX_STATUS_OK ||
+	    lr11xx_radio_set_rx_with_timeout_in_rtc_step(&data->hal_ctx, 0xFFFFFF) != LR11XX_STATUS_OK) {
+		lr11xx_recover(dev);  /* ZTC: the chip may have left RX */
+		return false;
+	}
 	data->in_standby = false;
 	return true;
 }
@@ -958,6 +1135,10 @@ int lr11xx_get_rssi_burst(const struct device *dev, int16_t *out, int n,
 		return -EBUSY;
 	}
 	dc = data->common.op == LORA_RADIO_OP_RX_DUTY_CYCLE;
+	if (dc && lr11xx_survey_late(data)) {
+		k_mutex_unlock(&data->common.lock);
+		return -EINPROGRESS;
+	}
 	if (!lr11xx_rssi_begin(dev)) {
 		k_mutex_unlock(&data->common.lock);
 		return 0;
@@ -1266,16 +1447,6 @@ static int lr11xx_zc_irq_peek(const struct device *dev, uint32_t *irq)
 	return ret;
 }
 
-/* CMD_ERROR goes with every partial clear: the LR1110 sets it whenever
- * ClearIrq's mask excludes it (all FW versions). */
-static int lr11xx_zc_irq_clear(const struct device *dev, uint32_t mask)
-{
-	struct lr11xx_data *data = dev->data;
-
-	return lr11xx_status(lr11xx_system_clear_irq_status(
-		&data->hal_ctx, mask | LR11XX_SYSTEM_IRQ_CMD_ERROR));
-}
-
 static bool lr11xx_zc_lbt(const struct device *dev)
 {
 	struct lr11xx_data *data = dev->data;
@@ -1289,6 +1460,13 @@ static int lr11xx_zc_cad_rx_arm(const struct device *dev)
 {
 	struct lr11xx_data *data = dev->data;
 
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	int ret = ztc_lr_cad_rx(&data->dual, &data->acquired);  /* ZTC */
+
+	if (ret < 0) {
+		return ret;
+	}
+#endif
 	data->in_standby = false;
 	return lr11xx_status(lr11xx_radio_set_rx_with_timeout_in_rtc_step(
 		&data->hal_ctx, lr11xx_cad_rx_timeout_steps(data)));
@@ -1671,6 +1849,12 @@ static int lr11xx_lora_init(const struct device *dev)
 			   K_PRIO_COOP(7),
 			   &(const struct k_work_queue_config){ .name = "lr11xx_dio1" });
 	data->common.irq_workq = &data->dio1_wq;
+#ifdef CONFIG_ZEPHTACORE_MESHTASTIC
+	data->dual.dev = dev;
+	data->dual.write = lr11xx_write_sync;
+	data->dual.recover = lr11xx_recover;
+	k_work_init_delayable(&data->dual.work, ztc_lr_work);
+#endif
 
 	/* Wedge-recovery watchdog on its own queue (see handler).  Same priority
 	 * as DIO1 so it never preempts RX; its confirm poll yields every 2 ms. */

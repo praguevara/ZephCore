@@ -13,6 +13,15 @@ window.ZephtacoreSerial = (function () {
   let muted = false;
   let commandHistory = [];
   let historyIdx = -1;
+  let noReplyTimer = null;
+  const NO_REPLY_WARNING_MS = 3000;
+
+  function clearNoReplyTimer() {
+    if (noReplyTimer !== null) {
+      clearTimeout(noReplyTimer);
+      noReplyTimer = null;
+    }
+  }
 
   const terminalBody = () => document.getElementById("terminalBody");
   const terminalInput = () => document.getElementById("terminalInput");
@@ -41,6 +50,11 @@ window.ZephtacoreSerial = (function () {
     try {
       port = given || (await navigator.serial.requestPort());
       await port.open({ baudRate: 115200 });
+      if (typeof port.setSignals === "function") {
+        await port.setSignals({ dataTerminalReady: true }).catch((err) => {
+          console.warn("Could not assert DTR:", err);
+        });
+      }
 
       isConnected = true;
       updateUIState(true);
@@ -67,6 +81,7 @@ window.ZephtacoreSerial = (function () {
 
   async function disconnect() {
     if (!port) return;
+    clearNoReplyTimer();
     try {
       if (reader) {
         await reader.cancel();
@@ -90,6 +105,7 @@ window.ZephtacoreSerial = (function () {
 
   // The board was unplugged: drop the dead streams and show the port as closed.
   function handleLost() {
+    clearNoReplyTimer();
     reader = null;
     writer = null;
     port = null;
@@ -109,6 +125,7 @@ window.ZephtacoreSerial = (function () {
         const { value, done } = await streamReader.read();
         if (done) break;
         if (value) {
+          clearNoReplyTimer();
           if (!muted) logToTerminal(value, "rx");
           rxListeners.forEach((fn) => fn(value));
         }
@@ -138,7 +155,7 @@ window.ZephtacoreSerial = (function () {
   }
 
   // A command typed or composed here: trimmed, never empty, kept in the history.
-  async function sendCommand(cmd) {
+  async function sendCommand(cmd, { watchSilence = true, noReplyMs = NO_REPLY_WARNING_MS } = {}) {
     const cleanCmd = cmd.trim();
     if (!cleanCmd || !(await writeLine(cleanCmd))) return false;
 
@@ -146,6 +163,25 @@ window.ZephtacoreSerial = (function () {
       commandHistory.push(cleanCmd);
     }
     historyIdx = commandHistory.length;
+    clearNoReplyTimer();
+    const resetsNode = cleanCmd === "reboot" || cleanCmd === "poweroff" || cleanCmd === "shutdown";
+    if (watchSilence && !resetsNode) {
+      noReplyTimer = setTimeout(() => {
+        noReplyTimer = null;
+        if (!isConnected) return;
+        logToTerminal(
+          t(
+            "\n[!] Sin respuesta del nodo (ni eco ni error).\n" +
+              "    Puede que la app de MeshCore dejase el USB en modo binario, el cable sea solo de carga o haga falta reconectar.\n" +
+              "    Desenchufa y vuelve a enchufar la placa (o reiníciala), pulsa 'Conectar Puerto Serie' de nuevo y prueba 'zc.info' sin abrir antes MeshCore por USB.\n",
+            "\n[!] No reply from the node (no echo, no error).\n" +
+              "    The MeshCore app may have left USB in binary mode, the cable may be charge-only, or the port needs a reconnect.\n" +
+              "    Unplug and replug (or reboot) the board, reconnect here, and try 'zc.info' without opening MeshCore over USB first.\n"
+          ),
+          "error"
+        );
+      }, noReplyMs);
+    }
     return true;
   }
 
@@ -175,7 +211,11 @@ window.ZephtacoreSerial = (function () {
     if (secret) muted = true;
 
     try {
-      const sent = secret ? writeLine(cmd, secret) : raw ? writeLine(cmd) : sendCommand(cmd);
+      const sent = secret
+        ? writeLine(cmd, secret)
+        : raw
+          ? writeLine(cmd)
+          : sendCommand(cmd, { watchSilence: false });
       if (!(await sent)) return { text: "", timedOut: false, sent: false };
       return { ...(await done), sent: true };
     } finally {

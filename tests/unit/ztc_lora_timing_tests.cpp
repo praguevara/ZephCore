@@ -72,3 +72,11 @@ TEST(lora_duty_window_complete, "ZTC-LORATIME-004", "Every viable window meets 2
         CHECK((uint64_t)2 * w.rx_us + w.sleep_us == (uint64_t)46 * sym);
     }
 }
+
+TEST(lr_dual_duty, "ZTC-LRSYNC-003", "SF7 BW62.5 duty request needs the long preamble to sleep") {
+	auto dual = zc_lora_rx_duty_window(7, 62500, 16, 8, 5, 6500);
+	CHECK(dual.reason == ZC_LORA_RX_DUTY_PREAMBLE_SHORT);
+	auto mc = zc_lora_rx_duty_window(7, 62500, 32, 8, 5, 6500);
+	CHECK(mc.reason == ZC_LORA_RX_DUTY_OK);
+	CHECK(mc.rx_us == 35762 && mc.sleep_us == 22684);
+}
