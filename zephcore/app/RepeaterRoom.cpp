@@ -223,7 +223,13 @@ void RepeaterMesh::roomDropMembers()
 	_bbs_engine.revokeRoomAuth();
 #endif
 	if (!_room_id_loaded) {
-		return;
+		/* Off since boot: its members are only in the file. No identity, no members. */
+		if (!_store || !_store->loadRoomIdentity(_room_id) ||
+		    !vroom::isValidSecondaryHash(self_id.pub_key, _room_id.pub_key)) {
+			return;
+		}
+		_room_id_loaded = true;
+		roomLoadAcl();
 	}
 	bool dirty = false;
 	for (int i = _room_acl.getNumClients() - 1; i >= 0; i--) {
