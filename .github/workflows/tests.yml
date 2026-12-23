@@ -69,11 +69,26 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'relay' || inputs.suite == 'mt-official' || inputs.suite == 'zcommands' || inputs.suite == 'bbs' || inputs.suite == 'bbs-multi')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      relay: ${{ steps.plan.outputs.relay }}
+      mt-official: ${{ steps.plan.outputs.mt-official }}
+      bbs: ${{ steps.plan.outputs.bbs }}
+      bbs-multi: ${{ steps.plan.outputs.bbs-multi }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Plan MeshBench shards
+        id: plan
+        env:
+          SUITE: ${{ inputs.suite }}
+          CASES: ${{ inputs.cases }}
+          SOAK: ${{ inputs.soak }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          python -m pip install pytest==8.4.2
+          python tests/meshbench/ci_matrix.py >> "$GITHUB_OUTPUT"
       - run: python -m pip install -r requirements.txt
       - uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a
         with:
@@ -123,7 +138,9 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.relay) }}
         attempt: ${{ fromJSON(inputs.repeats == true && '[1,2,3,4,5,6,7,8,9,10]' || '[1]') }}
     steps:
       - uses: actions/checkout@v6
@@ -140,7 +157,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run relay and companion tests
         env:
-          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_CASES: ${{ matrix.shard.cases }}
           ZTC_SOAK: ${{ inputs.soak == true }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
@@ -173,7 +190,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: meshbench-results${{ inputs.repeats == true && format('-{0}', matrix.attempt) || '' }}
+          name: meshbench-results-${{ matrix.shard.name }}${{ inputs.repeats == true && format('-{0}', matrix.attempt) || '' }}
           path: |
             ${{ runner.temp }}/meshbench/report.xml
             ${{ runner.temp }}/meshbench/collected.txt
@@ -213,6 +230,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'mt-official')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.mt-official) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -228,7 +250,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run official Meshtastic tests
         env:
-          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_CASES: ${{ matrix.shard.cases }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_UF2: ${{ github.workspace }}/firmware/repeater.uf2
           ZTC_MT_OFFICIAL_UF2: ${{ runner.temp }}/meshbench/mt-official.uf2
@@ -250,7 +272,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: meshbench-mt-official-results
+          name: meshbench-mt-official-results-${{ matrix.shard.name }}
           path: |
             ${{ runner.temp }}/meshbench/report.xml
             ${{ runner.temp }}/meshbench/collected.txt
@@ -348,6 +370,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'bbs')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.bbs) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -367,7 +394,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run BBS tests
         env:
-          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_CASES: ${{ matrix.shard.cases }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
           ZTC_BBS_LITE_UF2: ${{ github.workspace }}/firmware/bbs-lite.uf2
@@ -375,9 +402,9 @@ jobs:
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
           mkdir -p "$ZTC_LAB"
-          python -m pytest --collect-only -q tests/meshbench/test_bbs.py -k 'not (bbs_sync_window_32 or bbs_sync_chain_3nodes or bbs_sync_route_recovery or bbs_sync_peer_revoke or bbs_sync_mesh_4bbs)' > "$ZTC_LAB/collected.txt"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py > "$ZTC_LAB/collected.txt"
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
-          python -m pytest -v tests/meshbench/test_bbs.py -k 'not (bbs_sync_window_32 or bbs_sync_chain_3nodes or bbs_sync_route_recovery or bbs_sync_peer_revoke or bbs_sync_mesh_4bbs)' --junitxml="$ZTC_LAB/report.xml"
+          python -m pytest -v tests/meshbench/test_bbs.py --junitxml="$ZTC_LAB/report.xml"
       - name: MeshBench verdict
         if: always()
         run: |
@@ -389,7 +416,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: meshbench-bbs-results
+          name: meshbench-bbs-results-${{ matrix.shard.name }}
           path: |
             ${{ runner.temp }}/meshbench/report.xml
             ${{ runner.temp }}/meshbench/collected.txt
@@ -402,6 +429,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && ((inputs.suite == 'full' && inputs.cases == '') || inputs.suite == 'bbs-multi')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.meshbench-build.outputs.bbs-multi) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -421,7 +453,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libwayland-egl1 libwayland-cursor0 libxkbcommon-x11-0 libx11-xcb1 libxcursor1
       - name: Run multi-node BBS sync tests
         env:
-          ZTC_CASES: ${{ inputs.cases }}
+          ZTC_CASES: ${{ matrix.shard.cases }}
           ZTC_LAB: ${{ runner.temp }}/meshbench
           ZTC_BBS_UF2: ${{ github.workspace }}/firmware/bbs.uf2
           ZTC_BBS_LITE_UF2: ${{ github.workspace }}/firmware/bbs-lite.uf2
@@ -429,9 +461,9 @@ jobs:
         run: |
           python -m pip install -r tests/meshbench/requirements.txt
           mkdir -p "$ZTC_LAB"
-          python -m pytest --collect-only -q tests/meshbench/test_bbs.py -k 'bbs_sync_chain_3nodes or bbs_sync_route_recovery or bbs_sync_peer_revoke or bbs_sync_mesh_4bbs' > "$ZTC_LAB/collected.txt"
+          python -m pytest --collect-only -q tests/meshbench/test_bbs.py > "$ZTC_LAB/collected.txt"
           bash tests/meshbench/prepare.sh "$ZTC_LAB"
-          python -m pytest -v tests/meshbench/test_bbs.py -k 'bbs_sync_chain_3nodes or bbs_sync_route_recovery or bbs_sync_peer_revoke or bbs_sync_mesh_4bbs' --junitxml="$ZTC_LAB/report.xml"
+          python -m pytest -v tests/meshbench/test_bbs.py --junitxml="$ZTC_LAB/report.xml"
       - name: MeshBench verdict
         if: always()
         run: |
@@ -443,7 +475,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: meshbench-bbs-multi-results
+          name: meshbench-bbs-multi-results-${{ matrix.shard.name }}
           path: |
             ${{ runner.temp }}/meshbench/report.xml
             ${{ runner.temp }}/meshbench/collected.txt

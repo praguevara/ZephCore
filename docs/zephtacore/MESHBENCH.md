@@ -585,3 +585,12 @@ Groups are host, relay, mt-official, zcommands, bbs, bbs-multi, bbs-window
 and esp32s3. Manual runs default to full for compatibility with the nightly
 dispatch. The separate repeats option runs the selected relay inventory ten
 times. PR and push triggers retain host coverage. Physical tests stay local.
+
+Relay shards separate controls, references, policy, chains, routes, USB and
+optional soak. Each official Meshtastic scenario and each BBS sync scenario
+has its own job. Keep the four local BBS checks together. The matrix planner
+collects pytest IDs before the shared build and limits concurrency to four
+per matrix. Ten-attempt mode keeps one complete inventory per attempt.
+Use Actions “Re-run failed jobs” to reuse the successful builds and rerun
+only failed shards on that SHA. For a changed commit dispatch the affected
+cases. Each shard uploads a separate result bundle.
