@@ -6,7 +6,7 @@
 #include "RescueCopy.h"
 #include "IdentityFile.h"
 #include "PrefsFile.h"
-#include "ZephyrFsFormat.h"
+#include "SettingsStore.h"
 
 #include <RegionMap.h>
 #include <ZephyrFS.h>
@@ -77,16 +77,9 @@ struct IdentityBytes {
 
 void RescueStore::begin()
 {
-	int rc = settings_subsys_init();
-
-	if (rc != 0) {
-		LOG_WRN("settings backend failed (%d) - erasing its region", rc);
-		zephcore_fs_erase_settings();
-		rc = settings_subsys_init();
-	}
-	_ready = rc == 0;
+	_ready = zephcore_settings_open() == 0;
 	if (!_ready) {
-		LOG_ERR("settings backend unavailable (%d) - no rescue copy", rc);
+		LOG_ERR("no rescue copy");
 	}
 }
 

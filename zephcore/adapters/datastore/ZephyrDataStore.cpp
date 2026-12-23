@@ -13,6 +13,7 @@
 #include "IdentityFile.h"
 #include "PrefsFile.h"
 #include "ContactChunks.h"   /* ZTC */
+#include "SettingsStore.h"   /* ZTC */
 #include <PrefsCodec.h>
 #include <AdvertDataHelpers.h>   // ADV_TYPE_NONE (transient/anon contacts)
 #include <zephyr/fs/fs.h>
@@ -343,16 +344,17 @@ bool ZephyrDataStore::hasOldSettingsFile() const
 void ZephyrDataStore::adoptVolume()
 {
 	/* ZTC: a new role does not own the other roles’ files. */
-	if (hasInitMarker()) {
-		return;
+	if (!hasInitMarker()) {
+		if (hasPrefs() && !prefsRadioImplausible() && hasOldSettingsFile()) {
+			LOG_WRN("Pre-NVS ZephCore upgrade (found /lfs/settings) - erasing NVS");
+			formatNVSOnly();
+		}
+		writeInitMarker();
 	}
-	if (hasPrefs() && !prefsRadioImplausible() && hasOldSettingsFile()) {
-		LOG_WRN("Pre-NVS ZephCore upgrade (found /lfs/settings) - erasing NVS");
-		formatNVSOnly();
-	} else {
-		LOG_INF("ZephCore upgrade with valid NVS - skipping format, bonds preserved");
-	}
-	writeInitMarker();
+#if IS_ENABLED(CONFIG_SETTINGS_NVS)
+	/* ZTC: on every boot, after any erase: bt_enable() needs the region to start. */
+	zephcore_settings_open();
+#endif
 }
 
 /* ── Identity ──────────────────────────────────────────────────────── */

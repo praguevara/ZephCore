@@ -35,8 +35,8 @@ holds no bonds. A new partition would move this fork away from upstream's flash 
   into RAM from the copy; regions are not.
 - The first-boot format keeps the settings NVS when it holds a valid item, or when reading it failed. The triggers of
   that format do not change. `erase` and the formatter tool still clear everything.
-- A settings backend that fails to start on a server role is erased once and started again: the region may hold
-  another firmware's bytes.
+- A settings backend that fails to start, on any role that keeps it in NVS, is erased once and started again: the
+  region may hold another firmware's bytes, and a companion's Bluetooth does not start without it.
 
 This amends the rule that settings persist in `prefs.json` only: the copy is a mirror of it, never a second source
 while the file loads.
