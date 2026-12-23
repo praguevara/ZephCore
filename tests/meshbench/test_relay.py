@@ -426,9 +426,9 @@ def run_mesh(wb, nodes, images, case, zephyr, out, record):
 	else:
 		for line in ("set repeat on", "region allowf *", "region save"):
 			command("Relay", line, "-> OK")
-	if case == "collision_recovery":
-		# All official nodes start with a local advert under their pre-provisioning name.
-		pending = {"Alice", "Alice2", "Bob"}
+	if zephyr:
+		# Official peers start with a local advert under their pre-provisioning name.
+		pending = set(booting)
 		deadline = time.monotonic() + 240
 		while pending:
 			now = wb.sim.state().now_ms
