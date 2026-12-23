@@ -62,6 +62,7 @@ Every upstream-owned file modified by ZephtaCore is listed here with its reason.
 | `zephcore/Kconfig` | `rsource "Kconfig.zephtacore"`, `ZEPHCORE_MAX_UNSYNCED_POSTS` virtual room dep, PSRAM WiFi heap and net buffers for `ZEPHCORE_REPEATER_BBS_FEEDS` (choice default ahead of `Kconfig.zephyr`) | `zephcore/Kconfig.zephtacore` |
 | `tests/CMakeLists.txt` | `include(CMakeLists.ztc.cmake)` | `tests/CMakeLists.ztc.cmake` |
 | `zephcore/patches/zephyr/0003-lora-sx126x-native.patch` | Per-direction sync words & TX preamble in `sx126x.{h,c}`; bounded BUSY recovery in `sx126x_hal_common.c`; DIO1 read again after each interrupt pass in `sx126x_hal.c` | `LoRaRadio.{h,cpp}`, `ztc_sx_hal_tests.cpp` |
+| `zephcore/patches/zephyr/0021-lora-radio-hooks.patch` | `lora_radio_rx_survives()`: a failed interrupt read restarts an async reception | `ztc_sx_hal_tests.cpp` (`ZTC-SXHAL-005`) |
 | `zephcore/patches/zephyr-new/drivers/lora/native/common/lora_radio_zc.{h,c}` | `lora_radio_zc_abort_tx()` (`RADIO-1`) | Upstream PR candidate |
 | `zephcore/patches/zephyr-new/drivers/lora/native/sx126x/sx126x_zc.c` & `sx126x_ext.h` | `sx126x_abort_tx()`, `sx126x_set_sync_words()`, `sx126x_set_tx_preamble_len()` | `LoRaRadio.{h,cpp}` |
 | `zephcore/patches/zephyr-new/include/zephyr/drivers/lora/ztc_lr_duty.h` | LR11xx split preambles, D5 timing, bounded acquisition and deferred floor survey | LoRaRadio, LR11xx driver and HAL, ZTC-LRSYNC-004/005 |
@@ -120,6 +121,7 @@ Generic improvements currently carried in ZephtaCore that do not depend on Mesht
 
 - **LR11xx IRQ acknowledgement** Preserve terminal events raised after the snapshot with the existing selective clear helper. See [forced IRQ race](lr-rx/STABILITY.md).
 - **SX126x late interrupt** `sx126x_hal_dio1_irq_enable()` runs the interrupt work again while DIO1 is still high, as the LR11xx and LR20xx do: an event between GetIrqStatus and ClearIrqStatus leaves no edge (`ZTC-SXHAL-003`). Also for Zephyr. Missing in `origin/dev` on 2026-12-23.
+- **Reception after a bus error** `lora_radio_rx_survives()` (`lora_radio.c`, all native radios): one failed read or clear of the interrupt status put the chip to sleep and dropped the callback, and nobody listened until the next transmit (`ZTC-SXHAL-005`). Missing in `origin/dev` on 2026-12-23.
 - **SX126x BUSY recovery** `sx126x_hal_wait_busy()` and `sx126x_hal_wakeup()` called each other without end while BUSY stayed high; the recovery now sends one wake edge and returns `-ETIMEDOUT` (`ZTC-SXHAL-001`). Also in `origin/dev` on 2026-12-23.
 - **LR11xx TX setup** Propagate SDK errors before SetTx, including packet RAM and IRQ setup. See [TX experiments](lr-rx/TX.md).
 

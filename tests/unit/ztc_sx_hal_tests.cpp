@@ -153,3 +153,43 @@ TEST(sx_dio1_stuck, "ZTC-SXHAL-004", "A DIO1 that never falls or cannot be read 
 	dio1::run(&dev, &passes);
 	CHECK(passes == 1);
 }
+
+namespace rx_error {
+enum lora_radio_op {
+	LORA_RADIO_OP_NONE, LORA_RADIO_OP_TX, LORA_RADIO_OP_CAD, LORA_RADIO_OP_CW,
+	LORA_RADIO_OP_RX, LORA_RADIO_OP_RX_DUTY_CYCLE,
+};
+struct device;
+struct lora_radio_ops { int (*stop)(const device *dev, lora_radio_op op); };
+struct lora_radio_config { const lora_radio_ops *ops; };
+struct lora_radio_data { lora_radio_op op; void (*rx_cb)(); };
+struct device { const lora_radio_config *config; lora_radio_data *data; };
+
+std::vector<int> calls;   // the operation stopped, then -1 for the restart
+int stop(const device *, lora_radio_op op) { calls.push_back(op); return 0; }
+void lora_radio_rx_restart(const device *) { calls.push_back(-1); }
+#include "ztc_lora_rx_survives.inc"
+} // namespace rx_error
+
+TEST(lora_rx_survives_bus_error, "ZTC-SXHAL-005", "A failed interrupt read restarts an async reception and nothing else") {
+	using namespace rx_error;
+	const lora_radio_ops ops{rx_error::stop};
+	const lora_radio_config config{&ops};
+	lora_radio_data data{};
+	const rx_error::device dev{&config, &data};
+
+	for (lora_radio_op op : {LORA_RADIO_OP_RX, LORA_RADIO_OP_RX_DUTY_CYCLE}) {
+		calls.clear();
+		data = {op, [] {}};
+		CHECK(lora_radio_rx_survives(&dev) && calls == std::vector<int>({op, -1}));
+		CHECK(data.op == op && data.rx_cb != nullptr);
+		// A blocked caller is told of the error instead
+		data.rx_cb = nullptr;
+		CHECK(!lora_radio_rx_survives(&dev) && calls.size() == 2);
+	}
+	calls.clear();
+	for (lora_radio_op op : {LORA_RADIO_OP_NONE, LORA_RADIO_OP_TX, LORA_RADIO_OP_CAD, LORA_RADIO_OP_CW}) {
+		data = {op, [] {}};
+		CHECK(!lora_radio_rx_survives(&dev) && calls.empty());
+	}
+}
