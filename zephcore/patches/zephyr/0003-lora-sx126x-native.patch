@@ -1740,10 +1740,43 @@ index dfe0dd8a9..335c0e26f 100644
 +
  #endif /* ZEPHYR_DRIVERS_LORA_SX126X_SX126X_INTERNAL_H_ */
 diff --git a/drivers/lora/native/sx126x/sx126x_hal.c b/drivers/lora/native/sx126x/sx126x_hal.c
-index 22f825988..c60c9ccbd 100644
+index 22f825988..dc69d4c68 100644
 --- a/drivers/lora/native/sx126x/sx126x_hal.c
 +++ b/drivers/lora/native/sx126x/sx126x_hal.c
-@@ -183,6 +183,14 @@ int sx126x_hal_init(const struct device *dev)
+@@ -19,6 +19,9 @@ LOG_MODULE_REGISTER(sx126x_hal, CONFIG_LORA_LOG_LEVEL);
+ #define SX126X_BUSY_DEFAULT_TIMEOUT 1000
+ #define SX126X_FREQ_400MHZ         400000000
+ 
++/* ZTC: interrupt passes in a row that may leave DIO1 high, as on the LR11xx */
++#define SX126X_DIO1_HIGH_PASSES_MAX 5
++
+ static inline struct sx126x_hal_data *get_hal_data(const struct device *dev)
+ {
+ 	struct sx126x_data *data = dev->data;
+@@ -103,8 +106,20 @@ int sx126x_hal_set_dio1_callback(const struct device *dev,
+ 
+ void sx126x_hal_dio1_irq_enable(const struct device *dev)
+ {
+-	/* GPIO interrupts auto re-arm after being serviced, no action needed */
+-	ARG_UNUSED(dev);
++	const struct sx126x_hal_config *config = dev->config;
++	struct sx126x_hal_data *data = get_hal_data(dev);
++
++	/* ZTC: DIO1 still high after a pass is an event raised meanwhile. The
++	 * pin interrupts on the edge, which is gone, so run the pass again; a
++	 * line that never falls is not asked forever. */
++	if (gpio_pin_get_dt(&config->dio1) <= 0) {
++		data->dio1_high_passes = 0;
++	} else if (data->dio1_high_passes < SX126X_DIO1_HIGH_PASSES_MAX) {
++		data->dio1_high_passes++;
++		lora_radio_irq(dev);
++	} else {
++		LOG_ERR("DIO1 stuck high");
++	}
+ }
+ 
+ int sx126x_hal_init(const struct device *dev)
+@@ -183,6 +198,14 @@ int sx126x_hal_init(const struct device *dev)
  		return ret;
  	}
  
@@ -1758,7 +1791,7 @@ index 22f825988..c60c9ccbd 100644
  	LOG_DBG("HAL initialized");
  	return 0;
  }
-@@ -236,15 +244,54 @@ int sx126x_hal_configure_tx_params(const struct device *dev, int8_t power,
+@@ -236,15 +259,54 @@ int sx126x_hal_configure_tx_params(const struct device *dev, int8_t power,
  			return ret;
  		}
  
@@ -1818,7 +1851,7 @@ index 22f825988..c60c9ccbd 100644
  
  	uint8_t buf[2] = { (uint8_t)tx_power, ramp_time };
 diff --git a/drivers/lora/native/sx126x/sx126x_hal.h b/drivers/lora/native/sx126x/sx126x_hal.h
-index 64a2a5834..bdf8645e0 100644
+index 64a2a5834..306f79daf 100644
 --- a/drivers/lora/native/sx126x/sx126x_hal.h
 +++ b/drivers/lora/native/sx126x/sx126x_hal.h
 @@ -44,6 +44,10 @@ struct sx126x_hal_config {
@@ -1832,7 +1865,7 @@ index 64a2a5834..bdf8645e0 100644
  	uint16_t tcxo_startup_delay_ms;
  	uint8_t dio3_tcxo_voltage;
  	bool dio2_tx_enable;
-@@ -51,6 +55,7 @@ struct sx126x_hal_config {
+@@ -51,12 +55,14 @@ struct sx126x_hal_config {
  	bool rx_boosted;
  	bool regulator_ldo;
  	bool force_ldro;
@@ -1840,6 +1873,13 @@ index 64a2a5834..bdf8645e0 100644
  };
  
  struct sx126x_hal_data {
+ 	struct gpio_callback dio1_cb;
+ 	void (*dio1_callback)(const struct device *dev);
+ 	const struct device *dev;
++	uint8_t dio1_high_passes;	/* ZTC: in a row, see sx126x_hal_dio1_irq_enable() */
+ };
+ 
+ int sx126x_hal_init(const struct device *dev);
 diff --git a/drivers/lora/native/sx126x/sx126x_hal_common.c b/drivers/lora/native/sx126x/sx126x_hal_common.c
 index 19c715941..82775b705 100644
 --- a/drivers/lora/native/sx126x/sx126x_hal_common.c
