@@ -601,3 +601,10 @@ List available IDs locally with `python -m pytest --collect-only -q tests/meshbe
 Use the name inside square brackets, e.g. `interop` selects only the direct
 case. For an existing run, `gh run rerun RUN_ID -R xejarque/ZephtaCore --failed`
 reuses the original commit. A fresh dispatch builds the selected ref again.
+
+[Run 51319967753](https://github.com/xejarque/ZephtaCore/actions/runs/51319967753)
+logged mutual NodeInfo before ping. Discovery is counted from region provisioning,
+including messages received before the host reconnects. In dual_protocol Alice's
+queued advert went on air at 88660 ms and overlapped MtB at 88920 ms. Start the
+Meshtastic send when the shared relay receives Alice's frame, before requiring
+delivery to Bob. Both protocols must still reach their destinations.
