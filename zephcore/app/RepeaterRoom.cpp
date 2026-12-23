@@ -7,6 +7,7 @@
  */
 
 #include "RepeaterMesh.h"
+#include <helpers/bbs/BbsText.h>
 
 #include <Serial.h>
 #include <adapters/gps/ZephyrGPSManager.h>
@@ -216,6 +217,9 @@ void RepeaterMesh::roomScheduleStaggeredAdvert(bool flood)
 
 void RepeaterMesh::roomOnAccessChanged()
 {
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+	_bbs_engine.revokeRoomAuth();
+#endif
 	if (!_room_id_loaded) {
 		return;
 	}
@@ -1036,6 +1040,9 @@ bool RepeaterMesh::roomHandleCommand(uint32_t sender_timestamp, const char *comm
 			snprintf(reply, cap, "Error: failed to save prefs");
 			return true;
 		}
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+		_bbs_engine.revokeRoomAuth();  /* /room pass was given for the old one */
+#endif
 		snprintf(reply, cap, _prefs.vroom.password[0] ? "OK - room password set"
 							     : "OK - room password cleared");
 		return true;
@@ -1116,6 +1123,9 @@ bool RepeaterMesh::roomCheckBbsAccess(const uint8_t *pub, bool session_authed, b
 	if (_prefs.vroom.access == vroom::ACCESS_READ_ONLY) {
 		return !write || session_authed || (c && vroom::canPost(c->permissions));
 	}
+	if (write) {
+		return session_authed || (c && vroom::canPost(c->permissions));
+	}
 	return session_authed || (c && (c->permissions & PERM_ACL_ROLE_MASK) != PERM_ACL_GUEST);
 }
 
@@ -1178,8 +1188,8 @@ int RepeaterMesh::roomCopyPosts(uint32_t since_ts, int page, int per_page,
 			}
 		}
 	}
-	int start = (since_ts > 0) ? 0 : ((page > 1 ? page - 1 : 0) * per_page);
-	if (start >= count) {
+	int start = 0;
+	if (!bbs::pageStart(since_ts > 0 ? 1 : page, per_page, count, start)) {
 		return 0;
 	}
 	int got = 0;

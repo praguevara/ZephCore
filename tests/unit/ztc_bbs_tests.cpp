@@ -4299,7 +4299,8 @@ public:
 		if (since_ts == 0) {
 			std::reverse(filtered.begin(), filtered.end());
 		}
-		int start = (since_ts > 0) ? 0 : ((page > 1 ? page - 1 : 0) * per_page);
+		int start = 0;
+		if (!bbs::pageStart(since_ts > 0 ? 1 : page, per_page, (int)filtered.size(), start)) return 0;
 		int got = 0;
 		for (int i = start; i < (int)filtered.size() && got < per_page; ++i) {
 			out[got++] = filtered[i];
@@ -4324,7 +4325,8 @@ public:
 	int listKnownRooms(int page, int per_page, bbs::RoomDirEntry* out,
 			   int& total_out) const override {
 		total_out = (int)known_rooms.size();
-		int start = (page > 1 ? page - 1 : 0) * per_page;
+		int start = 0;
+		if (!bbs::pageStart(page, per_page, (int)known_rooms.size(), start)) return 0;
 		int got = 0;
 		for (int i = start; i < (int)known_rooms.size() && got < per_page; ++i) {
 			out[got++] = known_rooms[i];
@@ -4490,6 +4492,61 @@ TEST(bbs_room_b1_protocol, "ZTC-BBS-ROOM-003",
 
 	eng.handleMessage(alice, "alice", 135, "@B1:LIST:8:rooms:1", snap, false, reply, sizeof(reply), nev);
 	CHECK(std::string(reply).find("L:aaaaaaaaaaaa:TestNode Room:0:0|R:777777777777:Peak Room:") != std::string::npos);
+}
+
+TEST(bbs_room_page_bounds, "ZTC-BBS-ROOM-004",
+     "A page number from the network never indexes outside the list, and a page never drops an item") {
+	int start = -1;
+	CHECK(!bbs::pageStart(INT32_MAX, 2, 3, start));
+	CHECK(!bbs::pageStart(1073741825, 4, 3, start));
+	CHECK(!bbs::pageStart(3, 2, 3, start));
+	CHECK(bbs::pageStart(2, 2, 3, start) && start == 2);
+	CHECK(bbs::pageStart(-1, 2, 3, start) && start == 0);
+
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	bbs::Config cfg;
+	bbs::init(cfg);
+	cfg.default_lang = bbs::LANG_EN;
+	bbs::BbsEngine eng;
+	eng.begin(&store, &cfg);
+	FakeRoomBridge bridge;
+	for (int i = 0; i < 2; i++) {
+		bbs::RoomPostView v{};
+		v.timestamp = 4000000000u + (uint32_t)i;
+		memset(v.author_name, 'a' + i, bbs::HANDLE_MAX);
+		memset(v.text, 'x', 60);
+		bridge.posts.push_back(v);
+		bbs::RoomDirEntry dir{};
+		memset(dir.pubkey, 0x70 + i, sizeof(dir.pubkey));
+		memset(dir.name, 'n', bbs::ROOM_NAME_MAX);
+		dir.last_heard = 1;
+		dir.hops = 63;
+		bridge.known_rooms.push_back(dir);
+	}
+	eng.setRoomBridge(&bridge);
+
+	uint8_t alice[bbs::PUBKEY_LEN]{};
+	memset(alice, 0x51, sizeof(alice));
+	bbs::NodeSnapshot snap{};
+	snap.clear();
+	char reply[bbs::MAX_REPLY_BYTES + 1]{};
+	bbs::NotifyEvent nev{};
+
+	eng.handleMessage(alice, "alice", 4000000, "@B1:ROOM_READ:1:1", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'a') + ":x") != std::string::npos);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'b') + ":x") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 4000010, "/room", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'a') + ": x") != std::string::npos);
+	CHECK(std::string(reply).find(std::string(bbs::HANDLE_MAX, 'b') + ": x") != std::string::npos);
+
+	eng.handleMessage(alice, "alice", 4000020, "@B1:LIST:2:rooms:4294967295", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply).find("@B1:OK:2:2/2:R:717171717171:") == 0);
+
+	eng.handleMessage(alice, "alice", 4000030, "@B1:ROOM_READ:3:4294967295", snap, false, reply, sizeof(reply), nev);
+	CHECK(std::string(reply) == "@B1:OK:3:65535/1:");
 }
 
 TEST(bbs_modem_room_tunnel, "ZTC-BBS-MODEM-ROOM-001",
