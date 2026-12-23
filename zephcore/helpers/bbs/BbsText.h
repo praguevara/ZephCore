@@ -89,6 +89,19 @@ inline size_t copyValueField(const char* in, char* out, size_t cap)
 	return n;
 }
 
+/* Index of the first item of a 1-based page; false when the page is past the end.
+ * Pages come from the network, so the product is never formed out of range. */
+inline bool pageStart(int page, int per_page, int count, int& start)
+{
+	start = 0;
+	if (per_page <= 0 || count <= 0) return false;
+	if (page > 1) {
+		if (page - 1 > (count - 1) / per_page) return false;
+		start = (page - 1) * per_page;
+	}
+	return true;
+}
+
 /* Appends an item snprintf wrote into a buffer of item_cap: whole, or not at all when
  * it was cut or does not fit in out. */
 inline void appendItem(char* out, size_t cap, size_t& used, const char* item, int len, size_t item_cap)

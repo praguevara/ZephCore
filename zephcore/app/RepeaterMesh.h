@@ -305,6 +305,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
   mesh::Packet* roomCreateSelfAdvert();
   void roomSendSelfAdvert(int delay_millis, bool flood);
   void roomScheduleStaggeredAdvert(bool flood);
+  void roomDropMembers();
   void roomOnAccessChanged();
   void roomAddPost(const mesh::Identity& author, const char* postData);
   void roomPushPostToClient(ClientInfo* client, RoomPostInfo& post);

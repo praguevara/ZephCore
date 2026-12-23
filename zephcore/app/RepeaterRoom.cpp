@@ -7,6 +7,7 @@
  */
 
 #include "RepeaterMesh.h"
+#include <helpers/bbs/BbsText.h>
 
 #include <Serial.h>
 #include <adapters/gps/ZephyrGPSManager.h>
@@ -214,12 +215,16 @@ void RepeaterMesh::roomScheduleStaggeredAdvert(bool flood)
 	}
 }
 
-void RepeaterMesh::roomOnAccessChanged()
+/* Ends what the room's password or access gave: every /room pass, and the logins.
+ * Private removes every non-admin client; read-only turns read-write into guest. */
+void RepeaterMesh::roomDropMembers()
 {
+#if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
+	_bbs_engine.revokeRoomAuth();
+#endif
 	if (!_room_id_loaded) {
 		return;
 	}
-	/* Private removes every non-admin client; read-only turns read-write into guest. */
 	bool dirty = false;
 	for (int i = _room_acl.getNumClients() - 1; i >= 0; i--) {
 		ClientInfo *c = _room_acl.getClientByIdx(i);
@@ -241,7 +246,12 @@ void RepeaterMesh::roomOnAccessChanged()
 	if (dirty) {
 		roomSaveAcl();
 	}
-	if (_prefs.vroom.enabled) {
+}
+
+void RepeaterMesh::roomOnAccessChanged()
+{
+	roomDropMembers();
+	if (_room_id_loaded && _prefs.vroom.enabled) {
 		roomSendSelfAdvert(2000, true);
 	}
 }
@@ -638,7 +648,13 @@ void RepeaterMesh::onSecondaryPeerDataRecv(mesh::Packet *packet, uint8_t type, i
 
 		if (flags == TXT_TYPE_CLI_DATA || flags == TXT_TYPE_CLI_COMMAND) {
 			if (client->isAdmin() && !is_retry) {
+				/* The command can drop members, which shifts the table. */
+				const mesh::Identity sender = client->id;
 				handleCommand(sender_timestamp, (char *)&data[5], (char *)&temp[5]);
+				client = _room_acl.getClient(sender.pub_key, PUB_KEY_SIZE);
+				if (client == nullptr) {
+					return;
+				}
 				temp[4] = (TXT_TYPE_CLI_DATA << 2);
 			} else {
 				temp[5] = 0;
@@ -1008,8 +1024,10 @@ bool RepeaterMesh::roomHandleCommand(uint32_t sender_timestamp, const char *comm
 			snprintf(reply, cap, "Error: expected open|readonly|private");
 			return true;
 		}
+		const uint8_t previous = _prefs.vroom.access;
 		_prefs.vroom.access = mode;
 		if (!savePrefs()) {
+			_prefs.vroom.access = previous;
 			snprintf(reply, cap, "Error: failed to save prefs");
 			return true;
 		}
@@ -1023,6 +1041,8 @@ bool RepeaterMesh::roomHandleCommand(uint32_t sender_timestamp, const char *comm
 			snprintf(reply, cap, "Error: expected password or clear");
 			return true;
 		}
+		char previous[sizeof(_prefs.vroom.password)];
+		memcpy(previous, _prefs.vroom.password, sizeof(previous));
 		if (strcmp(val, "clear") == 0) {
 			_prefs.vroom.password[0] = '\0';
 		} else if (strlen(val) >= sizeof(_prefs.vroom.password)) {
@@ -1033,8 +1053,12 @@ bool RepeaterMesh::roomHandleCommand(uint32_t sender_timestamp, const char *comm
 			StrHelper::strncpy(_prefs.vroom.password, val, sizeof(_prefs.vroom.password));
 		}
 		if (!savePrefs()) {
+			memcpy(_prefs.vroom.password, previous, sizeof(previous));
 			snprintf(reply, cap, "Error: failed to save prefs");
 			return true;
+		}
+		if (strcmp(previous, _prefs.vroom.password) != 0) {
+			roomDropMembers();
 		}
 		snprintf(reply, cap, _prefs.vroom.password[0] ? "OK - room password set"
 							     : "OK - room password cleared");
@@ -1116,6 +1140,9 @@ bool RepeaterMesh::roomCheckBbsAccess(const uint8_t *pub, bool session_authed, b
 	if (_prefs.vroom.access == vroom::ACCESS_READ_ONLY) {
 		return !write || session_authed || (c && vroom::canPost(c->permissions));
 	}
+	if (write) {
+		return session_authed || (c && vroom::canPost(c->permissions));
+	}
 	return session_authed || (c && (c->permissions & PERM_ACL_ROLE_MASK) != PERM_ACL_GUEST);
 }
 
@@ -1178,8 +1205,8 @@ int RepeaterMesh::roomCopyPosts(uint32_t since_ts, int page, int per_page,
 			}
 		}
 	}
-	int start = (since_ts > 0) ? 0 : ((page > 1 ? page - 1 : 0) * per_page);
-	if (start >= count) {
+	int start = 0;
+	if (!bbs::pageStart(since_ts > 0 ? 1 : page, per_page, count, start)) {
 		return 0;
 	}
 	int got = 0;

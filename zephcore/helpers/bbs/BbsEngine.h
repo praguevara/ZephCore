@@ -68,6 +68,8 @@ public:
 	void begin(BbsStore* store, const Config* cfg);
 	void setRoomBridge(RoomBridge* bridge) { _room_bridge = bridge; }
 	void revokeSessions();
+	/* Forgets every /room pass and ROOM_AUTH: the room's password or access changed. */
+	void revokeRoomAuth();
 
 	void handleMessage(const uint8_t* sender_pub, const char* sender_name_hint,
 			   uint32_t now_secs, const char* input, const NodeSnapshot& node,

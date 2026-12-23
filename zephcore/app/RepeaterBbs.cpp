@@ -937,8 +937,8 @@ int RepeaterMesh::bbsListKnownRooms(int page, int per_page, bbs::RoomDirEntry *o
 			}
 		}
 	}
-	int start = (page > 1 ? page - 1 : 0) * per_page;
-	if (start >= count) {
+	int start = 0;
+	if (!bbs::pageStart(page, per_page, count, start)) {
 		return 0;
 	}
 	int got = 0;

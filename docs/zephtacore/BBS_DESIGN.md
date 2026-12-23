@@ -227,7 +227,7 @@ with explicit sequence numbers and pagination cursors so the client can render r
   - `@B1:ROOM_AUTH:<SEQ>:<PASSWORD>` — authenticates against the local Virtual Room password (rate-limited by `_room_login_fail_limiter`); answers `authed=1` or `ROOM_OFF` / `RATE_LIMIT` / `BAD_PASS`.
   - `@B1:ROOM_READ:<SEQ>:<PAGE|s=TS>` — reads local Virtual Room posts (newest-first by page, or chronological ascending since `s=<unix_ts>`) as `<ts>@<author>:<text>` items separated by `|`. Errors: `ROOM_OFF`, `ROOM_AUTH`.
   - `@B1:ROOM_POST:<SEQ>:<TEXT>` — posts directly into the local Virtual Room (`roomAddPost` with the user's real pubkey); answers `ts=<ts>`. Errors: `ROOM_OFF`, `ROOM_AUTH`, `ROOM_RO`, `RATE_LIMIT`, `BAD_TEXT`.
-  - `@B1:LIST:<SEQ>:rooms:<PAGE>` — lists the local Virtual Room (`L`) and up to 16 heard `ADV_TYPE_ROOM` servers (`R`) as `<L|R>:<12hex>:<name>:<age_s>:<hops>`.
+  - `@B1:LIST:<SEQ>:rooms:<PAGE>` — lists the local Virtual Room (`L`) and up to 16 heard `ADV_TYPE_ROOM` servers (`R`) as `<L|R>:<12hex>:<name>:<age_s>:<hops>`, two per page.
 - **Response**: `@B1:<OK|ERR>:<SEQ>:<PAGE>/<TOTAL>:<PAYLOAD>`
 
 ### 4.3 Airtime Etiquette

@@ -204,10 +204,8 @@ bool CompanionMesh::bbsModemTakeSignedMessage(const ContactInfo &contact, mesh::
 	uint8_t frame[MAX_FRAME_SIZE - 1];
 	const size_t len = bbs::encodeSignedMsg(frame, sizeof(frame), contact.id.pub_key,
 						sender_timestamp, sender_prefix, text);
-	if (len) {
-		bbsModemSend(_bbs_owner, frame, len);
-	}
-	return true;
+	/* A post the link cannot take stays in the app's queue: its ACK has advanced the room. */
+	return len && bbsModemSend(_bbs_owner, frame, len);
 }
 
 /* A CLI reply has no tag: the next one from the node the modem commanded is its. */
