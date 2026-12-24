@@ -106,6 +106,14 @@ static void stage(int k)
 	}
 }
 
+/* What `start ota` over WiFi does: flash_img clears the last page and writes the image, then asks for a swap to keep. */
+static void upload(int k)
+{
+	flash_area_erase(&area[1], SLOT_BYTES - PAGE, PAGE);
+	stage(k);
+	check(boot_request_upgrade(BOOT_UPGRADE_PERMANENT) == 0, "the upload was refused", 0);
+}
+
 /* arm() or go_back() with a cut now and then: both are safe to repeat */
 static bool order(int k, unsigned run)
 {
@@ -130,7 +138,7 @@ static bool order(int k, unsigned run)
 
 int main(int c, char **v)
 {
-	unsigned runs = c > 1 ? (unsigned)atoi(v[1]) : 300, trials = 0, reverts = 0, kept_n = 0, backs = 0, cuts = 0, unseen = 0;
+	unsigned runs = c > 1 ? (unsigned)atoi(v[1]) : 300, trials = 0, reverts = 0, kept_n = 0, backs = 0, cuts = 0, unseen = 0, uploads = 0;
 	unsigned long most = 0;
 
 	make_image(0, 200000);
@@ -159,6 +167,15 @@ int main(int c, char **v)
 			do {
 				k = (int)rnd(IMAGES);
 			} while (k == now);
+			if (!back && rnd(6) == 0) {
+				upload(k);
+				check(boot(run, rnd(4)) == k, "the uploaded image does not run", run);
+				check(meshfw_flash_boot_state(NULL) != MESHFW_BOOT_TRIAL, "an upload has no trial", run);
+				check(keep_same(), "the upload touched what the core stores", run);
+				now = k;
+				uploads++;
+				continue;
+			}
 			if (back) {
 				for (int i = 0; i < IMAGES; i++) {
 					k = !memcmp(flash + SLOT_BYTES, img[i], len[i]) ? i : k;
@@ -207,8 +224,8 @@ int main(int c, char **v)
 			check(keep_same(), "what the core stores is damaged", run);
 		}
 	}
-	printf("%u runs: %u trials (%u of them ways back), %u kept, %u undone, up to %u power cuts, %u swapped back before the first start; "
-	       "a swap is %lu writes and erases\n", runs, trials, backs, kept_n, reverts, cuts, unseen, most);
+	printf("%u runs: %u trials (%u of them ways back), %u kept, %u undone, up to %u power cuts, %u swapped back before the first start, "
+	       "%u uploads over WiFi; a swap is %lu writes and erases\n", runs, trials, backs, kept_n, reverts, cuts, unseen, uploads, most);
 	printf("%s\n", failed ? "FAILED" : "PASS");
 	return failed != 0;
 }

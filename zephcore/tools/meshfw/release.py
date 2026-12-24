@@ -39,16 +39,8 @@ PIECES_PER_PAGE = PAGE // CHUNK
 
 MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
 MCUBOOT_STORE_PAGES = 40  # meshfw_mcuboot.c
-MCUBOOT_STAGE_PAGES = 394  # the smallest slot in use (1816 KB, boards with 4 MB) without the rest of its end
-# Address of the first image byte, start and size of RAM, as the patch format takes them: it follows one range of flash
-# addresses and one of RAM. Which one helps most depends on the chip and the build, so all are tried.
-MCUBOOT_RANGES = (
-    (0, 0x20000000, 0x40000),  # none
-    (0x3BFE0000, 0x3FC00000, 0x100000),  # ESP32-S3, C3: constants
-    (0x41FE0000, 0x3FC00000, 0x100000),  # code
-    (0x427E0000, 0x40800000, 0x100000),  # C6: constants
-    (0x41FE0000, 0x40800000, 0x100000),
-)
+MCUBOOT_STAGE_PAGES = 276  # the smallest slot in use (1344 KB, original ESP32) without the rest of its end
+ESP_LOAD_MAGIC = 0xACE637D3
 
 TAG_MAGIC = b"meshfw-image-v1\0"
 TAG = struct.Struct("<16s3I52s")  # struct meshfw_image_tag
@@ -174,14 +166,25 @@ class Build:
         return [n for n in (1, 2) if self.has_key(test_public(n))]
 
 
+def esp_ranges(data):
+    """(address of the first image byte, start and size of RAM) for code and for constants, from the table that tells MCUboot
+    where an ESP32 image wants its parts (struct esp_image_load_header, zephyr/soc/espressif/*/default.ld)."""
+    w = struct.unpack_from("<20I", data, 32)
+    if w[0] != ESP_LOAD_MAGIC:
+        return []
+    ram = w[5] & ~0xFFFFF
+    return sorted({(w[k] - w[k + 1], ram, 0x100000) for k in (14, 17)})
+
+
 def make_patch(old, new):
     if not old.mcuboot:
         return mdz.make(old.img, new.img)[0]
+    # The patch format follows one range of flash addresses and one of RAM. Which one helps most, if any, depends on the build.
     best = None
-    for base, ram, size in MCUBOOT_RANGES:
+    for base, ram, size in [(0, 0x20000000, 0x40000), *esp_ranges(old.data)]:
         try:
             patch, _ = mdz.make(*(mdz.Image(b.data, 0, 0, base, ram, size) for b in (old, new)))
-        except AssertionError:  # a range that does not suit this chip
+        except AssertionError:  # made for Thumb code: other code can give it numbers it has no room for
             continue
         if best is None or len(patch) < len(best):
             best = patch
