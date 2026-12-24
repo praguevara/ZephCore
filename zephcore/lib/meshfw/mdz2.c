@@ -1772,11 +1772,13 @@ static void copy_unit(S *s, const struct mdz2_unit *u, uint32_t x, uint32_t w)
 
 /* ------------------------------------------------------------------ blocks */
 
+#if MDZ2_XTENSA
 /* Zeros before an instruction or a literal that is not to cross, or has to start at, a multiple of 4. */
 static uint32_t padding(uint32_t off, int aligned, uint32_t w)
 {
 	return aligned || (off & 3) + w > 4 ? (0U - off) & 3 : 0;
 }
+#endif
 
 /* One block of old code and data. control 1: only where it goes to, from new offset n on. control 2: its
  * contents. Returns the new offset behind it. */
@@ -1784,7 +1786,9 @@ static uint32_t block(S *s, uint32_t off, uint32_t len, uint32_t n, int control)
 {
 	struct mdz2_walk *w = &s->w;
 	uint32_t end = off + len;
+#if MDZ2_XTENSA
 	int jumped = 0;
+#endif
 
 	seek(s, w, off);
 	s->end = end;
@@ -1830,7 +1834,9 @@ static uint32_t block(S *s, uint32_t off, uint32_t len, uint32_t n, int control)
 			}
 		}
 #endif
+#if MDZ2_XTENSA
 		jumped = w->after == 1 && u.k <= K_LAST_INSN;
+#endif
 		if (u.o + u.w > end) {
 			u.w = (uint8_t)(end - u.o);
 			u.v &= (1U << 8 * u.w) - 1;
