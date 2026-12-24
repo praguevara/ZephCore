@@ -20,6 +20,7 @@ cp "$data/1.19.0-wrong_vector.mdz" "$out/wrong.mdz"	# to a 1.19.1 whose reset ve
 # never decoded, only their size counts: 31 KB, and a package with four tags in the manifest
 cat "$out/b.mdz" "$out/b.mdz" "$out/b.mdz" "$out/b.mdz" | head -c 30716 > "$out/big.mdz"
 head -c 10000 "$out/big.mdz" > "$out/mid.mdz"
+{ printf 'MZ\003'; tail -c +4 "$out/b.mdz"; } > "$out/format3.mdz"
 (cd "$out" && sha256sum -c --quiet) <<SUMS
 600aa0a114c15c364df6ab190025362d1a8d2df997f970bbff1f683413cf4ee0  1.18.3.bin
 3577a01c4e107dac6eaa731632217cb64b2bcd444d1f12bc2ed33a338e77610f  1.19.0.bin

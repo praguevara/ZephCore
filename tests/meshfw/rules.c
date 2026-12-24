@@ -390,6 +390,21 @@ static void F12_install_names_the_version(void)
 	HAS(cli(&w, 0, true, "fw install 1.19.1 now"), "ready: use ");
 }
 
+/* a release for a chip whose patch format this decoder lacks */
+static void unknown_patch_format(void)
+{
+	static struct pkg x;
+
+	make_pkg(&x, V1190, V1191, "format3.mdz", VER(1, 19, 1), 0, 0, product);
+	fresh(1, V1190);
+	cli(&w, 0, true, "fw get 1.19.1");
+	hand_offer(0, &x, 77);
+	IS(FW(0), "asking");
+	HAS(FW(0), "in a patch format this node does not know");
+	cli(&w, 0, true, "fw drop");
+	CHECK(!load_usb(&w, 0, &x));
+}
+
 static void F18_bad_signature_drops_nothing(void)
 {
 	uint8_t f[200];
@@ -1547,6 +1562,7 @@ static const struct { const char *name; void (*f)(void); } tests[] = {
 	T(F4_rebuilt_image_is_hashed_from_flash), T(F5_F6_slot_b_is_untouched_during_a_trial),
 	T(F5_way_back_is_given_up_before_it_is_overwritten), T(budget_counts_every_hop), T(blocked_frames_do_not_make_it_spin),
 	T(F10_failed_release_is_refused_until_higher_or_force), T(F10_failed_release_is_not_served),
+	T(unknown_patch_format),
 	T(F11_everything_is_checked_again_when_arming), T(F12_install_names_the_version), T(F18_bad_signature_drops_nothing),
 	T(F19_every_piece_is_checked), T(F21_package_is_kept_and_served_after_installing), T(F22_silent_holder_is_changed),
 	T(F24_no_two_frames_are_equal), T(P1_4_trial_is_announced_and_blocks_neighbours),
