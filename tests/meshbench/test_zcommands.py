@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import socket
 import struct
@@ -232,6 +233,51 @@ def test_companion_usb_cli_and_channels(monkeypatch, tmp_path):
 				wb.events.dump(str(out / "events-all.jsonl"))
 	finally:
 		(out / "commands.json").write_text(json.dumps(transcript, indent=2))
+		for path in nodes.glob("*/*.log"):
+			shutil.copyfile(path, out / f"{path.parent.name}-{path.name}")
+
+
+@pytest.mark.skipif("ZTC_LAB" not in os.environ or "ZTC_COMPANION" not in os.environ,
+	reason="requires prepared MeshBench lab and companion UF2")
+@pytest.mark.parametrize("region", ["erased_settings", "foreign_settings"])
+def test_companion_ble(region, monkeypatch, tmp_path):
+	"""The companion advertises over Bluetooth, also when another firmware left its code in the settings region."""
+	from meshbench import Board, Workbench
+
+	binary, nodes, out = _setup_lab(monkeypatch, tmp_path, f"companion_ble_{region}")
+	image = Path(os.environ["ZTC_COMPANION"]).resolve()
+	channels = out / "ble-channels.txt"
+	monkeypatch.setenv("ZTC_ZEPHYR_NODES", "Alice")
+	monkeypatch.delenv("ZTC_USB_CLI_NODES", raising=False)
+	monkeypatch.setenv("ZTC_BLE_LOG", f"Alice={channels}")
+	if region == "foreign_settings":
+		foreign = out / "foreign.bin"
+		foreign.write_bytes(random.Random(1).randbytes(0x4000))
+		monkeypatch.setenv("ZTC_FOREIGN_SETTINGS", f"Alice={foreign}")
+	try:
+		with tempfile.TemporaryDirectory(dir="/tmp") as sockdir, (out / "engine.log").open("w") as log:
+			with Workbench.headless(binary=str(binary), socket=f"{sockdir}/mb.sock", stderr=log) as wb:
+				wb.project.new()
+				peer = wb.nodes.place("Alice", board=Board.RAK_4631, lat=56.19, lon=-3.18)
+				peer.set_firmware(wb.firmware.import_(str(image), "repeater", board=Board.RAK_4631,
+					label="companion-ble", dialect="none"), apply=False)
+				radio_profile.apply_engine(wb, 1, out)
+				wb.sim.start(firmware_wait=timedelta(minutes=3))
+				verify_flash(nodes / "Alice", image)
+				# The startup NodeInfo shows that the main loop runs, after bt_enable().
+				def seen():
+					return set(channels.read_text().split()) if channels.exists() else set()
+
+				def booted():
+					return any(e.kind == "tx" and e.from_ == "Alice" and e.detail.startswith("88 bytes,")
+						for e in wb.events.recent(200))
+
+				deadline = time.monotonic() + 120
+				while not (booted() and {"2", "26", "80"} <= seen()):
+					if time.monotonic() >= deadline:
+						pytest.fail(f"booted={booted()}, Bluetooth advertising channels used: {sorted(seen())}")
+					time.sleep(0.25)
+	finally:
 		for path in nodes.glob("*/*.log"):
 			shutil.copyfile(path, out / f"{path.parent.name}-{path.name}")
 

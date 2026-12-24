@@ -167,7 +167,7 @@ bool RepeaterMesh::MtSink::peerKey(uint32_t node, uint8_t key[32])
 }
 
 /* A repeater shows no message, but acknowledges it as a router does. */
-void RepeaterMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack,
+bool RepeaterMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack,
 					const char *text, size_t len, int8_t snr_x4, uint8_t hops,
 					uint8_t ack_hops)
 {
@@ -175,6 +175,7 @@ void RepeaterMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t rep
 	if (want_ack) {
 		m.mtSendAck(from, id, ack_hops);
 	}
+	return true;
 }
 
 void RepeaterMesh::MtSink::onDirectRepeat(uint32_t from, uint32_t id)

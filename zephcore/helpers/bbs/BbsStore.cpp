@@ -1774,6 +1774,9 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 	size_t free_len = 0, oldest_len = 0;
 	int oldest_read_slot = -1;
 	uint32_t oldest_read_id = 0xFFFFFFFFu;
+	int expired_slot = -1;
+	uint32_t expired_id = 0xFFFFFFFFu, expired_ofs = 0;
+	size_t expired_len = 0;
 	int unread_from_sender = 0;
 
 	uint32_t id = hdr.next_id ? hdr.next_id : 1;
@@ -1791,6 +1794,13 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 		if (tmp.id >= id && tmp.id < UINT32_MAX) id = tmp.id + 1;
 		if (tmp.unread) {
 			if (memcmp(tmp.from_pub, from_pub, PUBKEY_LEN) == 0) unread_from_sender++;
+			if (now >= tmp.timestamp && now - tmp.timestamp >= MAIL_UNREAD_KEEP_SECS &&
+			    tmp.id < expired_id) {
+				expired_id = tmp.id;
+				expired_slot = i;
+				expired_ofs = ofs;
+				expired_len = len;
+			}
 		} else if (tmp.id < oldest_read_id) {
 			oldest_read_id = tmp.id;
 			oldest_read_slot = i;
@@ -1809,6 +1819,11 @@ uint32_t BbsStore::sendMail(const uint8_t* from_pub, const char* from_name,
 		hdr.count = (uint16_t)(slots + 1);
 	}
 	if (target_slot < 0) target_slot = oldest_read_slot;
+	if (target_slot < 0 && expired_slot >= 0) {
+		target_slot = expired_slot;
+		oldest_ofs = expired_ofs;
+		oldest_len = expired_len;
+	}
 	if (target_slot < 0) {
 		e = MailError::Full;
 		return 0;

@@ -683,7 +683,10 @@ void LoRaRadio::startReceive()
 	int ret;
 
 	if (_rx_duty_cycle_enabled) {
-		/* ZTC: shared duty-cycle window math; MT listens for 16-symbol preambles */
+		/* ZTC: with mt.enable on the window must catch Meshtastic's 16-symbol
+		 * preamble. That needs P > 2D + 1, so D = 8 gives continuous RX at any
+		 * SF (issue #141). Only the LR1110 split profile uses D = 5, measured
+		 * on that chip alone (docs/zephtacore/LR_DUAL_RX.md). */
 		struct lora_modem_config cfg;
 		buildModemConfig(cfg, false);
 

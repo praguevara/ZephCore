@@ -40,6 +40,7 @@
 #include <helpers/bbs/BbsStore.h>
 #include <helpers/bbs/BbsEngine.h>
 #include <helpers/bbs/BbsAnnouncements.h>  // ZTC
+#include <helpers/bbs/BbsPeers.h>  // ZTC
 #include "../helpers/bbs/BbsSync.h"
 #include <helpers/meshtastic/MtNodeInfo.h>  // mt::ChannelUtil
 #endif
@@ -203,7 +204,7 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     void onNodeInfo(uint32_t from, const mt::User& user) override;
     void onPosition(uint32_t, const mt::Position&) override {}
     void onNodeInfoRequest(const mt::NodeInfoAsk& ask) override;
-    void onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack, const char* text, size_t len,
+    bool onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack, const char* text, size_t len,
                       int8_t snr_x4, uint8_t hops, uint8_t ack_hops) override;
     void onDirectRepeat(uint32_t from, uint32_t id) override;
     void onAck(uint32_t from, uint32_t request_id, uint32_t error_reason) override;
@@ -323,7 +324,8 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
     uint8_t out_path[MAX_PATH_SIZE];
     uint8_t out_path_len;
     uint32_t last_timestamp;
-    uint32_t last_activity;
+    uint32_t last_activity;  // clock time of its last message, 0 if it never wrote
+    uint32_t last_heard;     // uptime of its last advert, seconds
     char name[bbs::HANDLE_MAX + 1];  // from its advert; the handle a new user starts with
   };
   mesh::LocalIdentity _bbs_id;

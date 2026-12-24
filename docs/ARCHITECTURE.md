@@ -1008,13 +1008,11 @@ Full command reference with constraints and remote-admin restrictions: `CLI_comm
 - **Channels**: 68-byte records (4 pad + 32 name + 32 secret)
 - **Blobs**: Fixed-size records with LRU eviction by timestamp
 
-**First-boot migration (3-way FS self-heal)**
+**First-boot migration**
 
-A marker file `/lfs/_zc_init` is written after the first clean ZephCore boot. On every subsequent boot it is present and the logic below is skipped. On first boot (marker absent), `ZephyrDataStore::adoptVolume()` (called from `main_companion.cpp` before `bt_enable()`) picks one of three paths:
+A marker file `/lfs/_zc_init` is written after the first clean ZephCore boot. On the first boot (marker absent), `ZephyrDataStore::adoptVolume()` (called from `main_companion.cpp` before `bt_enable()`) erases the NVS only (`formatNVSOnly()`) when valid ZephCore prefs and `/lfs/settings` are both present: ZephCore ≤1.16.1 stored BLE bonds in that file and used 0xD0000 as app code, so bytes there may pass NVS sector validation and hang `settings_load()`. Identity, prefs and contacts are preserved; re-pairing is required. Nothing else is formatted, so the files of other roles survive a role change (ztc ADR 0042); a `/lfs` that does not mount is formatted by the mount itself.
 
-1. **No prefs, or a legacy prefs file whose radio preset is implausible** → full LFS + NVS format. `prefsRadioImplausible()` range-checks `freq`/`sf`/`bw` at our offsets (a `prefs.json` is always ours). Covers fresh installs and foreign volumes.
-2. **Valid ZephCore prefs + `/lfs/settings` present** → NVS-only erase (`formatNVSOnly()`). ZephCore ≤1.16.1 stored BLE bonds in `/lfs/settings` (file backend); ≤1.16.1 used 0xD0000 as app code, so bytes there may pass NVS sector validation and hang `settings_load()`. Identity/prefs/contacts are preserved; re-pairing is required.
-3. **Valid ZephCore prefs + no `/lfs/settings`** → skip format entirely. NVS was already initialised by ZephCore ≥1.16.2; bonds survive the upgrade.
+On every boot `adoptVolume()` then opens the settings region (`zephcore_settings_open()`). One that does not start, for example because Meshtastic had its code there, is erased once and started again: without it `bt_enable()` fails. Server roles open it the same way (ztc ADR 0021).
 
 Loading also range-checks `freq`/`sf`/`bw` and falls back to the compile-time defaults on out-of-range values, so a misread file never corrupts the radio config.
 

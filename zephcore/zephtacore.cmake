@@ -21,6 +21,12 @@ if(CONFIG_ZEPHCORE_ROLE_COMPANION)
   )
 endif()
 
+if(CONFIG_SETTINGS_NVS)
+  target_sources(app PRIVATE
+    adapters/datastore/SettingsStore.c
+  )
+endif()
+
 if(CONFIG_ZEPHTACORE_RESCUE_COPY AND (CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER))
   target_sources(app PRIVATE
     adapters/datastore/RescueCopy.cpp

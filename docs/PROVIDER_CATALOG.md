@@ -117,8 +117,8 @@ Notes on the mapping:
     checks whichever format it downloads before writing anything.
   - ESP32 has no `erase` (the field is nRF52-only); `flash-wipe` already reinstalls cleanly.
   - Users can still factory-reset on-device without the flasher: the `erase` command over the USB
-    serial CLI, the app's factory reset, or a reflash (ZephCore auto-formats on first boot when it
-    detects an incompatible/blank FS). All format `/lfs` + `/ext` + the NVS bond partition.
+    serial CLI or the app's factory reset. Both format `/lfs` + `/ext` + the NVS bond partition. A
+    reflash only formats a `/lfs` that does not mount and an NVS that does not start.
 
 ## Local test
 

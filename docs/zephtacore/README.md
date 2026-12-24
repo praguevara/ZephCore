@@ -65,8 +65,9 @@ only when a firmware raises the revision. Existing channels and radio settings a
 1. Check the node's radio (frequency, bandwidth, SF, CR): it must have the **same values the Meshtastic network uses**.
    The sync word is the only thing that separates the two networks; everything else must match.
    For SFNarrow (as in meshtacore's `custom_sfnarrow_default`): 869.618 MHz, BW 62.5 kHz, SF 7, CR 4/6.
-   Any SF works: Meshtastic frames carry 16 preamble symbols, so with the bridge on, the RX duty-cycle window is
-   sized for 16 (at SF 8 and below that leaves no sleep budget, so the radio listens continuously).
+   Any SF works. Meshtastic frames carry 16 preamble symbols, which leaves no time to sleep, so with the bridge on
+   `rxduty 1` listens continuously and saves nothing. The LR1110 at SF7/62.5 kHz is the exception, and sleeps only
+   about 6 % of the time ([why](LR_DUAL_RX.md#por-qué-rxduty-casi-no-ahorra-con-meshtastic)).
 2. Add the Meshtastic channel from the node's USB text console (or any front end of the companion CLI), not from
    the app: `mt.channel.add SFNarrow` (default key), `mt.channel.add Test Ag==` (the key as Meshtastic
    shows it: `AQ==` is the default key, `Ag==` its variant 2, 16 or 32 bytes in base64 a key of your own). The app then
@@ -86,6 +87,10 @@ only when a firmware raises the revision. Existing channels and radio settings a
 direct message uses the full 255 the air allows, about 224 characters, whether it fits the payload or not. A frame we
 repeat can be up to 255: the bytes past the 184th wait in one of `CONFIG_ZEPHTACORE_FOREIGN_TAIL_SLOTS` slots of 71
 bytes (4 by default).
+- A Meshtastic text longer than MeshCore's 160 bytes (sender name included on a channel) reaches the app cut, with "…"
+  at the end.
+- A direct text from a node that cannot become a contact (list full of favourites or MeshCore contacts, or automatic
+  adding off) is not shown and not acknowledged: its sender sees it fail.
 - A text encrypted with a channel key but addressed to one node is not a channel message: it is dropped, in the
 companion and in the repeater, instead of being shown or answered in public.
 - Our position goes out at full precision, as MeshCore adverts carry it: no per-channel precision.

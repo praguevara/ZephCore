@@ -44,5 +44,16 @@ if script.name == "node.resc" and script.parent.name in usb_cli:
 	replace(script, "\nstart\n",
 		f'\nemulation CreateServerSocketTerminal {usb_cli[script.parent.name]} "usbcli" false\n'
 		"connector Connect sysbus.usbd usbcli\nstart\n")
+foreign = dict(n.split("=") for n in os.environ.get("ZTC_FOREIGN_SETTINGS", "").split(",") if n)
+if script.name == "node.resc" and script.parent.name in foreign:
+	# Another firmware's code left where the settings region (0xD0000, 16 KB) is.
+	replace(script, "\ncpu VectorTableOffset 0x0\ncpu SP ",
+		f"\nsysbus LoadBinary @{foreign[script.parent.name]} 0xD0000\ncpu VectorTableOffset 0x0\ncpu SP ")
+ble_log = dict(n.split("=") for n in os.environ.get("ZTC_BLE_LOG", "").split(",") if n)
+if script.name == "node.resc" and script.parent.name in ble_log:
+	# RADIO.FREQUENCY, written by the BLE controller for every packet: 2, 26 and 80 are the advertising channels.
+	replace(script, "\nstart\n",
+		f"\nsysbus SetHookBeforePeripheralWrite radio \"open('{ble_log[script.parent.name]}', 'a').write('%d\\n' % value)\""
+		" <0x508,0x50B>\nstart\n")
 binary = os.environ["RAK_RENODE"]
 os.execv(binary, [binary, *sys.argv[1:]])

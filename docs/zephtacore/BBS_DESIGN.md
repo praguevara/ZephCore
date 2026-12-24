@@ -115,7 +115,7 @@ record, widened with zeroed new fields and saved at once as version 3.
   The mount geometry and message lengths determine how many records fit within the atomic replacement budget,
   bounded by `CONFIG_ZEPHCORE_BBS_MAX_POSTS_PER_BOARD`. See [ztc ADR 0037](../adr/ztc/0037-bbs-volume-limit.md).
 - `/bbs/mail.dat` — header plus up to `CONFIG_ZEPHCORE_BBS_MAX_MAIL` packed mails across all recipients (unread
-  flag, sender, recipient, text). Only read mail is replaced when it is full; one sender may hold `MAX_MAIL/8`
+  flag, sender, recipient, text). When it is full, read mail is replaced first, then the oldest unread mail of 30 days or more; one sender may hold `MAX_MAIL/8`
   unread mails.
 - `/bbs/wall.dat`, `/bbs/polls.dat`, `/bbs/bulletins.dat` — the wall ring
   (`CONFIG_ZEPHCORE_BBS_MAX_WALL`), polls with up to `POLL_MAX_VOTERS` voter hashes (`CONFIG_ZEPHCORE_BBS_MAX_POLLS`;
@@ -157,9 +157,10 @@ the commit one rename and one index write.
 ### 3.4 Who gets an answer
 
 The BBS decrypts only messages from keys in its RAM peer table (`BbsPeer`, `CONFIG_ZEPHCORE_BBS_MAX_USERS`
-entries), which is filled from the `ADV_TYPE_CHAT` adverts it hears and is empty after a reboot. A user whose
-advert the repeater has not heard since it started gets no ACK and no reply until their app sends an advert
-again. Replies, and their ACKs, also come out of one bucket for the whole BBS (16, then one every 4 s); a message
+entries), which starts with the registered users and is filled from the `ADV_TYPE_CHAT` adverts it hears. With the
+table full, a new advert takes the place of the peer that never wrote and was heard longest ago, and only when all
+have written, of the one whose last message is oldest. A peer without a place gets no ACK and no reply until their
+app sends an advert again. Replies, and their ACKs, also come out of one bucket for the whole BBS (16, then one every 4 s); a message
 beyond it is left unanswered. Repeater admins are not limited.
 
 ---

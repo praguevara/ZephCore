@@ -139,3 +139,20 @@ Con `#79` + `#81` + `preferReply()` (`e81849aa`) + `VsxLoader.h` (`212bbc22`):
 `gh workflow run tests.yml --ref <rama>`, con `-f repeats=true` (10 arranques de relay) o `-f soak=true`.
 Lanzar otra pasada en la misma rama cancela la anterior. Una pasada por PR cuando esté lista; iterar en local, sin
 simulaciones en paralelo en el mismo equipo.
+
+## 1.19.1-ztc.2 (publicada el 2026-12-23)
+
+Pre-release desde `master` 3e8a993f, idéntica a `dev` 30e9e158. La validación se hizo sobre d001fc9f; después solo cambió el texto de las notas.
+
+| Comprobación | Resultado |
+|---|---|
+| [Compilación de todas las placas](https://github.com/xejarque/ZephtaCore/actions/runs/51398631631) | Bien |
+| [Suite completa](https://github.com/xejarque/ZephtaCore/actions/runs/51398637429) | Todo en verde salvo `mt-official relay` |
+| [Repetición de `mt-official relay`](https://github.com/xejarque/ZephtaCore/actions/runs/51401960997), mismo commit | Bien |
+| T1000-E (LR1110), candidata f5dbb039 | Ver [STABILITY.md](lr-rx/STABILITY.md) |
+| ThinkNode M1 (SX1262), driver de la #100 | Ver [#100](https://github.com/xejarque/ZephtaCore/pull/100) |
+| [Publicación](https://github.com/xejarque/ZephtaCore/actions/runs/51413597961) | 150 ficheros; catálogo estable sin cambios |
+
+El fallo de `mt-official relay` fue un choque: `Relay` reenvió el texto a los 53720 ms y el nodo oficial de destino empezó a transmitir a los 53760 ms ([#104](https://github.com/xejarque/ZephtaCore/issues/104)). El primer despliegue de la web falló porque GitHub no encontró el artefacto recién subido; se repitió y fue bien.
+
+Las imágenes publicadas no se han grabado en ninguna placa: se probaron las candidatas indicadas. Pendientes: #97, #140, #141, #142.
