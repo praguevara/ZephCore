@@ -4,8 +4,6 @@
  * outlive its data (F1, F2). */
 #include "meshfw_priv.h"
 
-#define CODEC_MDZ 1u
-
 uint32_t mfw_tag_pieces(const struct meshfw *m)
 {
 	return m->geom.tops + m->geom.pages;
@@ -168,7 +166,7 @@ const char *mfw_refusal(zota_err e)
 	case ZOTA_E_SPACE:
 		return "does not fit";
 	case ZOTA_E_CODEC:
-		return "patch format unknown";
+		return "in a patch format this node does not know";
 	case ZOTA_E_KEY:
 		return "signer unknown";
 	case ZOTA_E_SIG:
@@ -178,7 +176,8 @@ const char *mfw_refusal(zota_err e)
 	}
 }
 
-/* Room for the pieces and the image, a format we can rebuild. Anyone who stores a package needs this. */
+/* Room for the pieces and the image. Anyone who stores a package needs this; if it is for this build, also a
+ * patch format that we can read. */
 zota_err mfw_package_fits(struct meshfw *m, const struct zota_manifest *n)
 {
 	struct zota_geom g;
@@ -187,7 +186,10 @@ zota_err mfw_package_fits(struct meshfw *m, const struct zota_manifest *n)
 	if (zota_geometry(n->patch_size, &g)) {
 		return ZOTA_E_RANGE;
 	}
-	if (n->codec != CODEC_MDZ || (n->flags & ZOTA_F_FULL)) {
+	bool ours = !memcmp(n->product, m->product4, 4) && !memcmp(n->from, m->image_sha, 4);
+
+	if (n->codec < 1 || n->codec > 2 || (ours && !(MDZ_CODECS >> n->codec & 1)) ||
+	    (n->flags & ZOTA_F_FULL)) {
 		return ZOTA_E_CODEC;
 	}
 	if (pages < 2 || g.chunks + g.pages + g.tops > min32((pages - 1) * PER_PAGE, MAXP) ||

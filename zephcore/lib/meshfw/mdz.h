@@ -49,6 +49,8 @@ struct mdz_io {
 	void (*yield)(void *ctx);
 };
 
+#define MDZ_CODECS (MDZ_V1 << 1 | MDZ_V2 << 2) /* bit n: this decoder reads format n */
+
 struct mdz_info {
 	uint32_t old_len, new_len;
 	uint32_t body; /* patch offset of the coded data */

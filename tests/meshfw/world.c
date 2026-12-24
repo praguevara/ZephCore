@@ -112,7 +112,7 @@ void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, 
 	m.patch_size = n;
 	m.version = ver;
 	m.floor = floor;
-	m.codec = 1;
+	m.codec = d[2];
 	zota_geometry(n, &g);
 	m.n_inline = g.n_inline;
 	lvl[0] = d;

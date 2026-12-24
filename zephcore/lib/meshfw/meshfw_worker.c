@@ -100,7 +100,7 @@ static int old_rd(void *ctx, uint32_t off, void *b, uint32_t n)
 {
 	struct meshfw *m = ctx;
 
-	return area_read(m, MESHFW_RUNNING, off, b, n);
+	return m->abort ? -1 : area_read(m, MESHFW_RUNNING, off, b, n);
 }
 
 static int new_rd(void *ctx, uint32_t off, void *b, uint32_t n)

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static uint8_t old[1 << 20], patch[1 << 20], out[1 << 20];
+static uint8_t old[1 << 21], patch[1 << 21], out[1 << 21];
 static uint32_t old_len, patch_len, done;
 
 static int rd_patch(void *c, uint32_t off, void *b, uint32_t n)
