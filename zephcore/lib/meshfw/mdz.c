@@ -2,9 +2,14 @@
  * mdz decoder. The context layout, the adaptation rules and the walk over the old image mirror mdz.py:
  * change them together, and bump the version byte. */
 #include "mdz.h"
-#include "mdz_classes.h"
+#if MDZ_V2
+#include "mdz2.h"
+#endif
 
 #include <string.h>
+
+#if MDZ_V1
+#include "mdz_classes.h"
 
 enum {
 	NUM = 96,
@@ -763,7 +768,7 @@ static void read_map(struct mdz_state *s)
 	}
 }
 
-int mdz_info(const struct mdz_io *io, uint32_t patch_len, struct mdz_info *in)
+static int info1(const struct mdz_io *io, uint32_t patch_len, struct mdz_info *in)
 {
 	uint8_t b[48];
 	uint32_t n = patch_len < sizeof(b) ? patch_len : sizeof(b), i = 3, f, v[8];
@@ -806,14 +811,14 @@ int mdz_info(const struct mdz_io *io, uint32_t patch_len, struct mdz_info *in)
 	return MDZ_OK;
 }
 
-int mdz_apply(struct mdz_state *s, const struct mdz_io *io, uint32_t patch_len, uint32_t old_len,
-	      uint32_t max_new_len)
+static int apply1(struct mdz_state *s, const struct mdz_io *io, uint32_t patch_len, uint32_t old_len,
+		  uint32_t max_new_len)
 {
 	uint32_t i, po = 0;
 
 	memset(s, 0, sizeof(*s));
 	s->io = io;
-	s->err = mdz_info(io, patch_len, &s->in);
+	s->err = info1(io, patch_len, &s->in);
 	if (s->err) {
 		return s->err;
 	}
@@ -861,4 +866,43 @@ int mdz_apply(struct mdz_state *s, const struct mdz_io *io, uint32_t patch_len, 
 	}
 	flush(s, s->pos & (MDZ_PAGE - 1));
 	return s->err;
+}
+#endif
+
+int mdz_info(const struct mdz_io *io, uint32_t patch_len, struct mdz_info *in)
+{
+	int err = MDZ_E_FORMAT;
+
+#if MDZ_V1
+	err = info1(io, patch_len, in);
+#endif
+#if MDZ_V2
+	if (err == MDZ_E_FORMAT) {
+		uint32_t pool;
+		uint8_t arch;
+
+		err = mdz2_info(io, patch_len, in, &pool, &arch);
+	}
+#endif
+	return err;
+}
+
+int mdz_apply(struct mdz_state *s, const struct mdz_io *io, uint32_t patch_len, uint32_t old_len,
+	      uint32_t max_new_len)
+{
+	int err = MDZ_E_FORMAT;
+
+#if MDZ_V1
+	err = apply1(s, io, patch_len, old_len, max_new_len);
+#endif
+#if MDZ_V2
+	if (err == MDZ_E_FORMAT) {
+		struct mdz_info in;
+
+		err = mdz2_apply((struct mdz2_state *)(void *)s, io, patch_len, old_len, max_new_len);
+		in = ((struct mdz2_state *)(void *)s)->in;
+		s->in = in;
+	}
+#endif
+	return err;
 }
