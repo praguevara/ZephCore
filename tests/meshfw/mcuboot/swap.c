@@ -144,8 +144,8 @@ int main(int c, char **v)
 		meshfw_flash_init();
 		check(meshfw_flash_preflight(NULL) != 0, "an MCUboot without a way back must be refused", run);
 		put_bootloader(true);
-		for (uint32_t i = 0; i < SLOT_BYTES && rnd(2); i += PAGE) { /* slot 1 may hold leftovers */
-			memset(flash + SLOT_BYTES + i, (int)rnd(256), PAGE);
+		for (uint32_t i = 0; i < 2 * SLOT_BYTES && run % 2; i += PAGE) { /* both slots may hold leftovers, up to their ends */
+			memset(flash + i, (int)rnd(256), rnd(2) ? PAGE : 0);
 		}
 		memcpy(flash, img[now], len[now]);
 		check(boot(run, 0) == now, "the first image does not boot", run);
