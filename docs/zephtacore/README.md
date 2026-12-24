@@ -87,6 +87,10 @@ only when a firmware raises the revision. Existing channels and radio settings a
 direct message uses the full 255 the air allows, about 224 characters, whether it fits the payload or not. A frame we
 repeat can be up to 255: the bytes past the 184th wait in one of `CONFIG_ZEPHTACORE_FOREIGN_TAIL_SLOTS` slots of 71
 bytes (4 by default).
+- A Meshtastic text longer than MeshCore's 160 bytes (sender name included on a channel) reaches the app cut, with "…"
+  at the end.
+- A direct text from a node that cannot become a contact (list full of favourites or MeshCore contacts, or automatic
+  adding off) is not shown and not acknowledged: its sender sees it fail.
 - A text encrypted with a channel key but addressed to one node is not a channel message: it is dropped, in the
 companion and in the repeater, instead of being shown or answered in public.
 - Our position goes out at full precision, as MeshCore adverts carry it: no per-channel precision.

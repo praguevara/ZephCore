@@ -329,12 +329,10 @@ RxResult Bridge::handleFrame(const uint8_t *raw, size_t len, int8_t snr_x4, Sink
 			if (_screen && _screen->drops(h, d.portnum)) {
 				return RX_DROPPED;
 			}
-			if (seen) {
-				seen->sealed = false;
-			} else {
-				remember(h.from, h.id);
+			if (!seen) {
+				seen = remember(h.from, h.id);
 			}
-			deliverPki(h, d, snr_x4, sink);
+			seen->sealed = !deliverPki(h, d, snr_x4, sink);
 			return RX_HANDLED;
 		}
 	}
@@ -480,19 +478,19 @@ void Bridge::repeatAck(const Header &h, const uint8_t *raw, size_t plen, Sink &s
 	}
 }
 
-void Bridge::deliverPki(const Header &h, const Data &d, int8_t snr_x4, Sink &sink)
+/* False when a text was not delivered. */
+bool Bridge::deliverPki(const Header &h, const Data &d, int8_t snr_x4, Sink &sink)
 {
 	if (d.portnum == PORT_TEXT) {
 		uint8_t hops = h.hopsAway();
 
-		if (d.payload_len > 0) {
-			sink.onDirectText(h.from, h.id, d.reply_id, h.wantAck(),
-					  (const char *)d.payload, d.payload_len, snr_x4, hops,
-					  responseHopLimitFor(h, d.has_bitfield, _hops));
-		}
-		return;
+		return d.payload_len == 0 ||
+		       sink.onDirectText(h.from, h.id, d.reply_id, h.wantAck(),
+					 (const char *)d.payload, d.payload_len, snr_x4, hops,
+					 responseHopLimitFor(h, d.has_bitfield, _hops));
 	}
 	deliverData(h, d, kNoChannel, snr_x4, sink);
+	return true;
 }
 
 /* What a decrypted Data carries besides text: NodeInfo, Position, ACKs. */

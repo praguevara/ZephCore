@@ -137,13 +137,14 @@ public:
 	virtual void onNodeInfo(uint32_t from, const User &user) = 0;
 	virtual void onPosition(uint32_t from, const Position &pos) = 0;
 	/* A PKI direct message for us. want_ack: the sender asks for an ACK, sent with hop limit
-	 * ack_hops. */
-	virtual void onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack,
+	 * ack_hops. False: not delivered, so nothing confirms it and a copy is offered again. */
+	virtual bool onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack,
 				  const char *text, size_t len, int8_t snr_x4, uint8_t hops,
 				  uint8_t ack_hops)
 	{
 		(void)from; (void)id; (void)reply_id; (void)want_ack;
 		(void)text; (void)len; (void)snr_x4; (void)hops; (void)ack_hops;
+		return true;
 	}
 	/* A frame for us that we already took came again, heard straight from its sender and
 	 * asking for an ACK: answer its ACK again at hop limit 0. Nothing is delivered twice. */
@@ -281,7 +282,7 @@ private:
 		uint32_t from;
 		uint32_t id;
 		bool relayed : 1;
-		bool sealed : 1;  /* for us and not opened: a copy that opens is still delivered */
+		bool sealed : 1;  /* for us, not opened or not delivered: a copy is still delivered */
 	};
 
 	AesBlockFn _aes;
@@ -335,7 +336,7 @@ private:
 	void deliverData(const Header &h, const Data &d, uint8_t channel_id, int8_t snr_x4, Sink &sink);
 	bool openPki(const Header &h, const uint8_t *raw, size_t plen, Sink &sink, uint8_t *buf,
 		     Data &d);
-	void deliverPki(const Header &h, const Data &d, int8_t snr_x4, Sink &sink);
+	bool deliverPki(const Header &h, const Data &d, int8_t snr_x4, Sink &sink);
 	/* A traceroute we hear is answered when it asks us, and its repeat carries our hop. */
 	void traceRequest(const Header &h, const Data &d, uint8_t channel_id, int8_t snr_x4, Sink &sink);
 	void traceAnswer(const Header &h, const Data &d, uint8_t channel_id, int8_t snr_x4, Sink &sink);

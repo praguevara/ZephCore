@@ -12,6 +12,7 @@
 #include <helpers/meshtastic/MtFirewall.h>
 #include <helpers/meshtastic/MtZeroHop.h>
 #include <helpers/meshtastic/MtKeyCache.h>
+#include <helpers/meshtastic/MtText.h>
 #include <helpers/meshtastic/MtTrace.h>
 #include <adapters/datastore/MtKeyFile.h>
 #include <mesh/ContentionTracker.h>
@@ -153,9 +154,12 @@ struct Capture : Sink {
     struct Direct { uint32_t from, id, reply; bool want_ack; std::string text; uint8_t ack_hops; };
     std::vector<Direct> directs;
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> keys;  // known peer keys
-    void onDirectText(uint32_t from, uint32_t id, uint32_t reply, bool want_ack, const char* t, size_t n, int8_t, uint8_t,
+    bool delivers = true;  // false: no contact can hold the sender
+    bool onDirectText(uint32_t from, uint32_t id, uint32_t reply, bool want_ack, const char* t, size_t n, int8_t, uint8_t,
                       uint8_t ack_hops) override {
+        if (!delivers) return false;
         directs.push_back({from, id, reply, want_ack, std::string(t, n), ack_hops});
+        return true;
     }
     struct Ack { uint32_t from, id, reason; };
     std::vector<Ack> acks;
@@ -2738,4 +2742,44 @@ TEST(mt_response_hop_limit, "UNIT-MT-077", "An answer to a request carries the h
     CHECK(n > 0 && parseHeader(frame, n, h) && h.to == 0xA1A1A1A1u && h.hopLimit() == 2 && h.hopStart() == 2);
     n = t.b.buildNodeInfoTo(3, 0xA1A1A1A1u, true, frame, sizeof(frame));
     CHECK(n > 0 && parseHeader(frame, n, h) && h.hopLimit() == 7);
+}
+
+TEST(mt_direct_not_delivered, "ZTC-MT-001", "A direct text we could not deliver is never confirmed; a copy is delivered once there is room, and only then a repeat asks for its ACK") {
+    PkiPair t;
+    uint8_t frame[kMaxFrame], relay[kMaxFrame];
+    size_t relay_len;
+    size_t n = t.a.buildDirectText(0xB2B2B2B2u, t.qb, "hola", 4, frame, sizeof(frame), 0, true);
+    CHECK(n > 0);
+    t.cb.delivers = false;
+    for (int i = 0; i < 3; i++) {
+        t.b.handleFrame(frame, n, 0, t.cb, relay, &relay_len);
+        CHECK(t.cb.directs.empty() && t.cb.repeats.empty() && relay_len == 0);
+    }
+    t.cb.delivers = true;
+    CHECK(t.b.handleFrame(frame, n, 0, t.cb, relay, &relay_len) == RX_HANDLED);
+    CHECK(t.cb.directs.size() == 1 && t.cb.repeats.empty());
+    CHECK(t.b.handleFrame(frame, n, 0, t.cb, relay, &relay_len) == RX_DUPLICATE);
+    CHECK(t.cb.directs.size() == 1 && t.cb.repeats.size() == 1);
+}
+
+TEST(mt_clip_text, "ZTC-MT-002", "A text longer than MeshCore's is cut between characters and marked; one that fits is whole") {
+    char out[12];
+    CHECK(clipText(out, sizeof(out), "12345678901", 11) == 11 && std::string(out) == "12345678901");
+    CHECK(clipText(out, sizeof(out), "123456789012", 12) == 11 && std::string(out) == "12345678\xE2\x80\xA6");
+    // The cut falls inside the two bytes of 'ñ' and inside the four of an emoji: neither is left in half.
+    CHECK(clipText(out, sizeof(out), "1234567\xC3\xB1zzz", 12) == 10 && std::string(out) == "1234567\xE2\x80\xA6");
+    CHECK(clipText(out, sizeof(out), "12345\xF0\x9F\x98\x80zzz", 12) == 8 && std::string(out) == "12345\xE2\x80\xA6");
+    CHECK(clipText(out, 3, "abcd", 4) == 0 && out[0] == '\0');
+    CHECK(clipText(out, 3, "ab", 2) == 2 && std::string(out) == "ab");
+}
+
+TEST(mt_key_cache_find, "ZTC-MT-003", "The node behind a loose key is found by a match, and not once its key is gone") {
+    KeyCache<4> keys;
+    const uint8_t k[32] = {1};
+    uint32_t node = 0;
+    keys.put(0x11u, k);
+    keys.put(0x22u, k);
+    CHECK(keys.findNode([](uint32_t n) { return n == 0x22u; }, node) && node == 0x22u);
+    keys.remove(0x22u);
+    CHECK(!keys.findNode([](uint32_t n) { return n == 0x22u; }, node));
 }

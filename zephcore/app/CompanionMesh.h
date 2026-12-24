@@ -355,7 +355,7 @@ private:
 			    uint8_t hops, uint8_t relay) override;
 		void onNodeInfo(uint32_t from, const mt::User &user) override;
 		void onPosition(uint32_t from, const mt::Position &pos) override;
-		void onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack,
+		bool onDirectText(uint32_t from, uint32_t id, uint32_t reply_id, bool want_ack,
 				  const char *text, size_t len, int8_t snr_x4, uint8_t hops,
 				  uint8_t ack_hops) override;
 		void onDirectRepeat(uint32_t from, uint32_t id) override;
@@ -463,6 +463,8 @@ private:
 	void mtStoreKey(uint32_t node, const uint8_t key[32]);
 	/* A contact that is this node by its derived key: its number, no path, and its loose key. */
 	void mtAdoptContact(ContactInfo &c, uint32_t node);
+	/* The same for a contact the app has just added, whose node it does not tell. */
+	void mtAdoptAdded(ContactInfo &c);
 	/* The ACK of request_id to to, with the hop limit given, in the origin window. */
 	void mtSendAck(uint32_t to, uint32_t request_id, uint8_t hop_limit);
 	/* Our NodeInfo to a node on a channel (kNoChannel: the first one), asking for

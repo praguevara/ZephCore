@@ -22,6 +22,7 @@
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 
 #include <helpers/meshtastic/MtConfig.h>
+#include <helpers/meshtastic/MtText.h>
 #include <mesh/Utils.h>
 #include <string.h>
 #include <stdio.h>
@@ -581,13 +582,7 @@ void CompanionMesh::MtSink::onText(uint8_t channel_id, uint32_t from, uint32_t t
 	if (n < 0 || (size_t)n >= sizeof(line)) {
 		return;
 	}
-	size_t room = sizeof(line) - 1 - (size_t)n;
-
-	if (len > room) {
-		len = room;
-	}
-	memcpy(line + n, text, len);
-	line[n + len] = '\0';
+	mt::clipText(line + n, sizeof(line) - (size_t)n, text, len);
 
 	/* The app reads the hop count from the packet's path length; without a
 	 * packet it shows the "unknown" value, 63. */
@@ -740,7 +735,7 @@ bool CompanionMesh::MtSink::peerKey(uint32_t node, uint8_t key[32])
 	return m.mtPeerKey(node, key);
 }
 
-void CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t reply_id,
+bool CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t reply_id,
 					 bool want_ack, const char *text, size_t len,
 					 int8_t snr_x4, uint8_t hops, uint8_t ack_hops)
 {
@@ -749,7 +744,7 @@ void CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t re
 	uint8_t key[PUB_KEY_SIZE];
 
 	if (!m.mtKeyFor(from, key)) {
-		return;
+		return false;
 	}
 	if (!m.lookupContactByPubKey(key, PUB_KEY_SIZE)) {
 		m.mtUpsertContact(from, nullptr, true, false, 0, 0);
@@ -757,18 +752,15 @@ void CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t re
 	ContactInfo *c = m.lookupContactByPubKey(key, PUB_KEY_SIZE);
 
 	if (!c) {
-		return;
+		LOG_WRN("mt: direct text of %08x not delivered, it is not a contact", (unsigned)from);
+		return false;
 	}
 	m.mtAdoptContact(*c, from);  /* one the app restored has no node number yet */
 	c->lastmod = m.getRTCClock()->getCurrentTime();
 	m.markContactsDirty(false);
 	char line[MAX_TEXT_LEN + 1];
 
-	if (len > sizeof(line) - 1) {
-		len = sizeof(line) - 1;
-	}
-	memcpy(line, text, len);
-	line[len] = '\0';
+	mt::clipText(line, sizeof(line), text, len);
 
 	mesh::Packet *pkt = m.obtainNewPacket();
 
@@ -784,6 +776,7 @@ void CompanionMesh::MtSink::onDirectText(uint32_t from, uint32_t id, uint32_t re
 	if (want_ack) {
 		m.mtSendAck(from, id, ack_hops);
 	}
+	return true;
 }
 
 void CompanionMesh::MtSink::onDirectRepeat(uint32_t from, uint32_t id)
@@ -1062,6 +1055,22 @@ void CompanionMesh::mtAdoptContact(ContactInfo &c, uint32_t node)
 	if (_mt_loose_keys.get(node, key) && mt::contactKeyPut(c.out_path, key) == mt::ContactKey::Stored) {
 		_mt_loose_keys.remove(node);
 		markContactsDirty();
+	}
+}
+
+/* The app added a node we offered it: it goes by its name, and its key is still a loose one. */
+void CompanionMesh::mtAdoptAdded(ContactInfo &c)
+{
+	char base[32];
+	uint32_t node;
+
+	if (mtContactBase(c.name, base, sizeof(base)) &&
+	    _mt_loose_keys.findNode([&](uint32_t n) {
+		    uint8_t key[PUB_KEY_SIZE];
+
+		    return mtKeyFor(n, key) && memcmp(key, c.id.pub_key, PUB_KEY_SIZE) == 0;
+	    }, node)) {
+		mtAdoptContact(c, node);
 	}
 }
 

@@ -2572,6 +2572,11 @@ bool CompanionMesh::handleCmdAddUpdateContact(const uint8_t *data, size_t len)
 			}
 #endif
 		} else if (addContact(c)) {
+#if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
+			if (ContactInfo *added = lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE)) {
+				mtAdoptAdded(*added);  /* ZTC */
+			}
+#endif
 			markContactsDirty();
 			writeOKFrame();
 		} else {
@@ -2967,6 +2972,7 @@ bool CompanionMesh::handleCmdImportPrivateKey(const uint8_t *data, size_t len)
 				deriveVContactKey();
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
 				mtDeriveNodeSecret();  /* ZTC */
+				_mt_ready = false;  /* set up again as the new node */
 #endif
 				/* New identity → old advert timestamp is meaningless. Clear
 				 * it so vcontactPushAdvert() re-activates cleanly: with a
