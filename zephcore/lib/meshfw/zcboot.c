@@ -265,6 +265,13 @@ int zc_state(const struct zc_geo *g)
 	return !flag_get(p, F_CONFIRM) && l.k > n && l.k <= n + TRIES ? ZC_ST_TRIAL : ZC_ST_CONFIRMED;
 }
 
+uint32_t zc_previous(const struct zc_geo *g)
+{
+	uint32_t h[H_WORDS], p = job_find(g, h);
+
+	return p && !flag_get(p, F_DONE) ? h[H_OLD] : 0;
+}
+
 /* Uses up the remaining trial boots. */
 int zc_abandon(const struct zc_geo *g)
 {

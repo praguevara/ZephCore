@@ -63,13 +63,8 @@ void meshfw_flash_init(void)
 {
 	uint32_t run = DIV_ROUND_UP(meshfw_flash_running_len(NULL), PAGE);
 
-	const struct meshfw_keep *k = meshfw_keep_get();
-
 	/* After an install slot B holds the previous image, which may be the larger one. */
-	if (k && zc_state(&geo) != ZC_ST_REVERTED) {
-		run = MAX(run, k->image_pages);
-	}
-	store_pages = meshfw_store_pages(B_PAGES, run);
+	store_pages = meshfw_store_pages(B_PAGES, MAX(run, zc_previous(&geo)));
 }
 
 uint32_t meshfw_flash_running_len(void *ctx)
