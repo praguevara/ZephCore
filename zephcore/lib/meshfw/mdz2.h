@@ -38,7 +38,7 @@ struct mdz2_insn {
 
 struct mdz2_rc {
 	uint32_t range, code, at;
-	uint16_t n, i;
+	uint8_t n, i, zeros;
 	uint8_t b[32];
 };
 

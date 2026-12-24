@@ -123,15 +123,16 @@ static int32_t sext(uint32_t v, unsigned int bits)
 
 /* ------------------------------------------------------------------ range coder */
 
+#ifndef MDZ2_ENCODER
 static uint8_t next_byte(S *s, struct mdz2_rc *r)
 {
 	if (r->i == r->n) {
 		uint32_t left = s->patch_len - r->at, n = left < sizeof(r->b) ? left : sizeof(r->b);
 
 		if (n == 0) { /* the encoder drops trailing zeros */
-			if (++r->at > s->patch_len + 4) {
+			if (++r->zeros > 4) {
+				r->zeros--;
 				fail(s, MDZ_E_CORRUPT);
-				r->at--;
 			}
 			return 0;
 		}
@@ -140,7 +141,7 @@ static uint8_t next_byte(S *s, struct mdz2_rc *r)
 			return 0;
 		}
 		r->at += n;
-		r->n = (uint16_t)n;
+		r->n = (uint8_t)n;
 		r->i = 0;
 	}
 	return r->b[r->i++];
@@ -170,11 +171,12 @@ static void start(S *s, struct mdz2_rc *r)
 	r->range = 0xffffffffU;
 	r->code = 0;
 	r->at = s->in.body;
-	r->n = r->i = 0;
+	r->n = r->i = r->zeros = 0;
 	for (i = 0; i < 4; i++) {
 		r->code = r->code << 8 | next_byte(s, r);
 	}
 }
+#endif
 
 /* One bit with the probability p / 65536 that it is 1. */
 static uint32_t code(S *s, uint32_t p, uint32_t bit)
@@ -1269,9 +1271,9 @@ static void remember(struct mdz2_near *n, int side, uint32_t v)
 static void scan(S *s, uint32_t off, uint32_t v, uint32_t mask)
 {
 	int i = segment(s, 0, off), k, xtensa = s->arch == XTENSA;
-	uint32_t p1 = 0, p2 = 0, p3 = 0, lo, hi, o, at, n, after = 1;
-	const struct mdz2_insn *l = s->last;
-	uint8_t *b = s->scan;
+	uint32_t p1 = 0, p2 = 0, p3 = 0, lo, hi, o, n, w, after = 1;
+	const struct mdz2_insn *l = s->last, first = l[0];
+	uint8_t *b = s->scan, *p;
 
 	if (mask) {
 		if (s->same_off == off && s->same_v == v && s->same_mask == mask) {
@@ -1302,66 +1304,60 @@ static void scan(S *s, uint32_t off, uint32_t v, uint32_t mask)
 	hi = lo + s->seg[0][i].len;
 	o = off - lo > SCAN ? (off - SCAN) & ~3U : lo;
 	hi = hi - off > SCAN ? off + SCAN : hi;
-	at = o;
-	n = 0; /* b[] has n bytes from offset at on */
 	while (o + 4 <= hi) {
-		const uint8_t *p;
-		uint32_t x, w;
-
-		if (o + 8 > at + n) {
-			at = o;
-			n = hi - o < sizeof(s->scan) ? hi - o : sizeof(s->scan);
-			if (s->io->read_old(s->io->ctx, at, b, n)) {
-				fail(s, MDZ_E_IO);
-				return;
-			}
+		n = hi - o < sizeof(s->scan) ? hi - o : sizeof(s->scan);
+		if (s->io->read_old(s->io->ctx, o, b, n)) {
+			fail(s, MDZ_E_IO);
+			return;
 		}
-		p = b + (o - at);
-		x = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
-		if (xtensa) {
-			if (after) { /* zeros and literals up to the next function */
-				uint32_t y = x | (uint32_t)p[3] << 24;
+		for (p = b; p < b + n - 3; p += w, o += w) {
+			uint32_t x = p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
 
-				if (o & 3) {
-					if (after == 2 || p[0] == 0) {
-						o++;
+			if (xtensa) {
+				if (after) { /* zeros and literals up to the next function */
+					uint32_t y = x | (uint32_t)p[3] << 24;
+
+					if (o & 3) {
+						w = 1;
+						if (after == 2 || p[0] == 0) {
+							continue;
+						}
+					} else if ((x & 0xf80fff) == 0x136) {
+						after = 0;
+					} else if (after == 2 || is_pointer(s, y) || y >> 20 == 0x400 ||
+						   y >> 20 == 0x600) {
+						after = 2;
+						w = 4;
 						continue;
 					}
-				} else if ((x & 0xf80fff) == 0x136) {
-					after = 0;
-				} else if (after == 2 || is_pointer(s, y) || y >> 20 == 0x400 ||
-					   y >> 20 == 0x600) {
-					after = 2;
-					o += 4;
-					continue;
 				}
-			}
-			w = p[0] & 8 ? (p[0] & 15) < 14 ? 2 : 4 : 3;
-			if (w == 2) {
-				x &= 0xffff;
-			}
-			after = x == 0xf01d || (x & 0x3f) == 6 || x == 0 || x == 0x90;
-		} else {
-			w = 2;
-			if ((x & 3) == 3) {
+				w = p[0] & 8 ? 2 : 3;
+				if (w == 2) {
+					w = (p[0] & 15) < 14 ? 2 : 4;
+					x = w == 2 ? x & 0xffff : x;
+				}
+				after = (0x2041 >> (x & 15) & 1) &&
+					(x == 0xf01d || (x & 0x3f) == 6 || x == 0 || x == 0x90);
+			} else if ((x & 3) == 3) {
 				w = 4;
 				x |= (uint32_t)p[3] << 24;
 			} else {
+				w = 2;
 				x &= 0xffff;
 			}
-		}
-		if (mask) {
-			if ((x & mask) == v) {
-				remember(&s->near[4], o >= off, x);
-				if (s->near[4].n[1] == MDZ2_NEAR) {
-					break;
+			if (mask) {
+				if ((x & mask) == v) {
+					remember(&s->near[4], o >= off, x);
+					if (s->near[4].n[1] == MDZ2_NEAR) {
+						return;
+					}
 				}
+				continue;
 			}
-		} else {
-			if (((p1 ^ l[0].v) & l[0].mask) == 0) {
+			if (((p1 ^ first.v) & first.mask) == 0) {
 				k = o >= off;
 				remember(&s->near[0], k, x);
-				if (p1 == l[0].v) {
+				if (p1 == first.v) {
 					remember(&s->near[1], k, x);
 				}
 				if (((p2 ^ l[1].v) & l[1].mask) == 0) {
@@ -1375,7 +1371,6 @@ static void scan(S *s, uint32_t off, uint32_t v, uint32_t mask)
 			p2 = p1;
 			p1 = x;
 		}
-		o += w;
 	}
 }
 
