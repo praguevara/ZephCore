@@ -258,7 +258,10 @@ static int cmd_check(char **v)
 	if (mdz_info(&d, m.patch_size, &in)) {
 		die("the patch has no header");
 	}
-	for (int i = 0; i < 2; i++) {
+	static const uint8_t mcuboot[4] = {0x3d, 0xb8, 0xf3, 0x96};
+	int signed_images = size[0] > 4 && size[1] > 4 && !memcmp(img[0], mcuboot, 4) && !memcmp(img[1], mcuboot, 4);
+
+	for (int i = 0; i < 2 && !signed_images; i++) {
 		uint32_t sp, pc, pos;
 
 		if (size[i] < 8) {
@@ -272,7 +275,7 @@ static int cmd_check(char **v)
 		}
 		code[i] = img[i] + pos;
 	}
-	if (memcmp(code[0], code[1], 6)) {
+	if (!signed_images && memcmp(code[0], code[1], 6)) {
 		die("the images start with different code: nodes would refuse to install");
 	}
 	for (uint32_t i = 0; !named && i + plen <= nnew; i++) {

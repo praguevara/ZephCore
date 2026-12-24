@@ -1334,16 +1334,20 @@ menu "Mesh firmware update (meshfw)"
 
 config ZEPHCORE_MESHFW
 	bool "Signed firmware patches over LoRa"
-	depends on ZEPHCORE_ROLE_REPEATER && SOC_SERIES_NRF52
-	depends on $(dt_nodelabel_exists,meshfw_loader)
+	depends on ZEPHCORE_ROLE_REPEATER
+	depends on (SOC_SERIES_NRF52 && $(dt_nodelabel_exists,meshfw_loader)) || BOOTLOADER_MCUBOOT
 	depends on FLASH_MAP && FLASH_PAGE_LAYOUT
 	help
 	  Receive, check, install and undo signed patches (docs/MESHFW.md,
-	  ADR 0022). Enabled by boards/common/meshfw.conf, whose overlay
-	  divides the application area into a loader page and two slots. The
-	  first install is the seed image (zephcore-seed.uf2) over USB.
+	  ADR 0022). Enabled by boards/common/meshfw.conf on nRF52840, whose
+	  overlay divides the application area into a loader page and two
+	  slots, and by meshfw_mcuboot.conf on boards with MCUboot. The first
+	  install is over USB.
 
 if ZEPHCORE_MESHFW
+
+config ZEPHCORE_MESHFW_MCUBOOT
+	def_bool BOOTLOADER_MCUBOOT
 
 config ZEPHCORE_MESHFW_KEY1
 	string "Release key 1 (Ed25519 public key, 64 hex digits)"
@@ -1361,6 +1365,7 @@ config ZEPHCORE_MESHFW_KEY2
 
 config ZEPHCORE_MESHFW_TRIAL_WDT
 	bool "Loader arms the hardware watchdog for unconfirmed images"
+	depends on !ZEPHCORE_MESHFW_MCUBOOT
 	help
 	  The loader starts the watchdog (300 s) only when it boots an image
 	  that is still on trial; the image feeds it. An exception to the

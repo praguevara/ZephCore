@@ -251,7 +251,7 @@ void mfw_boot_check(struct meshfw *m, enum meshfw_boot b)
 			mfw_log_event(
 				m, EVENT_STARTS,
 				m->cfg.to); /* crash, hang or power: never held against the release (P2-10) */
-			m->note = "last install went back: three starts without a verdict";
+			m->note = "last install went back: restarted without a verdict";
 		}
 	} else if (inst == INSTALL_BACK && m->version == m->cfg.from && m->cfg.back_to) {
 		m->phase = PHASE_BACK; /* power failed before the job was filed: the owner's order still

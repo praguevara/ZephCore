@@ -46,9 +46,11 @@ static int64_t next_tick, next_clock;
  * application did not configure. */
 static void wdt_feed()
 {
+#ifdef NRF_WDT
 	if (NRF_WDT->RUNSTATUS) {
 		NRF_WDT->RR[0] = WDT_RR_RR_Reload;
 	}
+#endif
 }
 
 /* ---- worker ---- */

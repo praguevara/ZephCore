@@ -137,6 +137,8 @@ static int step_build(struct meshfw *m, struct mdz_state *s)
 
 /* P2-14: both images start with the same code at their reset vector, inside the image, at the patch's link
  * address */
+#define MCUBOOT_MAGIC 0x96F3B83Du /* first word of an image for MCUboot */
+
 static int vector_ok(struct meshfw *m)
 {
 	const struct mdz_io io = {m, patch_rd, old_rd, new_rd, NULL, NULL};
@@ -146,6 +148,9 @@ static int vector_ok(struct meshfw *m)
 
 	if (mdz_info(&io, m->manifest.patch_size, &in) || old_rd(m, 0, v[0], 8) || new_rd(m, 0, v[1], 8)) {
 		return 0;
+	}
+	if (rd32(v[0]) == MCUBOOT_MAGIC && rd32(v[1]) == MCUBOOT_MAGIC) {
+		return 1; /* MCUboot looks at its images itself */
 	}
 	for (int i = 0; i < 2; i++) {
 		uint32_t pc = rd32(v[i] + 4), at = pc - 1 - in.base;

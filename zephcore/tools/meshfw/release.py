@@ -7,8 +7,9 @@
       openssl pkeyutl -sign -rawin -inkey release.key -in <name>.msg -out <name>.sig
     release.py OLD NEW --out DIR --release --pub release.pub --sig <name>.sig       step 2: the package
 
-OLD is the build that runs on the nodes, NEW the one they should get: zephyr.elf (best), zephyr.bin or
-zephcore-seed.uf2 of builds made with boards/common/meshfw.conf. Before anything is written, the package is taken apart
+OLD is the build that runs on the nodes, NEW the one they should get. nRF52: zephyr.elf (best), zephyr.bin or
+zephcore-seed.uf2 of builds made with boards/common/meshfw.conf. Boards with MCUboot, such as ESP32-S3:
+zephcore/zephyr/zephyr.signed.bin of builds made with boards/common/meshfw_mcuboot.conf. Before anything is written, the package is taken apart
 again with the code that runs on the node: signature, tags, patch, image.
 
 Writes <name>.mfw (the package; usbload.py sends it) and <name>.load.txt (its `fw load` lines, for a console by hand).
@@ -35,6 +36,19 @@ PAGE = 4096
 SLOT_B_PAGES = 81  # meshfw.overlay
 CHUNK = 152  # ZOTA_CHUNK
 PIECES_PER_PAGE = PAGE // CHUNK
+
+MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
+MCUBOOT_STORE_PAGES = 40  # meshfw_mcuboot.c
+MCUBOOT_STAGE_PAGES = 394  # the smallest slot in use (1816 KB, boards with 4 MB) without the rest of its end
+# Address of the first image byte, start and size of RAM, as the patch format takes them: it follows one range of flash
+# addresses and one of RAM. Which one helps most depends on the chip and the build, so all are tried.
+MCUBOOT_RANGES = (
+    (0, 0x20000000, 0x40000),  # none
+    (0x3BFE0000, 0x3FC00000, 0x100000),  # ESP32-S3, C3: constants
+    (0x41FE0000, 0x3FC00000, 0x100000),  # code
+    (0x427E0000, 0x40800000, 0x100000),  # C6: constants
+    (0x41FE0000, 0x40800000, 0x100000),
+)
 
 TAG_MAGIC = b"meshfw-image-v1\0"
 TAG = struct.Struct("<16s3I52s")  # struct meshfw_image_tag
@@ -73,6 +87,10 @@ class Build:
     def __init__(self, path):
         self.path = path
         data = Path(path).read_bytes()
+        self.mcuboot = data[:4] == MCUBOOT_MAGIC
+        if self.mcuboot:
+            self._signed(data)
+            return
         with tempfile.TemporaryDirectory() as tmp:
             if data[:4] == b"\x7fELF":
                 src = path
@@ -90,10 +108,7 @@ class Build:
         at = self.data.find(TAG_MAGIC)
         if at < 0:
             sys.exit(f"{path}: not an OTA build (no meshfw tag)")
-        _, self.base, length, version, product = TAG.unpack_from(self.data, at)
-        self.product = product.split(b"\0")[0].decode()
-        self.version = ".".join(str(version >> s & 255) for s in (24, 16, 8))
-        self.version_word = version
+        self.base, length = self._read_tag(at)
         if length < len(self.data) and not self.data[length:].strip(b"\xff"):
             self.data = self.data[:length]
             self.img.b = self.data
@@ -101,6 +116,26 @@ class Build:
             sys.exit(
                 f"{path}: {len(self.data)} bytes at {self.img.base:#x}, but the image says {length} at {self.base:#x}"
             )
+
+    def _signed(self, data):
+        """The file as MCUboot takes it is the image; its tag has no address and no length."""
+        at = data.find(TAG_MAGIC)
+        if at < 0:
+            sys.exit(f"{self.path}: not an OTA build (no meshfw tag)")
+        header, _, size = struct.unpack_from("<HHI", data, 8)
+        end = header + size
+        magic, tlv = struct.unpack_from("<HH", data, end) if end + 4 <= len(data) else (0, 0)
+        if magic != 0x6907 or end + tlv != len(data):
+            sys.exit(f"{self.path}: not a whole signed image; use zephyr.signed.bin")
+        self.data, self.base = data, 0
+        self._read_tag(at)
+
+    def _read_tag(self, at):
+        _, base, length, version, product = TAG.unpack_from(self.data, at)
+        self.product = product.split(b"\0")[0].decode()
+        self.version = ".".join(str(version >> s & 255) for s in (24, 16, 8))
+        self.version_word = version
+        return base, length
 
     @staticmethod
     def _flat(path, data):
@@ -137,6 +172,20 @@ class Build:
 
     def test_keys(self):
         return [n for n in (1, 2) if self.has_key(test_public(n))]
+
+
+def make_patch(old, new):
+    if not old.mcuboot:
+        return mdz.make(old.img, new.img)[0]
+    best = None
+    for base, ram, size in MCUBOOT_RANGES:
+        try:
+            patch, _ = mdz.make(*(mdz.Image(b.data, 0, 0, base, ram, size) for b in (old, new)))
+        except AssertionError:  # a range that does not suit this chip
+            continue
+        if best is None or len(patch) < len(best):
+            best = patch
+    return best
 
 
 def pkgtool(tmp):
@@ -194,7 +243,7 @@ def main():
     old, new = Build(a.old), Build(a.new)
     if old.product != new.product:
         sys.exit(f"two products: {old.product} and {new.product}")
-    if old.base != new.base:
+    if old.mcuboot != new.mcuboot or old.base != new.base:
         sys.exit("the builds are linked at different addresses")
     if new.version_word <= old.version_word:
         sys.exit(f"{new.version} is not newer than {old.version}")
@@ -206,12 +255,15 @@ def main():
                     "set CONFIG_ZEPHCORE_MESHFW_KEY1/2 and rebuild"
                 )
 
-    room = store_pages(pages(len(old.data)))
-    stage = SLOT_B_PAGES - 1 - room
+    if old.mcuboot:
+        room, stage = MCUBOOT_STORE_PAGES, MCUBOOT_STAGE_PAGES
+    else:
+        room = store_pages(pages(len(old.data)))
+        stage = SLOT_B_PAGES - 1 - room
     if pages(len(new.data)) > stage:
         sys.exit(f"does not fit: the new image needs {pages(len(new.data))} pages, the node has {stage}")
 
-    patch, _ = mdz.make(old.img, new.img)
+    patch = make_patch(old, new)
     a.out.mkdir(parents=True, exist_ok=True)
     name = f"{new.product.replace('/', '-')}-{old.version}-{new.version}" + ("" if a.release else "-TEST")
 

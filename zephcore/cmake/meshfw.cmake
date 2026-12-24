@@ -8,19 +8,29 @@
 set(_fw_core ${CMAKE_CURRENT_SOURCE_DIR}/lib/meshfw)
 set(_fw_adapter ${CMAKE_CURRENT_SOURCE_DIR}/adapters/meshfw)
 
+if(CONFIG_ZEPHCORE_MESHFW_MCUBOOT)
+  set(_fw_flash ${_fw_adapter}/meshfw_mcuboot.c)
+else()
+  set(_fw_flash ${_fw_adapter}/meshfw_flash.c)
+endif()
 file(GLOB _fw_core_sources ${_fw_core}/*.c)
 target_sources(app PRIVATE
   ${_fw_core_sources}
-  ${_fw_adapter}/meshfw_flash.c
+  ${_fw_adapter}/meshfw_keep.c
+  ${_fw_flash}
   ${_fw_adapter}/ZephyrMeshfw.cpp
 )
 target_include_directories(app PRIVATE ${_fw_core} ${_fw_adapter})
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ "${ZEPHCORE_FIRMWARE_VERSION}")
 math(EXPR _fw_version "(${CMAKE_MATCH_1} << 24) | (${CMAKE_MATCH_2} << 16) | (${CMAKE_MATCH_3} << 8)" OUTPUT_FORMAT HEXADECIMAL)
-set_property(SOURCE ${_fw_adapter}/meshfw_flash.c APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE ${_fw_flash} APPEND PROPERTY COMPILE_DEFINITIONS
   ZEPHCORE_MESHFW_VERSION=${_fw_version}u)
 if(ZEPHCORE_MESHFW_TEST_KEYS)
   set_property(SOURCE ${_fw_adapter}/ZephyrMeshfw.cpp APPEND PROPERTY COMPILE_DEFINITIONS ZEPHCORE_MESHFW_TEST_KEYS=1)
+endif()
+
+if(CONFIG_ZEPHCORE_MESHFW_MCUBOOT)
+  return()  # MCUboot is the loader, sysbuild makes the first-install images
 endif()
 
 # ---- Loader: linked at the first byte after the SoftDevice ----

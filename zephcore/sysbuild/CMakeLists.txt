@@ -36,5 +36,12 @@ if(_board_partitions_file)
         CACHE INTERNAL "MCUboot partitions overlay: shared with the app image")
 endif()
 
+# Firmware over LoRa needs a bootloader that can go back to the previous image.
+if("${EXTRA_CONF_FILE}" MATCHES "meshfw_mcuboot\\.conf")
+    list(APPEND SB_EXTRA_CONF_FILE "${CMAKE_CURRENT_LIST_DIR}/meshfw.conf")
+    set(mcuboot_EXTRA_CONF_FILE "${CMAKE_CURRENT_LIST_DIR}/mcuboot.conf;${CMAKE_CURRENT_LIST_DIR}/mcuboot_meshfw.conf"
+        CACHE INTERNAL "mcuboot.conf is only the default, so it is named too")
+endif()
+
 find_package(Sysbuild REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(sysbuild LANGUAGES)

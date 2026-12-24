@@ -533,7 +533,7 @@ bool wifi_ota_is_active(void)
 
 void wifi_ota_confirm_image(void)
 {
-#if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT)
+#if IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT) && !IS_ENABLED(CONFIG_ZEPHCORE_MESHFW) /* there a trial decides */
 	if (!boot_is_img_confirmed()) {
 		int ret = boot_write_img_confirmed();
 

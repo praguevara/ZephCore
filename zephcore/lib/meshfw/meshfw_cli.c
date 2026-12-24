@@ -307,7 +307,7 @@ static void cmd_log(struct meshfw *m, char *r)
 						  "went back,",
 						  "no relay proof,",
 						  "identity lost,",
-						  "3 starts failed,",
+						  "restarted,",
 						  "never ran",
 						  "got",
 						  "loaded"};

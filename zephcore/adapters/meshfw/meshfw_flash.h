@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT
  * meshfw_flash - flash side of the meshfw port: the areas of the portable core,
  * the loader's jobs, the bootloader preflight and the keep page.
+ * meshfw_flash.c: nRF52840 with our own loader. meshfw_mcuboot.c: any chip whose
+ * application runs from an MCUboot slot.
  */
 #ifndef MESHFW_FLASH_H
 #define MESHFW_FLASH_H
@@ -58,6 +60,11 @@ int meshfw_keep_put(struct meshfw_keep *k);		/* fills in magic, image_pages and 
 void meshfw_keep_clock(uint32_t clock);
 uint32_t meshfw_keep_last_clock(void);			/* 0 = none, or a 0 was noted: used up */
 void meshfw_keep_wipe(void);
+
+/* The page itself, by meshfw_flash.c or meshfw_mcuboot.c. keep_page(): valid until the next call of anything here. */
+const uint8_t *meshfw_keep_page(void);
+int meshfw_keep_erase(void);
+int meshfw_keep_write(uint32_t off, const void *buf, uint32_t len);
 
 #ifdef __cplusplus
 }

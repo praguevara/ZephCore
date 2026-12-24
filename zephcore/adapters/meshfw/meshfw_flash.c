@@ -10,7 +10,6 @@
 #include "meshfw_layout.h"
 
 #include <errno.h>
-#include <stddef.h>
 #include <string.h>
 #include <psa/crypto.h>
 #include <zephyr/device.h>
@@ -265,94 +264,17 @@ int meshfw_flash_go_back(void *ctx)
 }
 
 /* ---- keep page ---- */
-#define KEEP_MAGIC	0x504B465Au
-#define CLOCK_LOG	(KEEP_BASE + 3072u)
-#define CLOCK_WORDS	((PAGE - 3072u) / 4)
-
-BUILD_ASSERT(sizeof(struct meshfw_keep) <= 3072 && sizeof(struct meshfw_keep) % 4 == 0);
-
-static bool keep_check(const struct meshfw_keep *k, uint8_t out[8])
+const uint8_t *meshfw_keep_page(void)
 {
-	uint8_t h[32];
-	size_t n;
-
-	if (k->id_len > sizeof(k->id) || k->prefs_len > sizeof(k->prefs) ||
-	    psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t *)&k->clock,
-			     offsetof(struct meshfw_keep, check) - offsetof(struct meshfw_keep, clock), h,
-			     sizeof(h), &n) != PSA_SUCCESS) {
-		return false;
-	}
-	memcpy(out, h, 4);
-	if (psa_hash_compute(PSA_ALG_SHA_256, k->id, sizeof(k->id) + sizeof(k->prefs), h, sizeof(h), &n) !=
-	    PSA_SUCCESS) {
-		return false;
-	}
-	memcpy(out + 4, h, 4);
-	return true;
+	return (const uint8_t *)KEEP_BASE;
 }
 
-const struct meshfw_keep *meshfw_keep_get(void)
+int meshfw_keep_erase(void)
 {
-	const struct meshfw_keep *k = (const struct meshfw_keep *)KEEP_BASE;
-	uint8_t check[8];
-
-	if (k->magic != KEEP_MAGIC || !keep_check(k, check) || memcmp(check, k->check, sizeof(check)) != 0) {
-		return NULL;
-	}
-	return k;
+	return flash_erase(flash_dev, KEEP_BASE, PAGE);
 }
 
-int meshfw_keep_put(struct meshfw_keep *k)
+int meshfw_keep_write(uint32_t off, const void *buf, uint32_t len)
 {
-	k->magic = KEEP_MAGIC;
-	k->image_pages = DIV_ROUND_UP(meshfw_flash_running_len(NULL), PAGE);
-	k->reserved = 0;
-	if (!keep_check(k, k->check)) {
-		return -EINVAL;
-	}
-	int rc = flash_erase(flash_dev, KEEP_BASE, PAGE);
-
-	/* The magic last: a write cut short leaves no valid page. */
-	if (rc == 0) {
-		rc = flash_write(flash_dev, KEEP_BASE + 4, (const uint8_t *)k + 4, sizeof(*k) - 4);
-	}
-	if (rc == 0) {
-		rc = flash_write(flash_dev, KEEP_BASE, &k->magic, 4);
-	}
-	return rc ? rc : meshfw_keep_get() ? 0 : -EIO;
-}
-
-uint32_t meshfw_keep_last_clock(void)
-{
-	const struct meshfw_keep *k = meshfw_keep_get();
-	uint32_t last = k ? k->clock : 0;
-
-	/* Entries only grow; a torn one may read low (ignored) but never as a time that is
-	 * days ahead: at most an hour passes between two entries, a week is generous. */
-	for (uint32_t i = 0; k && i < CLOCK_WORDS; i++) {
-		uint32_t v = fl_rd(CLOCK_LOG + 4 * i);
-
-		if (v == 0) {
-			return 0;
-		}
-		if (v != UINT32_MAX && v > last && v - last < 7 * 86400u) {
-			last = v;
-		}
-	}
-	return last;
-}
-
-void meshfw_keep_clock(uint32_t clock)
-{
-	for (uint32_t i = 0; i < CLOCK_WORDS; i++) {
-		if (fl_rd(CLOCK_LOG + 4 * i) == UINT32_MAX) {
-			fl_wr(CLOCK_LOG + 4 * i, clock);
-			return;
-		}
-	}
-}
-
-void meshfw_keep_wipe(void)
-{
-	(void)flash_erase(flash_dev, KEEP_BASE, PAGE);
+	return flash_write(flash_dev, KEEP_BASE + off, buf, len);
 }
