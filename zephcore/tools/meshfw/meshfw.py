@@ -51,7 +51,7 @@ DOMAIN = b"ZephCore-OTA-v1\0"
 QUERY, OFFER, WANT, PIECE = 0xD1, 0xD2, 0xD3, 0xD4
 PIECE_HEAD = 8
 MAX_REPEATERS = 4
-ROUTED_PATCH_MAX = 10 * 1024
+ROUTED_PATCH_MAX = 20 * 1024
 LOADS_PER_DAY = 20
 COLLECT_S = 10.0
 HOUR, DAY = 3600.0, 86400.0
@@ -875,7 +875,7 @@ def arguments():
     u.add_argument("repeater", nargs="+", help="names; a version such as 1.19.2 at the end, else the newest")
     u.add_argument("--package", action="append", default=[], help="own package files or a folder with them, instead of a download")
     u.add_argument("--duty", type=float, default=5.0, help="percent of any hour that all senders may use, 0.1 to 100 (default 5)")
-    u.add_argument("--force", action="store_true", help="also patches over 10 KB through repeaters")
+    u.add_argument("--force", action="store_true", help="also patches over 20 KB through repeaters")
     u.add_argument("--no-install", action="store_true", help="only deliver; install later with `cmd REPEATER fw install VERSION`")
     x = sub.add_parser("cmd", parents=[common], help="send a command to a repeater")
     x.add_argument("repeater")

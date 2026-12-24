@@ -1,165 +1,166 @@
-# Updating a repeater over LoRa
+# Updating repeaters over LoRa
 
-For the owner of nRF52840 and ESP32-S3 repeaters (Heltec V4.3 and others, [see below](#esp32-s3)). Decisions and limits: [ADR 0022](adr/0022-firmware-over-lora.md); all commands:
-[CLI_commands.md](CLI_commands.md#firmware-over-lora-zephcore-only-nrf52840-repeaters-built-with-boardscommonmeshfwconf-esp32-s3-with-meshfw_mcubootconf).
+> **Not yet run on real hardware or on a radio.** Everything here was tested on a PC and in emulators. Try it on a node on your desk, cable at
+> hand, before any node that you cannot reach.
 
-> **Not yet run on hardware or on a radio.** Everything below was tested on a PC and in an emulator. Try it on a node on your
-> desk, cable at hand, before any node you cannot reach.
+You run one program on your PC, with your companion radio attached. It fetches a small patch, signs it with your companion's key and sends it
+to your repeater, also through other people's stock repeaters. The repeater rebuilds the new firmware from the one it has, tries it for a day,
+and goes back by itself if it does not relay.
 
-In short: you make a signed patch for exactly the build your node runs, put it into a *holder*, and tell the node `fw update`. It
-fetches the patch, rebuilds the new release and installs it. A new release has to prove for 24 hours that it still relays; if it
-does not, the node returns to the old one. Nothing is installed that you did not order and sign.
+    meshfw.py update HILL
 
-## 1. Enrol a node: once, with a cable
+What you need: a repeater from [the list](#boards), a companion with any current MeshCore firmware (USB, WiFi or Bluetooth), a PC with Python
+3.10 or newer, and once, for each repeater, a cable.
 
-    west build -b sensecap_solar zephcore --pristine -- \
-      -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw.conf" \
-      -DCONFIG_ZEPHCORE_MESHFW_KEY1='"<your public key>"' -DCONFIG_ZEPHCORE_MESHFW_KEY2='"<your second key>"'
+## 1. First time: with a cable
 
-The key can also be set later, over the mesh as admin: `set fw.key1 <64 hex digits>`. Any Ed25519 public key will do, so also that
-of your companion. Keep a second key in a safe place and put it into `key2`.
+Take the file for your board from the newest `-ota` [release](../../../releases) of this repository.
 
-**Display.** Image and package share one half of the flash. These builds leave the display code out, else boards with a display have
-room for a patch of 3 to 4 KB, or for none. To keep it, build with `-DCONFIG_ZEPHCORE_UI_DISPLAY=y`; `release.py` says how many pages
-a node then has.
-
-Copy `build/zephyr/zephcore-seed.uf2` to the node's USB drive (or send `zephcore-seed.zip` with a DFU app). Name, identity, settings and
-regions stay. **Keep `build/zephyr/zephyr.elf`**: later patches are made from it. Then check:
-
-| Command | Good answer |
-|---|---|
-| `ver` | ends in `-ota`. With `+testkeys` anybody can sign for this node: desk only |
-| `fw` | `idle: running 1.19.0`. `off: ... no loader here` or a refusal about the bootloader: this node cannot take updates |
-
-### ESP32-S3
-
-Builds for: Heltec V3, V4, V4.3, V4 R8, Wireless Tracker and Tracker V2, LilyGo T3-S3, XIAO ESP32S3, Meshnology W12, Station G2. Not yet:
-ESP32-C3 and C6 (not tried), nRF54L and MG24 (no second slot), the original ESP32 (T-Beam).
-
-These boards use MCUboot, so the build line and the files differ; all `fw` commands are the same.
-
-    west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild -- \
-      -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf" \
-      -DCONFIG_ZEPHCORE_MESHFW_KEY1='"<your public key>"' -DCONFIG_ZEPHCORE_MESHFW_KEY2='"<your second key>"'
-    python3 -m esptool --chip esp32s3 write-flash 0x0 build/mcuboot/zephyr/zephyr.bin \
-      0x10000 build/zephcore/zephyr/zephyr.signed.bin
-
-Use the cable for this first time, and write **both** files: the usual bootloader of these boards only overwrites and cannot go back. With
-that one still in place `fw` says `the loader or bootloader here cannot take an update`. Name, identity, settings and regions stay; do not
-use `erase-flash`.
-
-- **Keep `build/zephcore/zephyr/zephyr.signed.bin`** instead of the `.elf`; `release.py` takes these files as OLD and NEW.
-- Patches are larger. 1.19.0 to 1.19.1 is 52 KB on the V4.3 (8 KB on a P1), because much of the WiFi code changed: 2 hours at 5 % duty
-  in direct range, 1 hour at 10 %. Through repeaters it needs `force`; WiFi (`start ota`) is the better way if you can get near.
-- A trial has **one** start, not three: a crash, `reboot` or loss of power before the 24 hours are over brings the old release back.
-  With a weak battery install by day.
-- The node is offline for about a minute while MCUboot swaps the images (estimated, not measured).
-- The display stays in the build; there is room for it.
-- `start ota` over WiFi still works. It replaces a package that is waiting in the same place, and there is no trial.
-
-### Before the roof
-
-A good first step, before the node goes on a roof: one update and one `fw back` at the desk.
-
-Without the watchdog option (the default) an image that hangs hard has no automatic way back. Install remotely only where somebody
-can reach the node.
-
-## 2. Make the package
-
-    zephcore/tools/meshfw/release.py old/zephyr.elf new/zephyr.elf --out out --release
-
-It writes a `.msg` file; sign that with your key (the command is in `release.py --help`) and run it again with `--pub` and `--sig`. The
-result, a `.mfw` file, fits only nodes that run exactly the old build. The tool stops if the patch does not fit such a node: then this step
-needs a cable or Bluetooth.
-
-## 3. Choose the holder
-
-**A. Another enrolled repeater in direct range.** Load the package over its USB port; this does not install it there:
-
-    zephcore/tools/meshfw/usbload.py /dev/ttyACM0 zephcore-...-1.19.0-1.19.1.mfw
-
-**B. Your companion and a PC, also through stock repeaters.** A normal way to update, and the usual one if you have no second enrolled
-repeater within range. The companion needs no special firmware:
-
-    zephcore/tools/meshfw/holder.py /dev/ttyACM0 zephcore-...-1.19.0-1.19.1.mfw       # or <address>:<port> for WiFi
-
-Leave it running until the node says `ready`. The phone app cannot use the same companion meanwhile.
-
-If your companion hears the node directly, no path is needed. Otherwise give the repeaters **from the node to you**, nearest to
-the node first: `fw get 1.19.1 via a1b2,77c0`. These are the first 2 or 4 hex digits of their public keys; use 4, two repeaters can share
-2. The path must work both ways.
-
-**What it costs the repeaters on the path.** Each of them sends every packet again, and ahead of its other traffic; their owners are not
-asked. Air time per repeater for a typical patch at SF8 / 62.5 kHz:
-
-| Patch | Packets | Air time per sender | At 5 % duty, direct | through 1 repeater | through 2 |
-|---|---|---|---|---|---|
-| 3 KB | 23 | 23 s | 8 min | 16 min | 24 min |
-| 8 KB | 55 | 56 s | 20 min | 40 min | 1 h |
-| 10 KB | 72 | 74 s | 25 min | 50 min | 1.2 h |
-
-(Computed, without losses; count on more on a busy channel. All repeaters on the way share the one budget.) So: ask before you use
-somebody else's repeater. At most 4 repeaters; more than 10 KB only with `force`.
-
-**Duty.** `set fw.duty` on a node and `--duty` of `holder.py`: 0.1 to 100 % of any hour, default 5. A higher duty does not send more, it
-sends the same sooner; above 30 % it gains little, and a node that sends does not hear. The law counts everything a node sends (10 % on
-869.4 to 869.65 MHz in the EU); `set dutycycle` limits that total. Every packet waits for a free channel (CAD) as all others do.
-
-## 4. Update one node
-
-As admin, over the mesh or USB:
-
-| You type | The node answers | Meaning |
+| Chip | File | How |
 |---|---|---|
-| `fw update 1.19.1` | `asking: ...` | It looks for a holder. The rest happens by itself |
-| `fw` | `getting: 1.19.1, 31/55 pieces, ...` | Progress. It survives a restart and goes on by itself |
-| `fw` | `building: ...` | Rebuilds the release and compares it with the signed checksum |
-| `fw` | `ready: ... installs by itself; waiting: ...` | Something is in the way, such as a low battery or a neighbour in a trial. It tries again every 30 to 40 minutes |
-| `fw` | `installing: ...` | Up to 6 minutes of tests with the old firmware, then about 20 s offline |
-| `fw` | `trial: 1.19.1, 3 h up of 24, missing: relayed. ...` | Running, not yet kept. `missing` is the proof it still waits for |
-| `fw` | `holding: running 1.19.1; ...` | Kept. It now serves the package to others |
+| nRF52840 | `...-ota.uf2` | Double-press reset, copy it to the USB drive. Or send the `.zip` with a DFU app |
+| ESP32, all kinds | `...-ota-merged.bin` | `python3 -m esptool write-flash 0x0 FILE`, or a web flasher at address 0. **Do not erase first** |
+| nRF54L, MG24 | `...-ota.hex` | With the debug probe that you use today. **Do not erase the chip** |
 
-To decide about the installation yourself, type `fw get 1.19.1`, and `fw install 1.19.1` when it is `ready`.
+Name, identity, settings and regions stay. An ESP32 needs this file even if its firmware is up to date: it holds another bootloader, one that can
+go back. WiFi updates cannot replace that.
 
-The four proofs: `heard` a valid packet, `answered` by a neighbour, `trace` through a neighbour and back, `relayed`: another repeater
-passed on something this one had forwarded. A quiet place may need longer than 24 hours. After 72 hours without them the node goes back.
-`fw keep 1.19.1` ends the trial if you know better.
+Then ask the repeater, in the app: `ver` ends in `-ota`, and `fw` answers `idle: running 1.19.1`.
 
-During a trial, `reboot` and radio changes need `force` at the end: every restart uses one of three trial starts (ESP32-S3: the only one).
+**Desk test.** Do one update and one `fw back` before the node goes on a roof.
 
-**Changing your mind.** `fw drop` cancels until the node is about to restart, `fw back` after that. `fw pause` holds everything for a while.
-A new `fw update` replaces the old one while it downloads; in a trial it is refused until `fw keep` or `fw back`.
+## 2. The program
 
-**When a sender disappears**, the pieces stay. The node asks again, every 30 minutes for three days and then every 6 hours, and takes the
-rest from whoever has the package.
+Take `meshfw.py` from the same release. With [uv](https://docs.astral.sh/uv/): `uv run meshfw.py ...`. Without:
 
-## 5. Several nodes
+    pip install pyserial bleak
+    python3 meshfw.py list
 
-Type `fw update` on all of them. Nodes with the **same build** store what they overhear, also from a transfer to another node, and each one
-that has the package serves the next. Neighbours take turns with the installation, so that the network does not lose two at once; a
-node in a trial says so every hour. (It can still happen when a packet with that message is lost.) Different boards, and nodes with
-another old release, need different packages.
+It finds a companion on USB by itself. Else: `-c COM5`, `-c 192.168.1.20:5000`, `-c ble`. Close the phone app first, a companion talks to one program
+at a time. Messages that arrive meanwhile are printed, because the app will not see them any more.
 
-A trial takes a day, so a network in which everybody hears seven others needs eight to ten days until all are done (simulated, 100 nodes);
-the packages are everywhere within hours.
-
-## 6. Go back
-
-`fw back`, in a trial or after it. About 20 to 30 s offline. It works until the next package is being built, which needs the space. Identity and
-settings are not touched. Back to stock firmware: copy the stock UF2 to the USB drive; over LoRa the node can then no longer be updated until it is enrolled again.
-
-## 7. When it says no
-
-| Reply contains | What to do |
+| | |
 |---|---|
-| `made for another build` | The package was made from another old build. Compare `ver`, use the right `zephyr.elf` |
-| `signer unknown`, `signature wrong` | Signed with a key this node does not have (`fw keys`) |
-| `does not fit` | Patch or image too large for this node: cable or Bluetooth |
-| `no offer yet` | No holder in range or on this path. Is `holder.py` running? Is the path right in both directions? |
-| `a neighbour is installing or in a trial` | `fw update` waits by itself; `force` insists |
-| `the battery is low` | It waits for sun; `lowbat` insists |
-| `nobody repeated our floods yet` | After a restart it first wants to see that it relays now. It waits by itself, 24 hours at most |
-| `loader or bootloader here cannot take an update` | Enrol again (ESP32-S3: the bootloader too); if it stays on an nRF52840, this bootloader checks the application and cannot be used |
-| `failed its health check here` | This release did not relay on this node. Do not force it before you know why |
-| `last install went back: restarted without a verdict` | The new release crashed or lost power three times (ESP32-S3: once) |
-| `firmware on trial` | A command that would endanger the trial. Add `force`, or wait |
+| `meshfw.py list` | Repeaters that your companion knows, and the way to them |
+| `meshfw.py status HILL ROOF` | What they are doing |
+| `meshfw.py update HILL ROOF` | Newest release. `update HILL 1.19.2`: this one |
+| `meshfw.py cmd HILL fw back` | Any repeater command |
+
+It asks for the admin password if needed. The first time it also asks whether the repeater may take updates signed by your companion; that
+sets `fw.key1` on the node. So updates come from you, whatever a download site does later: a repeater installs nothing that you did not sign.
+
+**Leave it running until it says that a repeater has everything.** Stopping does no harm: the pieces stay on the node, and the same command goes on.
+
+### How long
+
+| Patch from 1.19.0 to 1.19.1 | Size | Air time | At 5 % duty | through 1 repeater | through 2 |
+|---|---|---|---|---|---|
+| nRF52, nRF54L, MG24 | 7 to 8 KB | 1 min | 20 min | 40 min | 1 h |
+| Original ESP32, C3, C6 | 10 to 12 KB | 1.5 min | 30 min | 1 h | 1.5 h |
+| ESP32-S3 | 19 KB | 2.3 min | 45 min | 1.5 h | 2.3 h |
+
+(SF8, 62.5 kHz, computed without losses. A busy channel takes longer.)
+
+`--duty 10` makes it twice as fast. It is the share of any hour that all senders on the way may use together. The law counts everything that a
+node sends: 10 % on 869.4 to 869.65 MHz in the EU.
+
+Every repeater on the way sends the patch once more, ahead of its other traffic, and its owner is not asked. So ask before you use somebody
+else's for anything large. At most 4 repeaters; more than 20 KB only with `--force`.
+
+### Several repeaters
+
+Name them all in one command. Those with the same board and version listen to each other's transfer, so ten cost little more than one, and each one
+that has the patch can pass it on. They install one after the other, so that the network does not lose two neighbours at once. With a trial of a day
+each, a network where everybody hears seven others is done after a week or so (simulated, 100 nodes).
+
+## 3. What the repeater does
+
+`fw` says it, in the app or with `status`:
+
+| Answer starts with | |
+|---|---|
+| `asking`, `getting` | Looking for a sender, then `31/55 pieces` |
+| `building` | Rebuilds the firmware and compares it with the signed checksum |
+| `ready` | Something is in the way, such as a low battery or a neighbour in a trial. It tries again every 30 to 40 minutes |
+| `installing` | Up to 6 minutes of tests with the old firmware, then offline: 20 s (nRF52) to a minute (ESP32, estimated) |
+| `trial` | Runs the new release and collects proof. `missing` is what it waits for |
+| `holding` | Kept. It serves the patch to others |
+
+**The trial** lasts at least 24 hours. The repeater has to hear a packet, get an answer from a neighbour, get a trace through a neighbour back, and
+see another repeater pass on something that this one had forwarded. Without all four after 72 hours it goes back.
+
+It also goes back when the new firmware crashes: on nRF52 at the third start without a verdict, on all others **at the first restart**, also after a
+loss of power. With a weak battery, install by day. What does not end by itself: a firmware that hangs so hard that it neither runs nor restarts.
+
+| Command | |
+|---|---|
+| `fw back` | Previous release: ends a trial, or undoes a finished update. Works until the next patch is being built |
+| `fw keep 1.19.2` | Ends the trial, if you know better |
+| `fw drop` | Forget the download, or an installation that has not begun |
+| `fw pause` | Hold everything for a day |
+
+During a trial, `reboot` and radio changes want `force` at the end. A new `fw update` replaces an older one while it downloads; during a trial it is
+refused until `fw keep` or `fw back`. All commands: [CLI_commands.md](CLI_commands.md).
+
+## 4. When it says no
+
+| | |
+|---|---|
+| `patch ... does not exist for the exact build it runs` | Patches fit one exact build. This node runs another one, such as your own build: see [own builds](#own-builds) |
+| `signer unknown` | The node does not know the key of your companion: `meshfw.py update` offers to set it |
+| `takes updates from two other keys only` | Two other keys are set. The message says how to replace one |
+| `does not fit` | The new release is too large for this node: cable |
+| `no offer yet` | The node does not hear you. Is the program running? Is the path right in both directions? |
+| `a neighbour is installing or in a trial` | It waits by itself |
+| `the battery is low` | It waits for sun; `fw install 1.19.2 lowbat` insists |
+| `nobody repeated our floods yet` | It wants to see that it relays now, before it changes anything. It waits, 24 hours at most |
+| `loader or bootloader here cannot take an update` | Do step 1 again. If it stays on an nRF52840, its bootloader checks the application, and this node cannot take updates |
+| `failed its health check here` | This release did not relay on this node. Find out why before you force it |
+| `last install went back: ...` | The new release crashed or lost power during its trial |
+
+## Boards
+
+All of these build, and their update logic passed on a PC. **None has been tried on a real board yet.**
+
+| Chip | Boards |
+|---|---|
+| nRF52840 | all of ZephCore's |
+| ESP32-S3 | Heltec V3, V4, V4 R8, V4.3, Wireless Tracker, Tracker V2, LilyGo T3-S3, XIAO ESP32S3, Meshnology W12, Station G2, ThinkNode M9 |
+| ESP32-C3, C6, S31 | XIAO ESP32C3, XIAO ESP32C6, LilyGo T-Lora C6, S31 CoreBoard |
+| ESP32 | T-Beam (SX1262), TTGO LoRa32 |
+| nRF54L, MG24 | XIAO nRF54L15, ME25LS02, LR2021 EVK (nRF54L15 and LM20A), XIAO MG24 |
+
+* **Not possible: Wio-E5 mini (STM32WL).** The update code needs about 35 KB of flash and 30 KB of RAM; this chip has 33 KB and 4 KB left, and no
+  room for a second firmware. It relays updates for others as any repeater does.
+* ThinkNode M1, MeshTracker X1 and Wio Tracker L1 are the fullest: a release that grows by more than 4 to 6 KB needs a cable there.
+* nRF52840 builds leave the display code out, to have room for patches. Build with `-DCONFIG_ZEPHCORE_UI_DISPLAY=y` to keep it.
+* On ESP32, `start ota` over WiFi works as before. It has no trial.
+
+**Back to stock firmware:** install the stock file by cable (ESP32: the `-merged.bin`). The node can then not be updated over LoRa any more.
+
+## Own builds
+
+    west build -b sensecap_solar zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw.conf"      # nRF52840
+    west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild -- \
+      -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"                                          # all others
+
+The first install is `build/zephyr/zephcore-seed.uf2` on nRF52840, `west flash` on the others. **Keep the build**: patches are made from
+`build/zephyr/zephyr.elf` (nRF52840) or `build/zephcore/zephyr/zephyr.signed.bin`.
+
+    zephcore/tools/meshfw/release.py OLD NEW --out patches
+    zephcore/tools/meshfw/meshfw.py update HILL --package patches
+
+A repeater on USB can take a patch by cable and then serve it to its neighbours: `meshfw.py sign FILE`, then `meshfw.py load FILE -c PORT`.
+
+## Releases
+
+`.github/workflows/meshfw-release.yml` looks once a day for a new ZephCore release. It merges it, runs the tests, builds every published repeater,
+makes patches from the last three releases and publishes `<version>-ota`. If the merge conflicts or a test fails, it publishes nothing and
+the run is red.
+
+To switch it on in a fork: make the branch with this workflow the default branch (Settings, General), and enable workflows on the Actions tab. The
+first release comes from *Run workflow*. Releases are marked as pre-releases, and the program asks before it installs one, until somebody has
+tried them on real boards: then set `prerelease: "false"` in the workflow. GitHub switches scheduled workflows off after 60 days without
+activity in the repository.
+
+Decisions and limits: [ADR 0022](adr/0022-firmware-over-lora.md). Frames: [PROTOCOL.md](../zephcore/lib/meshfw/PROTOCOL.md).

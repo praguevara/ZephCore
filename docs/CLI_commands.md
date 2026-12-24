@@ -198,7 +198,7 @@ off does not count. Packet-logging builds print a `DEAD` line for each refused r
 
 ---
 
-## Firmware over LoRa (ZephCore only; nRF52840 repeaters built with `boards/common/meshfw.conf`, ESP32-S3 with `meshfw_mcuboot.conf`)
+## Firmware over LoRa (repeaters with an `-ota` build)
 
 Step by step, and what each reply means: [MESHFW.md](MESHFW.md). Every reply starts with the state of the node (`idle`, `asking`,
 `getting`, `building`, `ready`, `installing`, `trial`, `going back`, `holding`, ...). Versions are written `1.19.1`.
@@ -206,7 +206,7 @@ Step by step, and what each reply means: [MESHFW.md](MESHFW.md). Every reply sta
 | Command | Description |
 |---------|-------------|
 | `fw` | State, progress, and what is missing |
-| `fw update <version> [via <hash,hash,...>] [force]` | Fetch the package that takes this build to `<version>`, rebuild the release and install it; waits by itself while the battery is low or a neighbour is in a trial. Without `via` only nodes in direct range are asked. `via`: the repeaters between here and the holder, nearest to here first, 2 or 4 hex digits each, all the same length, 8 bytes at most (4 repeaters with 4 digits). `force`: a release that failed its health check here, or a patch over 10 KB through repeaters |
+| `fw update <version> [via <hash,hash,...>] [force]` | Fetch the package that takes this build to `<version>`, rebuild the release and install it; waits by itself while the battery is low or a neighbour is in a trial. Without `via` only nodes in direct range are asked. `via`: the repeaters between here and the holder, nearest to here first, 2 or 4 hex digits each, all the same length, 8 bytes at most (4 repeaters with 4 digits). `force`: a release that failed its health check here, or a patch over 20 KB through repeaters |
 | `fw get <version> [via ...] [force]` | The same without installing |
 | `fw install <version> [lowbat] [force]` | Install the package that is `ready`, then about 20 s offline and a trial of at least 24 h |
 | `fw back` | Previous release: ends a trial, or undoes a confirmed update |
@@ -215,11 +215,11 @@ Step by step, and what each reply means: [MESHFW.md](MESHFW.md). Every reply sta
 | `fw drop` | Forget the package and the download, and cancel an installation that has not restarted the node yet |
 | `fw log` | The last events |
 | `fw keys` | Fingerprints of the release keys. `TEST KEYS`: anybody can sign for this build |
-| `fw load <offset> <hex>` | *(USB only)* A part of a package file; use `tools/meshfw/usbload.py` |
+| `fw load <offset> <hex>` | *(USB only)* A part of a package file; use `tools/meshfw/meshfw.py load` |
 | `set fw.share on\|off` | Keep and serve packages overheard for this build. Default on |
 | `set fw.duty <0.1-100>` | Air time for firmware, percent of any hour. Default 5.0. `set dutycycle` limits the total of the node |
 | `set fw.lock off\|usb` | `usb`: updates and key changes only over the cable. Only the cable opens it again |
-| `set fw.key1 <64 hex digits>\|default`, `fw.key2` | Replace a release key (Ed25519 public key, for example that of your companion) |
+| `set fw.key1 <64 hex digits>\|default`, `fw.key2` | Whose signature this node takes: an Ed25519 public key, usually that of your companion. `tools/meshfw/meshfw.py` sets it. Published builds have none at first |
 | `get fw.share`, `get fw.duty`, `get fw.lock` | Current values |
 
 A remote admin command holds 160 characters, more than the longest `fw update` needs.

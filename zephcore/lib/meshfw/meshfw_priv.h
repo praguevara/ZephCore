@@ -30,7 +30,7 @@
 #define ASK_LIMIT_MS  (30 * MIN_MS)
 #define AUTO_RETRY_MS (30 * MIN_MS)
 #define ROUTE_HOPS    4u /* repeaters, and bytes of patch, on a route without `force` */
-#define ROUTE_BYTES   10240u
+#define ROUTE_BYTES   20480u
 #define LOW_MV        3500u
 #define BUILD_TRIES   3u
 #define ROUNDS        2u /* different routes a holder serves in turn */

@@ -41,9 +41,9 @@ project; ZephCore follows them and does not change what goes over the air.
 > More on that [at the bottom](#who-wrote-this).
 
 > [!IMPORTANT]
-> **This fork adds firmware updates over LoRa** for nRF52840 and ESP32-S3 repeaters (Heltec V4.3 and others): signed patches of a few KB, also through stock repeaters,
-> with a trial and an automatic way back. See [docs/MESHFW.md](docs/MESHFW.md). It is tested in simulation and in an emulator and
-> **has not run on real hardware yet**. It is a build option; without it the firmware is unchanged. Based on release 1.19.1.
+> **This fork adds firmware updates over LoRa**, for repeaters on nRF52840, ESP32, nRF54L and MG24: `meshfw.py update HILL` on a PC with a stock
+> companion. Small signed patches, also through stock repeaters, with a trial and an automatic way back:
+> [docs/MESHFW.md](docs/MESHFW.md). It is tested on a PC and in emulators and **has not run on real hardware yet**.
 
 ## Get it on your device
 

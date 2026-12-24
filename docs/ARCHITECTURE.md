@@ -145,7 +145,7 @@ zephcore/
 │
 ├── lib/monocypher/         # Vendored crypto library (Ed25519/X25519)
 ├── lib/meshfw/             # Firmware over LoRa: portable core, patch decoder, loader (PROTOCOL.md)
-├── tools/                  # Formatter (flash erase), LR1110 firmware updater, meshfw/ (seed image, packages, PC holder)
+├── tools/                  # Formatter (flash erase), LR1110 firmware updater, meshfw/ (seed image, packages, the PC program)
 ├── CMakeLists.txt          # Build orchestration
 ├── Kconfig                 # All ZephCore configuration options
 ├── Kconfig.psram           # ESP32 PSRAM auto-enable from devicetree
@@ -843,7 +843,7 @@ Autonomous operation features:
 - **Temporary radio params**: `tempradio` command applies freq/bw/sf/cr via `LoRaRadio::setRadioOverride()` (does not mutate `_prefs`); auto-revert timer calls `clearRadioOverride()` to fall back to saved prefs
 - **WiFi+MQTT uplink** (ESP32, `CONFIG_ZEPHCORE_REPEATER_UPLINK`): `RepeaterUplink.cpp` reports packets observer-style while still repeating; configured via `set uplink.*` CLI
 
-- **Firmware over LoRa** (nRF52840 `boards/common/meshfw.conf`, ESP32-S3 `boards/common/meshfw_mcuboot.conf`, ADR 0022): the portable core in `lib/meshfw` is fed by `adapters/meshfw`. `RepeaterMesh` implements `MeshfwHost`: raw frames out at priority 254 (`meshfwSend()`), every direct `RAW_CUSTOM` in through `Mesh::onRawDataHeard()` before routing, and four kinds of health evidence (a packet heard, a DISCOVER_RESP, a TRACE over a neighbour back, a forwarded flood heard with another hash after ours). The worker thread runs at the lowest priority; `meshfw_loop()` runs on every pass of the server event loop
+- **Firmware over LoRa** (nRF52840 `boards/common/meshfw.conf`, all others `boards/common/meshfw_mcuboot.conf`, ADR 0022): the portable core in `lib/meshfw` is fed by `adapters/meshfw`. `RepeaterMesh` implements `MeshfwHost`: raw frames out at priority 254 (`meshfwSend()`), every direct `RAW_CUSTOM` in through `Mesh::onRawDataHeard()` before routing, and four kinds of health evidence (a packet heard, a DISCOVER_RESP, a TRACE over a neighbour back, a forwarded flood heard with another hash after ours). The worker thread runs at the lowest priority; `meshfw_loop()` runs on every pass of the server event loop
 
 ### 6.3.1 ForwarderMesh
 
@@ -1314,7 +1314,7 @@ New drivers in `patches/zephyr-new/` (LR11xx, LR20xx, the ZephCore operation lay
 **nRF52840 with `meshfw.conf`** (either SoftDevice): the App area becomes loader 4KB → job pages 8KB → slot A 332KB (v6) / 328KB (v7) → slot B 324KB @0x7C000 → core records 8KB @0xCD000 → keep page 4KB @0xCF000. In slot B the staged image starts one page in (the previous image lies at its start after an install) and the package fills it from the top page downwards; `meshfw_store_pages()` divides the rest
 **ESP32 (4MB)**: Boot + App → LFS 192KB + NVS 16KB
 **ESP32-S3 (8/16MB)**: Boot + App → LFS 384KB + NVS 16KB
-**ESP32-S3 with `meshfw_mcuboot.conf`**: partitions unchanged. Slot 1 from its start: staged or previous image; from its end: 256KB (boards with 8MB or less: 64KB) for MCUboot's trailer → keep page 4KB → order 4KB → core records 8KB → package 160KB (`meshfw_mcuboot.c`)
+**With `meshfw_mcuboot.conf`**: on ESP32 the partitions are unchanged; nRF54L and MG24 get MCUboot and two slots below LFS (`partitions_meshfw.overlay`: nRF54L15 2 × 636KB, LM20A 2 × 864KB, MG24 2 × 672KB). Slot 1 from its start: staged or previous image; from its end: 256KB (boards with 8MB or less: 64KB) for MCUboot's trailer → keep page 4KB → order 4KB → core records 8KB → package 160KB (`meshfw_mcuboot.c`)
 **ESP32-S31 (16MB)**: MCUboot @0x2000 → App slots @0x10000 (2 × 7.75MB) → LFS 384KB → NVS 16KB
 **nRF54L15**: MCUboot 64KB → App 1272KB → LFS 92KB
 **EFR32MG24**: MCUboot 48KB (reserved) → App 1344KB → LFS 144KB
@@ -1606,7 +1606,6 @@ deliberately diagnostic-only and recover nothing.
 | Buzzer safety | `helpers/ui/buzzer.c` (`BUZZER_TONE_MAX_MS`) | 2 s | Note handler stalls → silence PWM + amp off. The PWM block is autonomous and would otherwise drive the pin forever after a crash or work-queue stall. |
 
 | Firmware trial | `lib/meshfw` (`trial_tick`), loader `lib/meshfw/zcboot.c` | 24 to 72 h of up time; 3 starts | No proof of relaying by 72 h, a changed identity, or three starts without a verdict → the previous image comes back. `meshfw.conf` builds only (ADR 0022); with `meshfw_mcuboot.conf` MCUboot allows one start. |
-| Trial hardware watchdog | loader `adapters/meshfw/loader/main_nrf.c`, fed in `meshfw_loop()` | 300 s | Only with `CONFIG_ZEPHCORE_MESHFW_TRIAL_WDT` (default off, ADR 0022 D7): armed by the loader for an image on trial → reset, which counts as a failed start. |
 
 ### 15.2 Unnamed, same job
 

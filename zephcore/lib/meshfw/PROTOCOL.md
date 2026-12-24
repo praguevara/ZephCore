@@ -50,7 +50,7 @@ whatever is missing, and looks for another holder when this one stays silent. Va
 
 ## Limits
 
-A routed frame counts `airtime x (repeaters + 1)`, and nothing is sent for `2 x that + 1 s per hop`. Routes are limited to 4 repeaters and patches of 10 KB unless `force`.
+A routed frame counts `airtime x (repeaters + 1)`, and nothing is sent for `2 x that + 1 s per hop`. Routes are limited to 4 repeaters and patches of 20 KB unless `force`.
 Every frame waits until the node neither sends nor receives nor has anything else queued; listening before talking (CAD) is left to the
 radio, as for every packet. The air time of the last 60 minutes, this frame included, is at most `fw.duty` (5 %) of the shorter of 60
 minutes and the up time. Pieces are spread evenly at that rate, with 0.3 to 0.9 s between them. A holder sends at most twenty times the

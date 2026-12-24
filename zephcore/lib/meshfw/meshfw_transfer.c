@@ -319,7 +319,7 @@ static void on_offer(struct meshfw *m, const uint8_t *f, uint32_t len)
 		return;
 	}
 	if (asked && m->cfg.route.count && x.patch_size > ROUTE_BYTES && !m->cfg.force) {
-		m->note = "is over 10 KB: too much for a route without force";
+		m->note = "is over 20 KB: too much for a route without force";
 		return;
 	}
 	m->note = NULL;

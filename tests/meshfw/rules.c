@@ -743,7 +743,7 @@ static void P2_4_routes(void)
 	cli(&w, 0, true, "fw get 1.19.0 via 01");
 	memcpy(x, BIG.m, BIG.mlen);
 	hand_offer(0, &BIG, 77);
-	HAS(FW(0), "over 10 KB");
+	HAS(FW(0), "over 20 KB");
 	CHECK(count(0, 0xD3) == 0);
 	cli(&w, 0, true, "fw get 1.19.0 via 01 force");
 	RUN(20 * SEC);
