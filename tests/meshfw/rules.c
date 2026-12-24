@@ -828,7 +828,7 @@ static void P2_10_power_losses_never_blacklist(void)
 	reboot(0);
 	reboot(0);
 	CHECK(w.nd[0].img == V1190);
-	HAS(cli(&w, 0, true, "fw log"), "3 starts failed, 1.19.1");
+	HAS(cli(&w, 0, true, "fw log"), "restarted, 1.19.1");
 	CHECK(!strstr(cli(&w, 0, true, "fw get 1.19.1"), "refused"));
 	CHECK(!meshfw_in_trial(w.nd[0].m));
 }

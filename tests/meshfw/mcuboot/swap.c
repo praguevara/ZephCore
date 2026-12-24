@@ -1,0 +1,214 @@
+/* SPDX-License-Identifier: MIT
+ * The real MCUboot (swap using move) and the real meshfw_mcuboot.c on one simulated flash, with the slot geometry of ESP32
+ * boards: installs, trials, ways back, and power cuts at any write or erase of either of them.
+ *   swap [runs] */
+#include "flash.h"
+#include "meshfw_flash.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <bootutil/image.h>
+#include <zota.h>
+
+/* ---- images ---- */
+#define IMAGES 3
+static uint8_t *img[IMAGES];
+static uint32_t len[IMAGES];
+static uint8_t sha[IMAGES][32];
+
+static void hash(const uint8_t *b, uint32_t n, uint8_t h[32])
+{
+	zota_sha256_ctx c;
+
+	zota_sha256_init(&c);
+	zota_sha256_update(&c, b, n);
+	zota_sha256_final(&c, h);
+}
+
+static void make_image(int k, uint32_t body)
+{
+	struct image_header h = {.ih_magic = IMAGE_MAGIC, .ih_hdr_size = 32, .ih_img_size = body, .ih_ver = {1, (uint8_t)k, 0, 0}};
+	struct image_tlv_info i = {IMAGE_TLV_INFO_MAGIC, sizeof(i) + sizeof(struct image_tlv) + 32};
+	struct image_tlv t = {.it_type = IMAGE_TLV_SHA256, .it_len = 32};
+	uint8_t *p = img[k] = malloc(32 + body + 40);
+
+	memcpy(p, &h, 32);
+	for (uint32_t j = 0; j < body; j++) {
+		p[32 + j] = (uint8_t)rnd(256);
+	}
+	memcpy(p + 32 + body, &i, 4);
+	memcpy(p + 36 + body, &t, 4);
+	hash(p, 32 + body, p + 40 + body);
+	len[k] = 72 + body;
+	hash(p, len[k], sha[k]);
+}
+
+/* MCUboot, then the new start: the image number or -1 */
+static int boot(unsigned run, unsigned cuts)
+{
+	if (!run_mcuboot(run, cuts)) {
+		return -1;
+	}
+	meshfw_flash_init();
+	for (int k = 0; k < IMAGES; k++) {
+		if (!memcmp(flash, img[k], len[k])) {
+			check(meshfw_flash_running_len(NULL) == len[k], "length of the running image", run);
+			return k;
+		}
+	}
+	check(false, "a mixed image boots", run);
+	return -1;
+}
+
+static uint8_t kept[3 * 4096 + 40 * 4096];
+
+/* What the core stores must survive whatever MCUboot does. */
+static void keep_fill(void)
+{
+	for (uint32_t i = 0; i < sizeof(kept); i++) {
+		kept[i] = (uint8_t)rnd(256);
+	}
+	for (uint32_t p = 0; p < 42; p++) {
+		enum meshfw_area a = p < 40 ? MESHFW_STORE : MESHFW_STATE;
+		uint32_t off = (p < 40 ? p : p - 40) * PAGE;
+
+		meshfw_flash_erase(NULL, a, off);
+		meshfw_flash_write(NULL, a, off, kept + p * PAGE, PAGE);
+	}
+	meshfw_keep_erase();
+	meshfw_keep_write(0, kept + 42 * PAGE, PAGE);
+}
+static bool keep_same(void)
+{
+	static uint8_t b[PAGE];
+
+	for (uint32_t p = 0; p < 42; p++) {
+		meshfw_flash_read(NULL, p < 40 ? MESHFW_STORE : MESHFW_STATE, (p < 40 ? p : p - 40) * PAGE, b, PAGE);
+		if (memcmp(b, kept + p * PAGE, PAGE)) {
+			return false;
+		}
+	}
+	return !memcmp(meshfw_keep_page(), kept + 42 * PAGE, PAGE);
+}
+
+static void stage(int k)
+{
+	static uint8_t w[PAGE];
+
+	for (uint32_t off = 0; off < len[k]; off += PAGE) {
+		uint32_t n = MIN(PAGE, len[k] - off);
+
+		meshfw_flash_erase(NULL, MESHFW_STAGE, off);
+		memset(w, 0xff, PAGE);
+		memcpy(w, img[k] + off, n);
+		meshfw_flash_write(NULL, MESHFW_STAGE, off, w, (n + 3) & ~3u);
+	}
+}
+
+/* arm() or go_back() with a cut now and then: both are safe to repeat */
+static bool order(int k, unsigned run)
+{
+	volatile bool cutting = rnd(3) == 0;
+
+	if (setjmp(dark)) {
+		cutting = false;
+		int now = boot(run, 0);
+
+		if (now == k) {
+			return true; /* the order was complete in flash */
+		}
+	}
+	cut = cutting ? (long)rnd(8) : -1;
+	int rc = meshfw_flash_boot_state(NULL) == MESHFW_BOOT_CONFIRMED && !memcmp(flash + SLOT_BYTES, img[k], len[k]) && rnd(2)
+			 ? meshfw_flash_go_back(NULL)
+			 : meshfw_flash_arm(NULL, len[k], sha[k]);
+	cut = -1;
+	check(rc == 0, "the order was refused", run);
+	return false;
+}
+
+int main(int c, char **v)
+{
+	unsigned runs = c > 1 ? (unsigned)atoi(v[1]) : 300, trials = 0, reverts = 0, kept_n = 0, backs = 0, cuts = 0, unseen = 0;
+	unsigned long most = 0;
+
+	make_image(0, 200000);
+	make_image(1, 262100);
+	make_image(2, 170003);
+	for (unsigned run = 1; run <= runs && failed < 5; run++) {
+		int now = (int)rnd(IMAGES), old, k;
+
+		memset(flash, 0xff, 2 * SLOT_BYTES);
+		put_bootloader(false);
+		meshfw_flash_init();
+		check(meshfw_flash_preflight(NULL) != 0, "an MCUboot without a way back must be refused", run);
+		put_bootloader(true);
+		for (uint32_t i = 0; i < SLOT_BYTES && rnd(2); i += PAGE) { /* slot 1 may hold leftovers */
+			memset(flash + SLOT_BYTES + i, (int)rnd(256), PAGE);
+		}
+		memcpy(flash, img[now], len[now]);
+		check(boot(run, 0) == now, "the first image does not boot", run);
+		check(meshfw_flash_boot_state(NULL) == MESHFW_BOOT_CONFIRMED, "a cabled image must not be on trial", run);
+		check(meshfw_flash_preflight(NULL) == 0, "preflight", run);
+		keep_fill();
+		for (int step = 0; step < 4 && failed < 5; step++) {
+			bool back = step && rnd(3) == 0; /* the image that ran before is still in slot 1 */
+
+			old = now;
+			do {
+				k = (int)rnd(IMAGES);
+			} while (k == now);
+			if (back) {
+				for (int i = 0; i < IMAGES; i++) {
+					k = !memcmp(flash + SLOT_BYTES, img[i], len[i]) ? i : k;
+				}
+				backs++;
+			} else {
+				stage(k);
+			}
+			check(keep_same(), "staging touched what the core stores", run);
+			if (!order(k, run)) {
+				unsigned n = rnd(4), e = (unsigned)ops;
+
+				cuts += n;
+				int up = boot(run, n);
+
+				if (n && up == old && meshfw_flash_boot_state(NULL) == MESHFW_BOOT_REVERTED) {
+					/* Power went after the swap and before the start: MCUboot counts that as the one start */
+					check(keep_same(), "what the core stores is damaged", run);
+					unseen++;
+					continue;
+				}
+				check(up == k, "the new image does not run after the swap", run);
+				most = !n && ops - e > most ? ops - e : most;
+			}
+			trials++;
+			check(meshfw_flash_boot_state(NULL) == MESHFW_BOOT_TRIAL, "a new image must be on trial", run);
+			check(keep_same(), "the swap touched what the core stores", run);
+			if (rnd(2)) {
+				check(meshfw_flash_confirm(NULL) == 0, "confirm", run);
+				now = k;
+				kept_n++;
+				check(boot(run, 0) == k, "a confirmed image must stay", run);
+				check(meshfw_flash_boot_state(NULL) == MESHFW_BOOT_CONFIRMED, "it must stay confirmed", run);
+			} else {
+				if (rnd(2)) {
+					check(meshfw_flash_go_back(NULL) == 0, "way back in a trial", run);
+				}
+				unsigned n = rnd(4);
+
+				cuts += n;
+				check(boot(run, n) == old, "the old image must come back", run);
+				check(meshfw_flash_boot_state(NULL) == MESHFW_BOOT_REVERTED, "and say so", run);
+				reverts++;
+				check(boot(run, 0) == old, "and stay", run);
+			}
+			check(keep_same(), "what the core stores is damaged", run);
+		}
+	}
+	printf("%u runs: %u trials (%u of them ways back), %u kept, %u undone, up to %u power cuts, %u swapped back before the first start; "
+	       "a swap is %lu writes and erases\n", runs, trials, backs, kept_n, reverts, cuts, unseen, most);
+	printf("%s\n", failed ? "FAILED" : "PASS");
+	return failed != 0;
+}

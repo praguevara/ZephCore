@@ -15,6 +15,7 @@ CBMC = -I$(L) -I$(MC) --unwind 210 --bounds-check --pointer-check --pointer-over
 	--undefined-shift-check --unwinding-assertions --slice-formula --drop-unused-functions --verbosity 4
 FUZZ_S ?= 20
 SEEDS ?= 20
+RUNS ?= 150
 
 all: test threads fuzz sim
 $(B)/unpack: unpack.c $(L)/mdz.c $(L)/mdz.h
@@ -53,8 +54,13 @@ threads: $(B)/images/ok $(B)/threads
 prove:
 	cbmc prove.c $(L)/zota.c --function parse $(CBMC)
 	cbmc prove.c $(L)/zota.c --function geometry $(CBMC)
+# The real MCUboot under the flash layer for ESP32; needs the west workspace
+mcuboot:
+	mkdir -p $(B)/mcuboot
+	mcuboot/build.sh ../$(B)/mcuboot
+	for s in 0x7C6000 0x3C6000 0x1C6000; do $(B)/mcuboot/swap-$$s $(RUNS) || exit 1; done
 mutants: $(B)/images/ok
 	python3 mutants.py
 clean:
 	rm -rf $(B)
-.PHONY: all test threads prove fuzz sim campaign mutants clean
+.PHONY: all test threads prove fuzz sim campaign mcuboot mutants clean
