@@ -9,7 +9,7 @@ CC = gcc
 CORE ?= $(wildcard $(L)/meshfw*.c)
 W = -std=gnu11 -Wall -Wextra -Wshadow -I. -I$(L) -isystem $(MC)
 SAN = -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-SRC = world.c $(CORE) $(L)/zota.c $(L)/zota_sha256.c $(L)/mdz.c $(L)/zcboot.c $(MC)/monocypher.c $(MC)/monocypher-ed25519.c
+SRC = world.c $(CORE) $(L)/zota.c $(L)/zota_sha256.c $(L)/mdz.c $(L)/mdz2.c $(L)/zcboot.c $(MC)/monocypher.c $(MC)/monocypher-ed25519.c
 DEP = $(SRC) world.h $(wildcard $(L)/*.h)
 CBMC = -I$(L) -I$(MC) --unwind 210 --bounds-check --pointer-check --pointer-overflow-check --signed-overflow-check \
 	--undefined-shift-check --unwinding-assertions --slice-formula --drop-unused-functions --verbosity 4
@@ -17,10 +17,16 @@ FUZZ_S ?= 20
 SEEDS ?= 20
 RUNS ?= 150
 
-all: test release threads fuzz sim pc
-$(B)/unpack: unpack.c $(L)/mdz.c $(L)/mdz.h
+all: test release encoder threads fuzz sim pc
+$(B)/unpack: unpack.c $(L)/mdz.c $(L)/mdz2.c $(L)/mdz.h $(L)/mdz2.h
 	mkdir -p $(B)
-	$(CC) $(W) $(SAN) -o $@ unpack.c $(L)/mdz.c
+	$(CC) $(W) $(SAN) -o $@ unpack.c $(L)/mdz.c $(L)/mdz2.c
+$(B)/mdz2enc: ../../zephcore/tools/meshfw/mdz2enc.c $(L)/mdz2.c $(L)/mdz.h $(L)/mdz2.h
+	mkdir -p $(B)
+	$(CC) $(W) -g -O2 -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< -lm
+$(B)/fuzz_mdz: fuzz_mdz.c $(L)/mdz.c $(L)/mdz2.c $(L)/mdz.h $(L)/mdz2.h
+	mkdir -p $(B)
+	$(CC) $(W) $(SAN) -O2 -o $@ fuzz_mdz.c $(L)/mdz.c $(L)/mdz2.c
 $(B)/images/ok: images.sh $(B)/unpack $(wildcard data/*)
 	./images.sh $(B)/images && touch $@
 $(B)/rules: rules.c $(DEP)
@@ -36,8 +42,15 @@ test: $(B)/images/ok $(B)/rules
 # The tool that makes packages; needs bsdiff4, pyelftools and cryptography
 release: $(B)/images/ok
 	python3 release_test.py $(IMG)
-fuzz: $(B)/images/ok $(B)/fuzz
+fuzz: $(B)/images/ok $(B)/fuzz $(B)/fuzz_mdz
 	$(B)/fuzz $(IMG) $(FUZZ_S)
+	$(B)/fuzz_mdz $(FUZZ_S) 1 $(IMG)/xtensa-old.bin $(IMG)/xtensa.mdz $(IMG)/riscv-old.bin $(IMG)/riscv.mdz \
+		$(IMG)/1.19.0.bin $(IMG)/b.mdz
+# The encoder of format 2, checked with the decoder of the node
+encoder: $(B)/images/ok $(B)/mdz2enc
+	for c in xtensa riscv; do ASAN_OPTIONS=detect_leaks=0 $(B)/mdz2enc $(IMG)/$$c-old.bin $(IMG)/$$c-new.bin $(B)/$$c.mdz && \
+		$(B)/unpack $(IMG)/$$c-old.bin $(B)/$$c.mdz $(B)/$$c.bin && cmp $(B)/$$c.bin $(IMG)/$$c-new.bin || exit 1; done
+	echo "PASS encoder: patches for Xtensa and RISC-V"
 sim: $(B)/images/ok $(B)/sim_san
 	$(B)/sim_san $(IMG) all $(SEEDS)
 campaign: $(B)/images/ok $(B)/sim
@@ -46,7 +59,7 @@ campaign: $(B)/images/ok $(B)/sim
 T = $(B)/tsan
 $(B)/threads: threads.c $(DEP)
 	mkdir -p $(T)
-	for f in $(CORE) $(L)/zota.c $(L)/zota_sha256.c $(L)/mdz.c; do \
+	for f in $(CORE) $(L)/zota.c $(L)/zota_sha256.c $(L)/mdz.c $(L)/mdz2.c; do \
 		$(CC) $(W) -g -O1 -fsanitize=thread -c $$f -o $(T)/`basename $$f .c`.o || exit 1; done
 	for f in threads.c world.c $(L)/zcboot.c $(MC)/monocypher.c $(MC)/monocypher-ed25519.c; do \
 		$(CC) $(W) -O1 -DZC_CRC_EXTERN -c $$f -o $(T)/`basename $$f .c`.o || exit 1; done
@@ -57,6 +70,7 @@ threads: $(B)/images/ok $(B)/threads
 prove:
 	cbmc prove.c $(L)/zota.c --function parse $(CBMC)
 	cbmc prove.c $(L)/zota.c --function geometry $(CBMC)
+	for f in header numbers contexts slots fields targets; do cbmc prove_mdz2.c --function $$f $(CBMC) || exit 1; done
 # The PC program against real node code
 $(B)/bench: bench.c $(DEP)
 	$(CC) $(W) $(SAN) -DZC_CRC_EXTERN -o $@ bench.c $(SRC) -lm
@@ -71,4 +85,4 @@ mutants: $(B)/images/ok
 	python3 mutants.py
 clean:
 	rm -rf $(B)
-.PHONY: all test release threads prove fuzz sim campaign pc mcuboot mutants clean
+.PHONY: all test release encoder threads prove fuzz sim campaign pc mcuboot mutants clean

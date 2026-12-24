@@ -1,8 +1,22 @@
 /* SPDX-License-Identifier: MIT
- * mdz: decoder for relocation-aware firmware patches (Cortex-M, Thumb-2). The encoder is tools/meshfw/mdz.py. */
+ * mdz: decoder for relocation-aware firmware patches. Two formats: 1 for Cortex-M (Thumb-2, mdz.c, encoder
+ * tools/meshfw/mdz.py), 2 for Espressif chips (Xtensa and RISC-V, mdz2.c, encoder tools/meshfw/mdz2enc.c). A
+ * node has the one that its chip needs, everything else has both. */
 #ifndef MDZ_H
 #define MDZ_H
 #include <stdint.h>
+
+#if defined(__XTENSA__) || (defined(__riscv) && __riscv_xlen == 32)
+#define MDZ_V1 0
+#define MDZ_V2 1
+#elif defined(__ARM_ARCH_PROFILE) && __ARM_ARCH_PROFILE == 'M'
+#define MDZ_V1 1
+#define MDZ_V2 0
+#else
+#define MDZ_V1 1
+#define MDZ_V2 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,12 +49,15 @@ struct mdz_io {
 	void (*yield)(void *ctx);
 };
 
+#define MDZ_CODECS (MDZ_V1 << 1 | MDZ_V2 << 2) /* bit n: this decoder reads format n */
+
 struct mdz_info {
 	uint32_t old_len, new_len;
+	uint32_t body; /* patch offset of the coded data */
+	/* format 1; 0 in format 2 */
 	uint32_t text_start, old_text_end, new_text_end; /* offsets */
 	uint32_t base; /* link address of offset 0, the same for both images */
 	uint32_t ram, ram_len;
-	uint32_t body; /* patch offset of the coded data */
 };
 
 struct mdz_seg {
@@ -51,7 +68,9 @@ struct mdz_seg {
 #define MDZ_NCTX 2058
 #define MDZ_NLIT 4864
 
-/* About 21 KB. Static or borrowed; holds no pointers of its own once mdz_apply() returns. */
+#define MDZ2_STATE 22400 /* bytes for format 2, struct mdz2_state in mdz2.h */
+
+/* About 22 KB. Static or borrowed; holds no pointers of its own once mdz_apply() returns. */
 struct mdz_state {
 	const struct mdz_io *io;
 	struct mdz_info in;
@@ -59,6 +78,7 @@ struct mdz_state {
 	uint32_t range, code;
 	uint32_t pos; /* next new-image offset */
 	int err;
+#if MDZ_V1
 	uint8_t hist;
 	uint8_t prev;  /* last byte written */
 	uint32_t last; /* new offset of the last changed instruction */
@@ -74,6 +94,10 @@ struct mdz_state {
 	struct mdz_seg map[MDZ_MAX_MAP];
 	uint16_t ctx[MDZ_NCTX];
 	uint16_t lit[MDZ_NLIT];
+#endif
+#if MDZ_V2
+	uint32_t room[(MDZ2_STATE - 21144 * MDZ_V1) / 4];
+#endif
 };
 
 /* Parse and validate the header only. */

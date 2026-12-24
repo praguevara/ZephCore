@@ -36,7 +36,7 @@ PIECES_PER_PAGE = PAGE // CHUNK
 MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
 MCUBOOT_STORE_PAGES = 40  # meshfw_mcuboot.c
 MAX_PIECES = 960  # MAXP in meshfw_priv.h
-ESP_LOAD_MAGIC = 0xACE637D3
+ESP_LOAD_MAGIC = struct.pack("<I", 0xACE637D3)  # the table that tells MCUboot where an ESP32 image wants its parts
 
 TAG_MAGIC = b"meshfw-image-v1\0"
 TAG = struct.Struct("<16s3I52s")  # struct meshfw_image_tag
@@ -170,59 +170,37 @@ class Build:
         return b"".join(out)
 
 
-def esp_ranges(data):
-    """(address of the first image byte, start and size of RAM) for code and for constants, from the table that tells MCUboot
-    where an ESP32 image wants its parts (struct esp_image_load_header, zephyr/soc/espressif/*/default.ld)."""
-    w = struct.unpack_from("<20I", data, 32)
-    if w[0] != ESP_LOAD_MAGIC:
-        return []
-    ram = w[5] & ~0xFFFFF
-    return sorted({(w[k] - w[k + 1], ram, 0x100000) for k in (14, 17)})
-
-
 def make_patch(old, new):
+    if old.data[32:36] == new.data[32:36] == ESP_LOAD_MAGIC:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            exe = compiled(tmp, "mdz2enc", "-lm")
+            (t / "old").write_bytes(old.data)
+            (t / "new").write_bytes(new.data)
+            run(exe, t / "old", t / "new", t / "patch")
+            return (t / "patch").read_bytes()
     if old.img:
         return mdz.make(old.img, new.img)[0]
-    # The patch format follows one range of flash addresses and one of RAM. Which one helps most, if any, depends on the build.
-    best = None
-    for base, ram, size in [(0, 0x20000000, 0x40000), *esp_ranges(old.data)]:
-        try:
-            patch, _ = mdz.make(*(mdz.Image(b.data, 0, 0, base, ram, size) for b in (old, new)))
-        except AssertionError:  # made for Thumb code: other code can give it numbers it has no room for
-            continue
-        if best is None or len(patch) < len(best):
-            best = patch
-    return best
+    return mdz.make(*(mdz.Image(b.data, 0, 0, 0, 0x20000000, 0x40000) for b in (old, new)))[0]
+
+
+def compiled(tmp, name, *more):
+    """one of the C programs next to this file"""
+    exe = os.path.join(tmp, name)
+    cc = os.environ.get("CC", "cc")
+    subprocess.run([cc, "-O2", "-o", exe, HERE / f"{name}.c", "-I", CORE, "-I", MONOCYPHER, *more], check=True)
+    return exe
 
 
 def pkgtool(tmp):
-    exe = os.path.join(tmp, "pkgtool")
-    subprocess.run(
-        [
-            os.environ.get("CC", "cc"),
-            "-O2",
-            "-o",
-            exe,
-            HERE / "pkgtool.c",
-            CORE / "zota.c",
-            CORE / "zota_sha256.c",
-            CORE / "mdz.c",
-            MONOCYPHER / "monocypher.c",
-            MONOCYPHER / "monocypher-ed25519.c",
-            "-I",
-            CORE,
-            "-I",
-            MONOCYPHER,
-        ],
-        check=True,
-    )
-    return exe
+    core = [CORE / f"{n}.c" for n in ("zota", "zota_sha256", "mdz", "mdz2")]
+    return compiled(tmp, "pkgtool", *core, MONOCYPHER / "monocypher.c", MONOCYPHER / "monocypher-ed25519.c")
 
 
 def run(exe, *args):
     p = subprocess.run([exe, *map(str, args)], capture_output=True, text=True)
     if p.returncode:
-        sys.exit(p.stderr.strip() or f"pkgtool {args[0]} failed")
+        sys.exit(p.stderr.strip() or f"{Path(exe).name} {args[0]} failed")
     return p.stdout
 
 

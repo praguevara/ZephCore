@@ -83,7 +83,10 @@ static int cmd_body(char **v)
 	m.patch_size = len[0];
 	m.version = version(v[4]);
 	m.floor = version(v[5]);
-	m.codec = 1;
+	if (len[0] < 3 || memcmp(level[0], "MZ", 2)) {
+		die("not a patch");
+	}
+	m.codec = level[0][2]; /* its format */
 	if (zota_geometry(m.patch_size, &g)) {
 		die("patch size out of range");
 	}
@@ -237,6 +240,9 @@ static int cmd_check(char **v)
 			}
 			at += z;
 		}
+	}
+	if (m.patch_size < 3 || s.b[0][2] != m.codec) {
+		die("the manifest names another patch format");
 	}
 	s.cap = m.image_size;
 	s.out = malloc(s.cap + 1);
