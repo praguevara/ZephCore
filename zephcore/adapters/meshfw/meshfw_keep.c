@@ -59,8 +59,6 @@ const struct meshfw_keep *meshfw_keep_get(void)
 int meshfw_keep_put(struct meshfw_keep *k)
 {
 	k->magic = KEEP_MAGIC;
-	k->image_pages = DIV_ROUND_UP(meshfw_flash_running_len(NULL), MESHFW_PAGE);
-	k->reserved = 0;
 	if (!keep_check(k, k->check)) {
 		return -EINVAL;
 	}

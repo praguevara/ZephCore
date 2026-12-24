@@ -65,7 +65,8 @@ int zc_request(const struct zc_geo *g, uint32_t new_pages, uint32_t old_pages, u
 int zc_confirm(const struct zc_geo *g);
 uint32_t zc_crc(uint32_t addr, uint32_t pages);
 enum { ZC_ST_CONFIRMED, ZC_ST_TRIAL, ZC_ST_REVERTED };
-int zc_state(const struct zc_geo *g);   /* how the running image got here */
-int zc_abandon(const struct zc_geo *g); /* in a trial: the next reset restores the previous image */
-int zc_back(const struct zc_geo *g);    /* after a confirmed update: files the previous image as a new job */
+int zc_state(const struct zc_geo *g);         /* how the running image got here */
+uint32_t zc_previous(const struct zc_geo *g); /* pages of the previous image at B, 0 = none */
+int zc_abandon(const struct zc_geo *g);       /* in a trial: the next reset restores the previous image */
+int zc_back(const struct zc_geo *g); /* after a confirmed update: files the previous image as a new job */
 #endif

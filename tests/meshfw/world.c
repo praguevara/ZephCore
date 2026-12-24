@@ -693,6 +693,13 @@ static void boot(struct node *n)
 		}
 	}
 	st = zc_state(&G);
+	if (r == ZC_TRIAL || st == ZC_ST_REVERTED) {
+		int k = r == ZC_TRIAL ? which(n, SLOT_B(&G)) : -1;
+
+		if (zc_previous(&G) != (k < 0 ? 0 : (img[k].len + PAGE - 1) / PAGE) || (r == ZC_TRIAL && k < 0)) {
+			bad(W, "node %d is wrong about the previous image", n->i);
+		}
+	}
 	n->trials += r == ZC_TRIAL;
 	n->reverts += st == ZC_ST_REVERTED && n->img != before;
 	n->on = true;

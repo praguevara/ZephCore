@@ -38,4 +38,8 @@ jobs:
       - uses: actions/checkout@v7
       # ThreadSanitizer of GCC 13 does not start with more random bits than this.
       - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install bsdiff4 pyelftools cryptography
       - run: tests/meshfw/run.sh SEEDS=5

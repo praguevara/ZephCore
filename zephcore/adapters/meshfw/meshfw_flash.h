@@ -49,14 +49,13 @@ struct meshfw_keep {
 	uint32_t magic;
 	uint32_t clock;
 	uint16_t id_len, prefs_len;
-	uint16_t image_pages, reserved;	/* size of the image that was running */
 	uint8_t check[8];	/* SHA-256 over id and prefs, truncated */
 	uint8_t id[MESHFW_KEEP_ID_MAX];
 	uint8_t prefs[MESHFW_KEEP_PREFS_MAX];
 };
 
 const struct meshfw_keep *meshfw_keep_get(void);	/* NULL unless complete and undamaged */
-int meshfw_keep_put(struct meshfw_keep *k);		/* fills in magic, image_pages and check */
+int meshfw_keep_put(struct meshfw_keep *k);		/* fills in magic and check */
 void meshfw_keep_clock(uint32_t clock);
 uint32_t meshfw_keep_last_clock(void);			/* 0 = none, or a 0 was noted: used up */
 void meshfw_keep_wipe(void);
