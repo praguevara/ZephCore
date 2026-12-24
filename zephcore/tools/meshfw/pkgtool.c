@@ -50,13 +50,14 @@ static void sha(const uint8_t *b, size_t n, uint8_t out[32])
 
 static uint32_t version(const char *s)
 {
-	unsigned a, b, c;
+	unsigned a, b, c, r = 0;
 	char end;
+	int n = sscanf(s, "%u.%u.%u-%u%c", &a, &b, &c, &r, &end);
 
-	if (sscanf(s, "%u.%u.%u%c", &a, &b, &c, &end) != 3 || a > 255 || b > 255 || c > 255) {
+	if ((n != 4 && (n != 3 || strchr(s, '-'))) || a > 255 || b > 255 || c > 255 || r > 255) {
 		die("bad version");
 	}
-	return a << 24 | b << 16 | c << 8;
+	return a << 24 | b << 16 | c << 8 | r;
 }
 
 static uint32_t count(uint32_t n, uint32_t unit) { return (n + unit - 1) / unit; }

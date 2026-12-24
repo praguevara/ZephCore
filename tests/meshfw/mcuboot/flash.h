@@ -27,4 +27,5 @@ extern unsigned failed;
 uint32_t rnd(uint32_t n);
 void check(bool ok, const char *what, unsigned run);
 bool run_mcuboot(unsigned run, unsigned cuts);
+void lose_mcuboot(void);		/* a start that ends without power somewhere in the swap */
 #endif

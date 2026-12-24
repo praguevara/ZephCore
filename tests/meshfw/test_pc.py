@@ -96,9 +96,9 @@ class Link:
             right = f[33:].decode() == self.PASSWORD
             out(bytes([6, 0]) + f[1:5] + struct.pack("<I", 3000))
             self.t += 2
-            if right:
+            if right:  # a repeater says nothing to a wrong password
                 self.admin.add(f[1:33])
-            out(bytes([0x85 if right else 0x86, right]) + f[1:7])
+                out(bytes([0x85, 1]) + f[1:7])
         elif c == meshfw.CMD_SEND_TXT:
             assert f[1] == 1
             key = next(k for k in self.nodes if k[:6] == f[7:13])
@@ -251,9 +251,69 @@ def refusals():
         pass
     p = program(link)
     p.cmd(p.pick(["Hill 0"])[0], "set fw.key1 " + "ab" * 32)
+    p.trust(p.pick(["Hill 0"])[0])  # a second owner: key 2 is free
+    assert f"set fw.key2 {link.pub.hex()}" in link.said
     p.cmd(p.pick(["Hill 0"])[0], "set fw.key2 " + "cd" * 32)
     assert not p.update(p.pick(["Hill 0"]), shelf(link)) and "two other keys only" in log[-1]
     return link
+
+
+def no_patch():
+    """The node runs a build that no patch is made for."""
+    link = Link(nodes=2)
+    p, s = program(link), shelf(link)
+    s.packages[0].base = b"else"
+    s.packages[0].id = b"else"
+    start = link.t
+    assert not p.update(p.pick(names(link)), s)
+    assert link.t - start < 1800, "it should give up soon"
+    assert link.said.count("fw drop") == 2 and "no patch from the build it runs" in " ".join(log)
+    return link
+
+
+def in_a_trial():
+    link = Link()
+    assert update(link)
+    later(link, 2)
+    assert link.image(0) == (V1191, 1)
+    s = shelf(link)
+    s.packages[0].version = "1.19.2"
+    p = program(link)
+    assert not p.update(p.pick(["Hill 0"]), s) and "refused until this is over" in log[-1]
+    return link
+
+
+def once():
+    """A command that gets no answer is not repeated."""
+    link = Link()
+    p = program(link)
+    node = p.pick(["Hill 0"])[0]
+    p.open(node)
+    sent, send = [], link.send
+
+    def silent(f):
+        if f[0] == meshfw.CMD_SEND_TXT:
+            sent.append(f[16:])
+            link.out.append(bytes([6, 0]) + bytes(4) + struct.pack("<I", 4000))
+            if b"reboot" in f:
+                return
+            link.out.pop()
+        send(f)
+
+    link.send = silent
+    p.cmd(node, "reboot")
+    assert sent.count(b"reboot") == 1 and "no answer came" in log[-1], sent
+    return link
+
+
+def versions():
+    assert meshfw.version_text(bytes([0, 1, 19, 1])) == "1.19.1" and meshfw.version_text(bytes([2, 1, 19, 1])) == "1.19.1-2"
+    order = ["1.9.0", "1.19.1", "1.19.1-2", "1.19.1-10", "1.19.2"]
+    assert sorted(reversed(order), key=meshfw.version_key) == order
+    a = meshfw.arguments().parse_args(["cmd", "Hill 0", "fw", "back", "-c", "COM5"])
+    assert (a.text, a.companion) == (["fw", "back"], "COM5")
+    a = meshfw.arguments().parse_args(["update", "HILL", "1.19.1-2"])
+    assert a.repeater == ["HILL", "1.19.1-2"]
 
 
 def other_messages():
@@ -284,7 +344,7 @@ def framing():
     assert got == [b"ab", b"c"], got
 
 
-TESTS = (direct, through_repeaters, short_hashes, four_at_once, stop_and_go_on, passwords, refusals, other_messages, framing)
+TESTS = (direct, through_repeaters, short_hashes, four_at_once, stop_and_go_on, passwords, refusals, no_patch, in_a_trial, once, other_messages, versions, framing)
 
 if __name__ == "__main__":
     bad = 0

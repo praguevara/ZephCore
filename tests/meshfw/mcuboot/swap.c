@@ -139,6 +139,46 @@ static bool order(int k, unsigned run)
 	return false;
 }
 
+/* The files for the first install (scripts/meshfw_release.py), written by cable while anything is going on: that image must run.
+ * A .hex also blanks the end of slot 1. A merged .bin for ESP32 ends with slot 0, so an order that no start has seen yet
+ * may still be carried out: another whole image on trial, and the flashed one after it. */
+static void cable(unsigned runs, bool hex)
+{
+	unsigned other = 0;
+
+	for (unsigned run = 1; run <= runs && failed < 5; run++) {
+		int a = (int)rnd(IMAGES), b = (a + 1) % IMAGES, k = (int)rnd(IMAGES);
+
+		memset(flash, 0xff, 2 * SLOT_BYTES);
+		memcpy(flash, img[a], len[a]);
+		boot(run, 0);
+		stage(b);
+		check(meshfw_flash_arm(NULL, len[b], sha[b]) == 0, "order", run);
+		switch (rnd(4)) {
+		case 0: break;				/* ordered only */
+		case 1: boot(run, 0); break;		/* on trial */
+		default: lose_mcuboot(); break;		/* in the middle of the swap */
+		}
+		memset(flash + SLOT_BYTES - 0x10000, 0xff, 0x10000);
+		if (hex) {
+			memset(flash + 2 * SLOT_BYTES - 8192, 0xff, 8192);
+		}
+		memset(flash, 0xff, len[k] + PAGE);
+		memcpy(flash, img[k], len[k]);
+		int up = boot(run, 0);
+
+		if (!hex && up == b && b != k) {
+			check(meshfw_flash_boot_state(NULL) == MESHFW_BOOT_TRIAL, "only a trial", run);
+			up = boot(run, 0);
+			other++;
+		}
+		check(up == k, "the image from the cable does not run", run);
+		check(boot(run, 0) == k, "or not for long", run);
+		check(meshfw_flash_boot_state(NULL) != MESHFW_BOOT_TRIAL, "it is on trial", run);
+	}
+	printf("%u installs by cable in the middle of something (%s): %u carried out the old order first\n", runs, hex ? "hex" : "merged bin", other);
+}
+
 int main(int c, char **v)
 {
 	unsigned runs = c > 1 ? (unsigned)atoi(v[1]) : 300, trials = 0, reverts = 0, kept_n = 0, backs = 0, cuts = 0, unseen = 0, uploads = 0;
@@ -233,6 +273,8 @@ int main(int c, char **v)
 	}
 	printf("%u runs: %u trials (%u of them ways back), %u kept, %u undone, up to %u power cuts, %u swapped back before the first start, "
 	       "%u uploads over WiFi; a swap is %lu writes and erases\n", runs, trials, backs, kept_n, reverts, cuts, unseen, uploads, most);
+	cable(runs, true);
+	cable(runs, false);
 	printf("%s\n", failed ? "FAILED" : "PASS");
 	return failed != 0;
 }

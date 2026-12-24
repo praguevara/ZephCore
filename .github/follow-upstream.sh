@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Brings the newest ZephCore release into this branch, as one commit on top of HEAD.
-#   follow-upstream.sh <upstream git URL>
-# Prints version=, upstream= and sdk= for $GITHUB_OUTPUT. version= is empty if there is nothing to release. Exit 1: conflicts.
+#   follow-upstream.sh <upstream git URL> [again]
+# Prints version=, revision=, upstream= and sdk= for $GITHUB_OUTPUT. version= is empty if there is nothing to release. Exit 1: conflicts.
+# again: release also without news from upstream, as 1.19.2-1, 1.19.2-2 and so on. An -ota release must never be deleted or replaced:
+# nodes run it, and patches fit exactly that build.
 #
 # The commit has one parent and leaves .github/ alone: the token of a workflow may not push changes of workflows, not even upstream's
 # own commits. So git does not know what was merged, and .github/upstream-release does.
 set -euo pipefail
 
 have=$(cat .github/upstream-release)
-new=$(git ls-remote --tags --refs "$1" | sed -nE 's|.*refs/tags/([0-9]+\.[0-9]+\.[0-9]+-zephcore)$|\1|p' | sort -V | tail -1)
+tags=$(git ls-remote --tags --refs "$1" | sed -n 's|.*refs/tags/||p')
+new=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+-zephcore$' <<<"$tags" | sort -V | tail -1)
+odd=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+[a-z]-zephcore$' <<<"$tags" | sort -V | tail -1 || true)
+if [[ -n $odd && $(printf '%s\n' "$new" "$odd" | sort -V | tail -1) == "$odd" ]]; then
+    echo "::warning::upstream has $odd, newer than $new; versions with a letter have to be merged by hand" >&2
+fi
 [[ -n $new ]] || { echo "no release tag found at $1" >&2; exit 1; }
 
 if [[ $(printf '%s\n' "$have" "$new" | sort -V | tail -1) != "$have" ]]; then
@@ -32,11 +39,15 @@ else
     git fetch --quiet --no-tags "$1" "+refs/tags/$have:refs/upstream/$have"
 fi
 
-version=${have%-zephcore}
+version=${have%-zephcore} revision=0
 grep -q "^set(ZEPHCORE_FIRMWARE_VERSION \"$have\")" zephcore/CMakeLists.txt || { echo "::error::the sources do not say $have" >&2; exit 1; }
-if git ls-remote --exit-code --tags origin "$version-ota" >/dev/null; then
+ours=$(git ls-remote --tags --refs origin | sed -nE "s|.*refs/tags/${version//./\\.}(-([0-9]+))?-ota$|0\2|p" | sort -n | tail -1)
+if [[ -n $ours && ${2:-} == again ]]; then
+    revision=$((10#$ours + 1)) version=$version-$((10#$ours + 1))
+elif [[ -n $ours ]]; then
     version=
 fi
 echo "version=$version"
+echo "revision=$revision"
 echo "upstream=$have"
 echo "sdk=$(git show "refs/upstream/$have:.github/workflows/build.yml" | sed -nE 's/^ *zephyr_sdk: *([0-9.]+).*/\1/p' | head -1)"

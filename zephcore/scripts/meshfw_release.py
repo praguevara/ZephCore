@@ -9,6 +9,7 @@
         Patches for every board that is in both folders of builds, unsigned: OUT/*.mfw. A board without a patch is reported, not an error.
 """
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMON = "boards/common/"
+BLANK = 0x10000  # MCUboot's record of a swap is shorter on every board
 
 
 def run(*args, **kw):
@@ -24,11 +26,11 @@ def run(*args, **kw):
 
 
 def partition(dts, label):
-    """Flash offset of a partition, from the final devicetree"""
-    m = re.search(label + r":[^{]*\{[^}]*?\breg = < (0x[0-9a-f]+) ", dts)
+    """Flash offset and size of a partition, from the final devicetree"""
+    m = re.search(label + r":[^{]*\{[^}]*?\breg = < (0x[0-9a-f]+) (0x[0-9a-f]+) >", dts)
     if not m:
         sys.exit(f"no {label} in the devicetree")
-    return m[1]
+    return int(m[1], 16), int(m[2], 16)
 
 
 def strip(elf, out):
@@ -50,19 +52,28 @@ def package(target, stem, install, builds):
     app, boot = build / "zephcore/zephyr", build / "mcuboot/zephyr"
     shutil.copy(app / "zephyr.signed.bin", builds / f"{stem}.signed.bin")
     chip = re.search(r"/(esp32[^/]*)|^xiao_(esp32[^/]*)", target)
+    dts = (app / "zephyr.dts").read_text()
+    # The end of slot 0 has to be blank too: a swap that was going on there would else be finished over the new image.
+    start, size0 = partition(dts, "slot0_partition")
+    end = start + size0
     if chip:
-        dts = (app / "zephyr.dts").read_text()
+        blank = build / "blank.bin"
+        blank.write_bytes(b"\xff" * BLANK)
         size = run(sys.executable, "zephcore/scripts/dts_flash_size.py", app / "zephyr.dts", capture_output=True, text=True).stdout.strip()
         run(
             *(sys.executable, "-m", "esptool", "--chip", chip[1] or chip[2], "merge-bin", "--output", install / f"{name}-merged.bin"),
             *("--flash-mode", "dio", "--flash-freq", "40m", "--flash-size", size),
-            *(partition(dts, "boot_partition"), boot / "zephyr.bin", partition(dts, "slot0_partition"), app / "zephyr.signed.bin"),
+            *(hex(partition(dts, "boot_partition")[0]), boot / "zephyr.bin", hex(start), app / "zephyr.signed.bin"),
+            *(hex(end - BLANK), blank),
         )
     else:
         from intelhex import IntelHex
 
         whole = IntelHex(str(boot / "zephyr.hex"))
         whole.merge(IntelHex(str(app / "zephyr.signed.hex")), overlap="error")
+        slot1, size1 = partition(dts, "slot1_partition")
+        for a, b in ((end - BLANK, end), (slot1 + size1 - 8192, slot1 + size1)):  # no gaps to fill here: slot 1 too
+            whole.puts(a, b"\xff" * (b - a))
         whole.write_hex_file(str(install / f"{name}.hex"))
 
 
@@ -73,6 +84,8 @@ def build(group, only):
     filters = ["repeaters"] if group == "esp32" else []
     rows = run(sys.executable, "zephcore/scripts/board_manifest.py", "matrix", group, *filters, capture_output=True, text=True).stdout
     done, failed = 0, []
+    revision = os.environ.get("MESHFW_REVISION") or "0"
+    extra = [f"-DCONFIG_ZEPHCORE_MESHFW_REVISION={revision}"] if revision != "0" else []
     for row in rows.splitlines():
         target, role, variant, confs, stem, *_ = row.split("|")
         if role != "repeater" or variant or (only and stem not in only):
@@ -81,7 +94,7 @@ def build(group, only):
         confs += f";{COMMON}meshfw.conf" if nrf52 else f";{COMMON}meshfw_mcuboot.conf"
         print(f"::group::{stem}", flush=True)
         try:
-            run("west", "build", "-b", target, "zephcore", "--pristine", *([] if nrf52 else ["--sysbuild"]), "--", f"-DEXTRA_CONF_FILE={confs}")
+            run("west", "build", "-b", target, "zephcore", "--pristine", *([] if nrf52 else ["--sysbuild"]), "--", f"-DEXTRA_CONF_FILE={confs}", *extra)
             package(target, stem, install, builds)
             done += 1
         except subprocess.CalledProcessError as e:

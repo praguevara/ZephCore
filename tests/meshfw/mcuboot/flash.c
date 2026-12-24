@@ -171,3 +171,15 @@ bool run_mcuboot(unsigned run, unsigned cuts)
 		return true;
 	}
 }
+
+void lose_mcuboot(void)
+{
+	struct boot_rsp rsp;
+
+	if (!setjmp(dark)) {
+		cut = (long)rnd((uint32_t)longest);
+		boot_state_init(&loader);
+		(void)context_boot_go(&loader, &rsp);
+	}
+	cut = -1;
+}

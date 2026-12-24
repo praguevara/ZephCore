@@ -25,9 +25,16 @@ Take the file for your board from the newest `-ota` [release](../../../releases)
 Name, identity, settings and regions stay. An ESP32 needs this file even if its firmware is up to date: it holds another bootloader, one that can
 go back. WiFi updates cannot replace that.
 
+The same file also rescues a node that does not start, whatever it was doing. If an ESP32 then still shows an older update on trial, restart it once.
+
 Then ask the repeater, in the app: `ver` ends in `-ota`, and `fw` answers `idle: running 1.19.1`.
 
-**Desk test.** Do one update and one `fw back` before the node goes on a roof.
+**Desk test.** Do one update and one `fw back` before the node goes on a roof. If there is no newer release yet, publish one
+([Releases](#releases): *Run workflow* makes a 1.19.1-1). Without another repeater in range the node waits a day before it installs, so at the desk:
+
+    meshfw.py update --no-install HILL
+    meshfw.py cmd HILL fw install 1.19.1-1 force
+    meshfw.py cmd HILL fw back
 
 ## 2. The program
 
@@ -36,7 +43,7 @@ Take `meshfw.py` from the same release. With [uv](https://docs.astral.sh/uv/): `
     pip install pyserial bleak
     python3 meshfw.py list
 
-It finds a companion on USB by itself. Else: `-c COM5`, `-c 192.168.1.20:5000`, `-c ble`. Close the phone app first, a companion talks to one program
+It finds a companion on USB by itself. Else: `-c COM5`, `-c 192.168.1.20:5000`, `-c ble` (pair the companion in the Bluetooth settings of your system first). Close the phone app first, a companion talks to one program
 at a time. Messages that arrive meanwhile are printed, because the app will not see them any more.
 
 | | |
@@ -106,7 +113,8 @@ refused until `fw keep` or `fw back`. All commands: [CLI_commands.md](CLI_comman
 
 | | |
 |---|---|
-| `patch ... does not exist for the exact build it runs` | Patches fit one exact build. This node runs another one, such as your own build: see [own builds](#own-builds) |
+| `patch ... does not exist for the exact build it runs` | Patches fit one exact build. This node runs another one, such as your own build ([own builds](#own-builds)) or one more than three releases old: then go in steps, `update HILL <older version>` |
+| `Wrong admin password, or out of reach` | A repeater does not answer a wrong password, so the program cannot tell |
 | `signer unknown` | The node does not know the key of your companion: `meshfw.py update` offers to set it |
 | `takes updates from two other keys only` | Two other keys are set. The message says how to replace one |
 | `does not fit` | The new release is too large for this node: cable |
@@ -124,11 +132,13 @@ All of these build, and their update logic passed on a PC. **None has been tried
 
 | Chip | Boards |
 |---|---|
-| nRF52840 | all of ZephCore's |
-| ESP32-S3 | Heltec V3, V4, V4 R8, V4.3, Wireless Tracker, Tracker V2, LilyGo T3-S3, XIAO ESP32S3, Meshnology W12, Station G2, ThinkNode M9 |
-| ESP32-C3, C6, S31 | XIAO ESP32C3, XIAO ESP32C6, LilyGo T-Lora C6, S31 CoreBoard |
-| ESP32 | T-Beam (SX1262), TTGO LoRa32 |
-| nRF54L, MG24 | XIAO nRF54L15, ME25LS02, LR2021 EVK (nRF54L15 and LM20A), XIAO MG24 |
+| nRF52840 | all of ZephCore's (ProMicro LR2021 ¹) |
+| ESP32-S3 | Heltec V3, V4, V4 R8, V4.3, Wireless Tracker, Tracker V2, LilyGo T3-S3, XIAO ESP32S3, Meshnology W12, Station G2, ThinkNode M9 ¹ |
+| ESP32-C3, C6, S31 | XIAO ESP32C3, XIAO ESP32C6, LilyGo T-Lora C6, S31 CoreBoard ¹ |
+| ESP32 | T-Beam (SX1262), TTGO LoRa32 ¹ |
+| nRF54L, MG24 | XIAO nRF54L15, ME25LS02, LR2021 EVK (nRF54L15, and LM20A ¹), XIAO MG24 |
+
+¹ Not in the releases, as in ZephCore itself: [own builds](#own-builds) only.
 
 * **Not possible: Wio-E5 mini (STM32WL).** The update code needs about 35 KB of flash and 30 KB of RAM; this chip has 33 KB and 4 KB left, and no
   room for a second firmware. It relays updates for others as any repeater does.
@@ -156,7 +166,10 @@ A repeater on USB can take a patch by cable and then serve it to its neighbours:
 
 `.github/workflows/meshfw-release.yml` looks once a day for a new ZephCore release. It merges it, runs the tests, builds every published repeater,
 makes patches from the last three releases and publishes `<version>-ota`. If the merge conflicts or a test fails, it publishes nothing and
-the run is red.
+the run is red. A board that does not build is left out, and the release says so.
+
+*Run workflow* publishes also without news from ZephCore, as 1.19.2-1, 1.19.2-2 and so on: for a fix of this fork, or to have something to try an
+update with. **Never delete an `-ota` release that nodes run**: its builds are what patches are made from.
 
 To switch it on in a fork: make the branch with this workflow the default branch (Settings, General), and enable workflows on the Actions tab. The
 first release comes from *Run workflow*. Releases are marked as pre-releases, and the program asks before it installs one, until somebody has

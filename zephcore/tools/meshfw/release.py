@@ -22,7 +22,7 @@ import sys
 import tempfile
 
 import mdz
-from meshfw import load_lines, TRAILER
+from meshfw import load_lines, TRAILER, version_text
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "lib" / "meshfw"
@@ -135,7 +135,7 @@ class Build:
     def _read_tag(self, at):
         _, base, length, version, product = TAG.unpack_from(self.data, at)
         self.product = product.split(b"\0")[0].decode()
-        self.version = ".".join(str(version >> s & 255) for s in (24, 16, 8))
+        self.version = version_text(struct.pack("<I", version))
         self.version_word = version
         return base, length
 

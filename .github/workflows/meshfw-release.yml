@@ -3,6 +3,7 @@ name: release with updates over LoRa
 # Once a day: if ZephCore has a new release, merge it, test, build every repeater, make the patches from our earlier releases and
 # publish (docs/MESHFW.md, "Releases"). GitHub does not tell a fork about a release of its parent, so this asks. It runs only from the
 # default branch of the repository and only once Actions are enabled there.
+# "Run workflow" releases also without news from upstream, as 1.19.2-1: a fix of this fork, or something to try an update with.
 
 on:
   schedule:
@@ -31,6 +32,7 @@ jobs:
       contents: write
     outputs:
       version: ${{ steps.follow.outputs.version }}
+      revision: ${{ steps.follow.outputs.revision }}
       upstream: ${{ steps.follow.outputs.upstream }}
       sdk: ${{ steps.follow.outputs.sdk }}
       sha: ${{ steps.push.outputs.sha }}
@@ -43,7 +45,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - id: follow
         run: |
-          .github/follow-upstream.sh "$upstream" >"$RUNNER_TEMP/found"
+          .github/follow-upstream.sh "$upstream" ${{ github.event_name == 'workflow_dispatch' && 'again' || '' }} >"$RUNNER_TEMP/found"
           tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/found"
       # Not on the branch yet: only after tests and builds.
       - id: push
@@ -107,6 +109,8 @@ jobs:
       - if: matrix.blobs
         run: west blobs fetch ${{ matrix.blobs }}
       - run: zephcore/scripts/meshfw_release.py build ${{ matrix.group }}
+        env:
+          MESHFW_REVISION: ${{ needs.check.outputs.revision }}
       - uses: actions/upload-artifact@v7
         with:
           name: meshfw-${{ matrix.group }}
@@ -138,7 +142,7 @@ jobs:
       - name: patches from earlier releases
         run: |
           mkdir -p patches
-          gh release list --limit 50 --json tagName --jq '.[].tagName' | grep -E '^[0-9.]+-ota$' | sort -rV | head -n "$keep" >earlier || true
+          gh release list --limit 50 --json tagName --jq '.[].tagName' | grep -E '^[0-9.]+(-[0-9]+)?-ota$' | sort -rV | head -n "$keep" >earlier || true
           while read -r tag; do
             old=${tag%-ota}
             [ "$old" != "$version" ] || continue
@@ -159,6 +163,7 @@ jobs:
           cat >notes.md <<EOF
           ZephCore ${{ needs.check.outputs.upstream }} for repeaters, with updates over LoRa.
 
+          * **Do not delete this release**, or nodes that run it cannot be updated over LoRa any more.
           * **Already runs a release from here:** \`meshfw.py update <repeater>\`. [How](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/MESHFW.md)
           * **First time:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
 

@@ -19,12 +19,15 @@ git init -q --bare "$t/origin.git"
 git clone -q "$t/up" "$t/fork"; cd "$t/fork"; git remote set-url origin "$t/origin.git"
 echo 1.0.1-zephcore >.github/upstream-release; sed -i 's/^j$/ours/' code; echo mine >>.github/workflows/build.yml
 git add -A; git commit -qm fork; git push -q origin master
-run() { "$here/.github/follow-upstream.sh" "$t/up" >"$t/out"; }
+run() { "$here/.github/follow-upstream.sh" "$t/up" "$@" >"$t/out"; }
 
 run; grep -qx version=1.0.1 "$t/out" || fail "the first release of the fork"
 git push -q origin HEAD:refs/tags/1.0.1-ota
 run; grep -qx version= "$t/out" || fail "nothing new"
 [[ -z $(git status --porcelain) ]] || fail "nothing new, but changes"
+run again; grep -qx version=1.0.1-1 "$t/out" && grep -qx revision=1 "$t/out" || fail "a release of our own"
+git push -q origin HEAD:refs/tags/1.0.1-9-ota HEAD:refs/tags/1.0.1-10-ota
+run again; grep -qx version=1.0.1-11 "$t/out" || fail "the next one: $(cat "$t/out")"
 
 (cd "$t/up"; release 1.0.2 two; echo new >added; git rm -q --cached added 2>/dev/null || true; git add -A; release 1.0.3 three)
 before=$(git rev-parse HEAD); run

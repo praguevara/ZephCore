@@ -33,6 +33,7 @@ from pathlib import Path
 import queue
 import random
 import re
+import shlex
 import socket
 import struct
 import sys
@@ -81,6 +82,16 @@ def minutes(seconds):
 
 # ---- packages ----
 
+VERSION = r"\d+\.\d+\.\d+(?:-\d+)?"  # 1.19.2, or 1.19.2-1 for the first own release after it
+
+
+def version_text(word):
+    return ".".join(str(b) for b in word[:0:-1]) + (f"-{word[0]}" if word[0] else "")
+
+
+def version_key(text):
+    return tuple(int(x) for x in re.split("[.-]", text))
+
 
 class Package:
     """A .mfw file: length, manifest (body, key hint, signature), tag pages, patch. From release.py it comes unsigned."""
@@ -93,7 +104,7 @@ class Package:
         self.product, self.base = m[3:7], m[7:11]
         self.patch_size = int.from_bytes(m[46:49], "little")
         self.version_word = m[49:53]
-        self.version = ".".join(str(b) for b in m[52:49:-1])
+        self.version = version_text(self.version_word)
         self.id = hashlib.sha256(self.body).digest()[:4]
         chunks = divup(self.patch_size, CHUNK)
         pages = divup(chunks, FANOUT)
@@ -141,10 +152,6 @@ def load_lines(package):
     cut = 1 + package[0]
     starts = [*range(0, cut, LINE_BYTES), *range(cut, len(package), LINE_BYTES)]
     return [f"fw load {i} {package[i : min(i + LINE_BYTES, cut if i < cut else len(package))].hex()}" for i in starts]
-
-
-def version_key(text):
-    return tuple(int(x) for x in text.split("."))
 
 
 class Shelf:
@@ -197,7 +204,7 @@ class Shelf:
         if not version:
             found = []
             for r in json.loads(self._get(f"https://api.github.com/repos/{REPO}/releases?per_page=30") or b"[]"):
-                m = re.fullmatch(r"(\d+\.\d+\.\d+)-ota", r["tag_name"])
+                m = re.fullmatch(f"({VERSION})-ota", r["tag_name"])
                 if m and not r["draft"]:
                     found.append(m[1])
                     if r["prerelease"]:
@@ -568,8 +575,7 @@ class Sender:
         if not package:
             if f[7:15] not in self.unknown:
                 self.unknown.add(f[7:15])
-                version = ".".join(str(b) for b in f[18:15:-1])
-                self.say(f"a repeater asks for a patch to {version} that does not exist for the exact build it runs")
+                self.say(f"a repeater asks for a patch to {version_text(f[15:19])} that does not exist for the exact build it runs")
             return
         hops = way[0] & 63
         if hops and package.patch_size > ROUTED_PATCH_MAX and not self.force:
@@ -656,6 +662,10 @@ class Sender:
 HAS_ALL = ("building", "ready", "installing", "trial", "holding", "going back")
 
 
+def quoted(node):
+    return f'"{node.name}"' if os.name == "nt" else shlex.quote(node.name)
+
+
 def state_of(reply):
     return reply.split(":")[0]
 
@@ -686,22 +696,17 @@ class Program:
     def open(self, node):
         """First contact: the reply to `fw`. Logs in if this companion is not yet an admin there."""
         reply = self.co.command(node, "fw", tries=1)
-        while reply is None:
-            asked = self.password is None
-            if asked:
+        for _ in range(3):
+            if reply is not None:
+                break
+            if self.password is None:
                 self.password = self.secret(f"admin password of {node.name}: ")
-            ok = self.co.login(node, self.password)
-            if ok is None:
-                ok = self.co.login(node, self.password)
-            if ok:
+            if self.co.login(node, self.password):
                 reply = self.co.command(node, "fw")
                 break
-            if ok is None:
-                raise Failure(f"{node.name} does not answer")
-            self.say(f"{node.name}: wrong password")
+            # A repeater does not answer a wrong password.
+            self.say(f"{node.name}: no answer. Wrong admin password, or out of reach")
             self.password = None
-            if not asked:
-                continue
         if reply is None:
             raise Failure(f"{node.name} does not answer")
         if not re.match(r"[a-z ]+: ", reply):
@@ -711,7 +716,7 @@ class Program:
     def trust(self, node):
         """Makes sure that the node takes our signature."""
         reply = self.co.command(node, "fw keys") or ""
-        keys = re.findall(r"key(\d) (\S+)", reply)
+        keys = re.findall(r"key(\d) (\w+)", reply)
         if len(keys) != 2:
             raise Failure(f"{node.name}: no answer about its keys ({reply})")
         if any(k == self.key[:8].hex() for _, k in keys):
@@ -720,7 +725,7 @@ class Program:
         if free is None:
             raise Failure(
                 f"{node.name} takes updates from two other keys only ({', '.join(k for _, k in keys)}). To replace the second one with "
-                f"yours: meshfw.py cmd {node.name} set fw.key2 {self.key.hex()}"
+                f"yours: meshfw.py cmd {quoted(node)} set fw.key2 {self.key.hex()}"
             )
         if not self.confirm(f"{node.name} does not know your companion yet. Let {self.co.name} sign updates for it?"):
             raise Failure(f"{node.name}: not updated")
@@ -750,12 +755,13 @@ class Program:
 
     def cmd(self, node, text):
         self.open(node)
-        self.say(self.co.command(node, text) or "no answer")
+        # Once: a second `reboot` would not be the same as one.
+        self.say(self.co.command(node, text, tries=1) or "sent, but no answer came")
 
     def _start(self, node, version, force, install):
         """Tells one node to ask for its patch. True: we have to send."""
         reply = self.open(node)
-        running = re.search(r"running (\d+\.\d+\.\d+)", reply)
+        running = re.search(f"running ({VERSION})", reply)
         if running and version_key(running[1]) >= version_key(version):
             self.say(f"{node.name}: already runs {running[1]}")
             return False
@@ -768,8 +774,10 @@ class Program:
             raise Failure(f"{node.name} is {node.hops} repeaters away; {MAX_REPEATERS} are the limit. Go nearer")
         line = f"fw {'update' if install else 'get'} {version}" + (f" via {node.via()}" if node.path else "")
         reply = self.co.command(node, line + (" force" if force else "")) or "no answer"
+        if state_of(reply) not in ("asking", "getting", "listening"):
+            raise Failure(f"{node.name}: {reply}")
         self.say(f"{node.name}: {reply}")
-        return state_of(reply) in ("asking", "getting", "listening")
+        return True
 
     def update(self, nodes, shelf, version=None, duty=5.0, force=False, install=True):
         version = shelf.fetch(version)
@@ -801,7 +809,10 @@ class Program:
             due = again if sender.rounds or sender.offers else look
             f = self.co.receive(min(max(due - now(), 0.01), 60.0))
             if f and f[0] == PUSH_RAW:
+                before = len(sender.unknown)
                 sender.frame(f[4:], now())
+                if len(sender.unknown) > before:
+                    look = min(look, now() + 60)
             elif f and f[0] == ERR:
                 self.say("the companion could not send a packet; the repeater will ask for it again")
             if now() >= look and not sender.rounds and not sender.offers:
@@ -810,12 +821,20 @@ class Program:
                     if reply and (state_of(reply) in HAS_ALL or f"running {version}" in reply):
                         del todo[key]
                         self.say(f"{n.name}: has everything. {reply}")
+                    elif reply and sender.unknown and state_of(reply) == "asking":
+                        del todo[key]
+                        failed = True
+                        self.co.command(n, "fw drop")
+                        self.say(
+                            f"{n.name}: there is no patch from the build it runs to {version}. An older version may be a step on the way "
+                            f"(meshfw.py update {quoted(n)} VERSION); else the cable"
+                        )
                     elif reply:
                         self.say(f"{n.name}: {reply}")
                 look = now() + 600
         if not failed:
             self.say(
-                f"done. The repeaters go on by themselves; look with: meshfw.py status {' '.join(n.name for n in nodes)}"
+                f"done. The repeaters go on by themselves; look with: meshfw.py status {' '.join(map(quoted, nodes))}"
             )
         return not failed
 
@@ -879,7 +898,7 @@ def arguments():
     u.add_argument("--no-install", action="store_true", help="only deliver; install later with `cmd REPEATER fw install VERSION`")
     x = sub.add_parser("cmd", parents=[common], help="send a command to a repeater")
     x.add_argument("repeater")
-    x.add_argument("text", nargs=argparse.REMAINDER)
+    x.add_argument("text", nargs="+")
     x = sub.add_parser("sign", parents=[common], help="sign package files with the key of the companion")
     x.add_argument("package", nargs="+")
     x = sub.add_parser("load", parents=[common], help="put a signed package on a repeater that is on USB here")
@@ -903,12 +922,10 @@ def run(a, p):
     if a.command == "update":
         if not 0.1 <= a.duty <= 100:
             p.error("--duty is 0.1 to 100")
-        if re.fullmatch(r"\d+\.\d+\.\d+", a.repeater[-1]):
+        if re.fullmatch(VERSION, a.repeater[-1]):
             version = a.repeater.pop()
         if not a.repeater:
             p.error("which repeater?")
-    if a.command == "cmd" and not a.text:
-        p.error("which command?")
 
     def say(text):
         print(time.strftime("%H:%M:%S"), text, flush=True) if a.command == "update" else print(text, flush=True)

@@ -24,13 +24,15 @@ target_include_directories(app PRIVATE ${_fw_core} ${_fw_adapter})
 
 # The core works in erase units of the flash, at least 4 KB.
 dt_chosen(_fw_chosen PROPERTY "zephyr,flash")
-dt_prop(_fw_erase PATH ${_fw_chosen} PROPERTY "erase-block-size")
+if(_fw_chosen)
+  dt_prop(_fw_erase PATH ${_fw_chosen} PROPERTY "erase-block-size")
+endif()
 if(_fw_erase GREATER 4096)
   target_compile_definitions(app PRIVATE MESHFW_PAGE=${_fw_erase})
 endif()
 
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ "${ZEPHCORE_FIRMWARE_VERSION}")
-math(EXPR _fw_version "(${CMAKE_MATCH_1} << 24) | (${CMAKE_MATCH_2} << 16) | (${CMAKE_MATCH_3} << 8)" OUTPUT_FORMAT HEXADECIMAL)
+math(EXPR _fw_version "(${CMAKE_MATCH_1} << 24) | (${CMAKE_MATCH_2} << 16) | (${CMAKE_MATCH_3} << 8) | ${CONFIG_ZEPHCORE_MESHFW_REVISION}" OUTPUT_FORMAT HEXADECIMAL)
 set_property(SOURCE ${_fw_flash} APPEND PROPERTY COMPILE_DEFINITIONS
   ZEPHCORE_MESHFW_VERSION=${_fw_version}u)
 
