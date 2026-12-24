@@ -44,16 +44,6 @@ static void __attribute__((noreturn)) dead(void)
 }
 static void Fault(void) { dead(); }
 
-#ifdef TRIAL_WDT_S
-static void wdt_start(void)
-{
-	R(0x4001050Cu) = 1;                      /* CONFIG: run in sleep, pause on debug halt */
-	R(0x40010504u) = TRIAL_WDT_S * 32768u - 1;
-	R(0x40010508u) = 1;
-	R(0x40010000u) = 1;
-}
-#endif
-
 void Reset_Handler(void)
 {
 	__asm__ volatile("cpsid i");
@@ -64,11 +54,6 @@ void Reset_Handler(void)
 	if (r == ZC_DEAD || sp - 0x20000000u > 0x40000u || !(pc & 1) || pc - a >= ZC_MAXP * PAGE) {
 		dead();
 	}
-#ifdef TRIAL_WDT_S
-	if (r == ZC_TRIAL) {
-		wdt_start();
-	}
-#endif
 	for (uint32_t i = 0; i < 8; i++) {       /* write-protect this page until the next reset (first free ACL) */
 		uint32_t acl = 0x4001E800u + 16u * i;
 

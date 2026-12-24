@@ -12,6 +12,8 @@ int failures;
 bool verbose;
 unsigned cuts_in[C_NONE + 1];
 const char *product = "SenseCAP Solar";
+bool world_no_keys;
+static const uint8_t no_pub[2][32];
 static uint64_t rs = 1;
 static struct world *W;
 static struct node *cur;		/* the node whose code runs now */
@@ -715,7 +717,7 @@ static void start_app(struct node *n)
 	}
 	n->m = (struct meshfw *)n->mem;
 	p.ctx = n;
-	if (meshfw_init(n->m, &p, product, img[n->img].ver, (const uint8_t (*)[32])test_pub, 2, W->now - n->boot_t)) {
+	if (meshfw_init(n->m, &p, product, img[n->img].ver, (const uint8_t (*)[32])(world_no_keys ? no_pub : test_pub), 2, W->now - n->boot_t)) {
 		bad(W, "node %d: init failed", n->i);
 	}
 	if (b == CRASH) {
@@ -817,6 +819,10 @@ static void co_hear(const uint8_t *f, uint32_t n)
 	struct route r;
 
 	c->host_max = n + 4 > c->host_max ? n + 4 : c->host_max;
+	if (c->heard) {
+		c->heard(f, n);
+		return;
+	}
 	if (c->gone || n < 17) {
 		return;
 	}
@@ -884,6 +890,15 @@ static void co_step(void)
 	if (f[0] == 0xD4) {
 		c->piece_at = W->now + (uint64_t)((double)a * (c->to.count + 1) * 100 / c->duty);
 	}
+}
+
+void companion_send(struct world *w, const uint8_t *f, uint32_t n, const struct route *to)
+{
+	W = w;
+	if (2 + to->count * to->hs + n > 172) {
+		bad(W, "companion: host frame of %u bytes", 2 + to->count * to->hs + n);
+	}
+	transmit(w->co.st, f, n, to, false);
 }
 
 /* ---- stock repeaters ---- */

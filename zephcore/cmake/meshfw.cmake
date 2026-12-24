@@ -25,9 +25,6 @@ string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ "${ZEPHCORE_FIRMWARE_VERS
 math(EXPR _fw_version "(${CMAKE_MATCH_1} << 24) | (${CMAKE_MATCH_2} << 16) | (${CMAKE_MATCH_3} << 8)" OUTPUT_FORMAT HEXADECIMAL)
 set_property(SOURCE ${_fw_flash} APPEND PROPERTY COMPILE_DEFINITIONS
   ZEPHCORE_MESHFW_VERSION=${_fw_version}u)
-if(ZEPHCORE_MESHFW_TEST_KEYS)
-  set_property(SOURCE ${_fw_adapter}/ZephyrMeshfw.cpp APPEND PROPERTY COMPILE_DEFINITIONS ZEPHCORE_MESHFW_TEST_KEYS=1)
-endif()
 
 if(CONFIG_ZEPHCORE_MESHFW_MCUBOOT)
   return()  # MCUboot is the loader, sysbuild makes the first-install images
@@ -39,16 +36,12 @@ dt_reg_addr(_fw_base PATH ${_fw_loader_node})
 dt_nodelabel(_fw_slot_node NODELABEL meshfw_slot_a REQUIRED)
 dt_reg_size(_fw_slot_size PATH ${_fw_slot_node})
 math(EXPR _fw_pages "${_fw_slot_size} / 4096")
-set(_fw_wdt "")
-if(CONFIG_ZEPHCORE_MESHFW_TRIAL_WDT)
-  set(_fw_wdt -DTRIAL_WDT_S=300u)
-endif()
 set(_fw_out ${CMAKE_BINARY_DIR}/zephyr)
 add_custom_command(
   OUTPUT ${_fw_out}/meshfw-loader.elf ${_fw_out}/meshfw-loader.bin
   COMMAND ${CMAKE_C_COMPILER} -mcpu=cortex-m4 -mthumb -Os -Wall -Wextra -Werror -ffreestanding
     -ffunction-sections -fno-tree-loop-distribute-patterns -nostdlib
-    -DZC_LOADER_ONLY -DZC_BASE=${_fw_base}u -DZC_MAXP=${_fw_pages}u ${_fw_wdt} -I${_fw_core}
+    -DZC_LOADER_ONLY -DZC_BASE=${_fw_base}u -DZC_MAXP=${_fw_pages}u -I${_fw_core}
     ${_fw_adapter}/loader/main_nrf.c ${_fw_core}/zcboot.c
     -Wl,--gc-sections,--defsym=ZC_BASE=${_fw_base} -T ${_fw_adapter}/loader/loader.ld
     -o ${_fw_out}/meshfw-loader.elf

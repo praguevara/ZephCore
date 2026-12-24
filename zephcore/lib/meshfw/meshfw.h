@@ -74,7 +74,7 @@ struct meshfw_port {
 
 struct meshfw; /* opaque; size from meshfw_size() */
 size_t meshfw_size(void);
-/* product: "zephcore/<board>/<role>"; keys: 32-byte Ed25519 release keys, compiled in */
+/* product: "zephcore/<board>/<role>"; keys: 32-byte Ed25519 release keys, compiled in; all zeros: none */
 int meshfw_init(struct meshfw *m, const struct meshfw_port *port, const char *product, uint32_t version,
 		const uint8_t (*keys)[32], unsigned nkeys, uint64_t now_ms);
 /* main thread. Returns ms until it wants to be called again. */

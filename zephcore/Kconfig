@@ -1349,28 +1349,24 @@ if ZEPHCORE_MESHFW
 config ZEPHCORE_MESHFW_MCUBOOT
 	def_bool BOOTLOADER_MCUBOOT
 
+config ZEPHCORE_MESHFW_TEST_KEYS
+	bool "Accept the public TEST keys"
+	help
+	  Their private halves are in tools/meshfw/release.py, so anybody can
+	  sign for this build. For tests only.
+
 config ZEPHCORE_MESHFW_KEY1
 	string "Release key 1 (Ed25519 public key, 64 hex digits)"
-	default "b0f4dfc24162f85e80483cd1884f36b0798982733b641709feaa733c34ee75cf"
+	default "b0f4dfc24162f85e80483cd1884f36b0798982733b641709feaa733c34ee75cf" if ZEPHCORE_MESHFW_TEST_KEYS
+	default ""
 	help
-	  Either release key may sign a package. The default is a TEST key:
-	  its private half is in tools/meshfw/release.py, so anybody can sign for
-	  this build. Never deploy it.
+	  Either release key may sign a package. Empty: the owner sets one on the
+	  node (set fw.key1), which tools/meshfw/meshfw.py does.
 
 config ZEPHCORE_MESHFW_KEY2
 	string "Release key 2 (Ed25519 public key, 64 hex digits)"
-	default "a72be4777662ac17a79deb258e11208c28602e4f93baa49bc2cccb9ef8615243"
-	help
-	  See ZEPHCORE_MESHFW_KEY1. The default is a TEST key too.
-
-config ZEPHCORE_MESHFW_TRIAL_WDT
-	bool "Loader arms the hardware watchdog for unconfirmed images"
-	depends on !ZEPHCORE_MESHFW_MCUBOOT
-	help
-	  The loader starts the watchdog (300 s) only when it boots an image
-	  that is still on trial; the image feeds it. An exception to the
-	  project's rule against a hardware watchdog, so off by default
-	  (ADR 0022).
+	default "a72be4777662ac17a79deb258e11208c28602e4f93baa49bc2cccb9ef8615243" if ZEPHCORE_MESHFW_TEST_KEYS
+	default ""
 
 config ZEPHCORE_MESHFW_WORKER_STACK_SIZE
 	int "Stack of the low-priority worker thread"

@@ -28,8 +28,9 @@ LOG_MODULE_REGISTER(zephcore_meshfw, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 #define PREFS_PATH "/lfs/repeater/prefs.json"
 #define KEEP_CLOCK_MS (60 * 60 * 1000)
 
-BUILD_ASSERT(sizeof(CONFIG_ZEPHCORE_MESHFW_KEY1) == 65 && sizeof(CONFIG_ZEPHCORE_MESHFW_KEY2) == 65,
-	     "a release key is 64 hex digits");
+#define KEY_OK(hex) (sizeof(hex) == 65 || sizeof(hex) == 1)
+BUILD_ASSERT(KEY_OK(CONFIG_ZEPHCORE_MESHFW_KEY1) && KEY_OK(CONFIG_ZEPHCORE_MESHFW_KEY2),
+	     "a release key is 64 hex digits, or empty");
 
 static uint64_t core_mem[DIV_ROUND_UP(MESHFW_SIZE, 8)];
 static uint64_t scratch_mem[DIV_ROUND_UP(MESHFW_SCRATCH, 8)];
@@ -39,19 +40,6 @@ static MeshfwHost *host;
 static atomic_t work_done;	/* the worker finished: tick now */
 static bool identity_from_copy;	/* storage lost it: this boot can not be confirmed */
 static int64_t next_tick, next_clock;
-
-/* ---- watchdog ----
- * The loader arms it for a trial boot and nothing but a reset stops it, so it is
- * fed for as long as it runs. Registers: no driver owns a watchdog the
- * application did not configure. */
-static void wdt_feed()
-{
-#ifdef NRF_WDT
-	if (NRF_WDT->RUNSTATUS) {
-		NRF_WDT->RR[0] = WDT_RR_RR_Reload;
-	}
-#endif
-}
 
 /* ---- worker ---- */
 static K_SEM_DEFINE(worker_sem, 0, 1);
@@ -153,7 +141,6 @@ static const struct meshfw_port port = {
 void meshfw_early_init()
 {
 	meshfw_flash_init();
-	wdt_feed();
 }
 
 bool meshfw_trial()
@@ -246,8 +233,8 @@ void meshfw_start(MeshfwHost *h)
 	static uint8_t keys[2][32];
 
 	host = h;
-	if (!mesh::Utils::fromHex(keys[0], 32, CONFIG_ZEPHCORE_MESHFW_KEY1) ||
-	    !mesh::Utils::fromHex(keys[1], 32, CONFIG_ZEPHCORE_MESHFW_KEY2) ||
+	if ((CONFIG_ZEPHCORE_MESHFW_KEY1[0] && !mesh::Utils::fromHex(keys[0], 32, CONFIG_ZEPHCORE_MESHFW_KEY1)) ||
+	    (CONFIG_ZEPHCORE_MESHFW_KEY2[0] && !mesh::Utils::fromHex(keys[1], 32, CONFIG_ZEPHCORE_MESHFW_KEY2)) ||
 	    meshfw_size() > sizeof(core_mem) || meshfw_scratch() > sizeof(scratch_mem)) {
 		LOG_ERR("meshfw: bad key or memory size, off");
 		start_failed();
@@ -269,7 +256,6 @@ uint32_t meshfw_loop()
 {
 	const int64_t now = k_uptime_get();
 
-	wdt_feed();
 	if (!started) {
 		return INT32_MAX;
 	}
@@ -317,7 +303,7 @@ bool meshfw_command(char *cmd, bool usb, char *reply, size_t cap)
 			strcpy(buf, "Err - unknown fw command");
 		}
 		next_tick = 0;
-		if (strcmp(cmd, "fw keys") == 0 && IS_ENABLED(ZEPHCORE_MESHFW_TEST_KEYS)) {
+		if (strcmp(cmd, "fw keys") == 0 && IS_ENABLED(CONFIG_ZEPHCORE_MESHFW_TEST_KEYS)) {
 			snprintf(reply, cap, "TEST KEYS, not for deployment. %s", buf);
 		} else {
 			snprintf(reply, cap, "%s", buf);

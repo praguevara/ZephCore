@@ -139,7 +139,10 @@ bool mfw_goal_here(const struct meshfw *m)
 
 const uint8_t *mfw_release_key(const struct meshfw *m, unsigned i)
 {
-	return m->key[i][0] ? m->key[i] + 1 : i < m->nkeys ? m->keys[i] : NULL;
+	static const uint8_t none[32];
+	const uint8_t *k = m->key[i][0] ? m->key[i] + 1 : i < m->nkeys ? m->keys[i] : none;
+
+	return memcmp(k, none, sizeof(none)) ? k : NULL;
 }
 
 static void trust_fill(const struct meshfw *m, struct zota_trust *t)

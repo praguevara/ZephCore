@@ -17,7 +17,7 @@ FUZZ_S ?= 20
 SEEDS ?= 20
 RUNS ?= 150
 
-all: test threads fuzz sim
+all: test threads fuzz sim pc
 $(B)/unpack: unpack.c $(L)/mdz.c $(L)/mdz.h
 	mkdir -p $(B)
 	$(CC) $(W) $(SAN) -o $@ unpack.c $(L)/mdz.c
@@ -54,6 +54,11 @@ threads: $(B)/images/ok $(B)/threads
 prove:
 	cbmc prove.c $(L)/zota.c --function parse $(CBMC)
 	cbmc prove.c $(L)/zota.c --function geometry $(CBMC)
+# The PC program against real node code
+$(B)/bench: bench.c $(DEP)
+	$(CC) $(W) $(SAN) -DZC_CRC_EXTERN -o $@ bench.c $(SRC) -lm
+pc: $(B)/images/ok $(B)/bench
+	python3 test_pc.py $(B)/bench $(IMG)
 # The real MCUboot under the flash layer for ESP32; needs the west workspace
 mcuboot:
 	mkdir -p $(B)/mcuboot
@@ -63,4 +68,4 @@ mutants: $(B)/images/ok
 	python3 mutants.py
 clean:
 	rm -rf $(B)
-.PHONY: all test threads prove fuzz sim campaign mcuboot mutants clean
+.PHONY: all test threads prove fuzz sim campaign pc mcuboot mutants clean

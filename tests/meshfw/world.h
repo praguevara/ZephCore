@@ -94,6 +94,7 @@ struct companion {				/* stock companion radio plus a PC tool that has only the 
 	double duty;
 	unsigned host_max;			/* longest host frame needed */
 	bool gone;
+	void (*heard)(const uint8_t *f, uint32_t n);	/* instead of this PC tool: the real one, bench.c */
 };
 
 struct world {
@@ -119,6 +120,7 @@ extern uint8_t test_pub[2][32], test_sec[2][64], other_pub[32], other_sec[64];
 extern char fail_msg[400];
 extern int failures;
 extern bool verbose;
+extern bool world_no_keys;		/* nodes without a release key, as published builds are */
 extern unsigned cuts_in[C_NONE + 1];	/* power cuts by what was being written, all worlds */
 
 void world_images(const char *dir);
@@ -132,6 +134,7 @@ void world_init(struct world *w, int n, const int *image);
 int add_station(struct world *w, bool relay);
 void link_set(struct world *w, int a, int b, double loss);	/* both ways */
 void add_companion(struct world *w, const struct pkg *p, double duty);
+void companion_send(struct world *w, const uint8_t *f, uint32_t n, const struct route *to);
 void world_run(struct world *w, uint64_t until);
 const char *cli(struct world *w, int i, bool usb, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 bool cli_ok(struct world *w, const char *r);
