@@ -51,6 +51,9 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
   left to MCUboot's trailer. An image is the whole signed file. MCUboot's record cannot always tell a finished install from a way back
   that lost power (found by test), so the adapter writes down which image it asked for. A trial has one start: any reset before
   the confirmation goes back.
+- **D12.** Espressif chips use a second patch format (`mdz2`, codec 2 in the manifest). It follows Xtensa and RISC-V addresses, and predicts new
+  code from the old code around the same place, which it reads again for each instruction. That costs minutes of CPU time at the lowest
+  thread priority instead of RAM, and cuts air time to a third: 1.19.0 to 1.19.1 is 18.7 KB on the Heltec V4.3 instead of 51.5 KB.
 - **D11.** The fork follows upstream by itself: a daily workflow merges a new release, tests, builds and publishes (docs/MESHFW.md).
 
 ## Consequences

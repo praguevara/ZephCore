@@ -87,7 +87,7 @@ each, a network where everybody hears seven others is done after a week or so (s
 | Answer starts with | |
 |---|---|
 | `asking`, `getting` | Looking for a sender, then `31/55 pieces` |
-| `building` | Rebuilds the firmware and compares it with the signed checksum |
+| `building` | Rebuilds the firmware and compares it with the signed checksum: 2 to 3 minutes on ESP32 (estimated). It goes on relaying |
 | `ready` | Something is in the way, such as a low battery or a neighbour in a trial. It tries again every 30 to 40 minutes |
 | `installing` | Up to 6 minutes of tests with the old firmware, then offline: 20 s (nRF52) to a minute (ESP32, estimated) |
 | `trial` | Runs the new release and collects proof. `missing` is what it waits for |

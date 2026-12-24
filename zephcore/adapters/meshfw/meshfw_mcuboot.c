@@ -53,9 +53,14 @@ static uint32_t running_len;
 static enum meshfw_boot boot_state;
 static bool can_go_back;
 
+#ifdef CONFIG_FLASH_BASE_ADDRESS
+#define FLASH_BASE CONFIG_FLASH_BASE_ADDRESS
+#else
+#define FLASH_BASE 0	/* a board without zephyr,flash; only Arm images need the address */
+#endif
 const struct meshfw_image_tag meshfw_image_tag = {
 	.magic = MESHFW_TAG_MAGIC,
-	.base = CONFIG_FLASH_BASE_ADDRESS + PARTITION_OFFSET(slot0_partition),
+	.base = FLASH_BASE + PARTITION_OFFSET(slot0_partition),
 	.len = STORE_OFF,	/* not of this image: room for the next one */
 	.version = ZEPHCORE_MESHFW_VERSION,
 	.product = "zephcore/" CONFIG_BOARD "/repeater",
