@@ -70,10 +70,14 @@ def package(target, stem, install, builds):
         from intelhex import IntelHex
 
         whole = IntelHex(str(boot / "zephyr.hex"))
-        whole.merge(IntelHex(str(app / "zephyr.signed.hex")), overlap="error")
+        image = IntelHex(str(app / "zephyr.signed.hex"))
+        flash = image.minaddr() - start  # partitions count from there: 0 on nRF54L, 0x08000000 on MG24
+        whole.merge(image, overlap="error")
         slot1, size1 = partition(dts, "slot1_partition")
         for a, b in ((end - BLANK, end), (slot1 + size1 - 8192, slot1 + size1)):  # no gaps to fill here: slot 1 too
-            whole.puts(a, b"\xff" * (b - a))
+            whole.puts(flash + a, b"\xff" * (b - a))
+        if (whole.minaddr(), whole.maxaddr() + 1) != (flash, flash + slot1 + size1):
+            sys.exit(f"{name}.hex reaches from {whole.minaddr():#x} to {whole.maxaddr():#x}, outside the flash")
         whole.write_hex_file(str(install / f"{name}.hex"))
 
 
