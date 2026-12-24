@@ -16,7 +16,7 @@ uint8_t flash[2 * SLOT_BYTES + BOOT_BYTES];
 const struct flash_area area[3] = {{.fa_id = 1, .fa_off = 0, .fa_size = SLOT_BYTES}, {.fa_id = 2, .fa_off = SLOT_BYTES, .fa_size = SLOT_BYTES},
 				   {.fa_id = 0, .fa_off = 2 * SLOT_BYTES, .fa_size = BOOT_BYTES}};
 long cut = -1;
-unsigned long ops;
+unsigned long ops, longest = 900;
 jmp_buf dark;
 unsigned failed;
 
@@ -48,10 +48,10 @@ void put_bootloader(bool ours)
 	}
 }
 
-/* ---- flash: 4-byte writes, 4 KB pages; a cut leaves the write or erase half done ---- */
+/* ---- flash: a cut leaves the write or erase half done ---- */
 int flash_area_open(uint8_t id, const struct flash_area **fa) { *fa = id < 3 ? &area[(id + 2) % 3] : NULL; return *fa ? 0 : -EINVAL; }
 void flash_area_close(const struct flash_area *fa) { (void)fa; }
-uint32_t flash_area_align(const struct flash_area *fa) { (void)fa; return 4; }
+uint32_t flash_area_align(const struct flash_area *fa) { (void)fa; return UNIT; }
 uint8_t flash_area_erased_val(const struct flash_area *fa) { (void)fa; return 0xff; }
 int flash_area_read(const struct flash_area *fa, uint32_t off, void *b, uint32_t n)
 {
@@ -61,26 +61,34 @@ int flash_area_read(const struct flash_area *fa, uint32_t off, void *b, uint32_t
 	memcpy(b, flash + fa->fa_off + off, n);
 	return 0;
 }
+/* The first `n` bytes of `len`; in RRAM the line at the cut may hold any mixture of old and new */
+static void program(uint8_t *p, const uint8_t *b, uint32_t n, uint32_t len)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		p[i] = RRAM ? (b ? b[i] : 0xff) : p[i] & b[i];
+	}
+	for (uint32_t i = n; RRAM && i < len && i % UNIT; i++) {
+		uint8_t mix = (uint8_t)rnd(256);
+
+		p[i] = (uint8_t)((p[i] & mix) | ((b ? b[i] : 0xff) & ~mix));
+	}
+}
+
 int flash_area_write(const struct flash_area *fa, uint32_t off, const void *src, uint32_t n)
 {
 	uint8_t *p = flash + fa->fa_off + off;
 	const uint8_t *b = src;
 
-	if (off > fa->fa_size || n > fa->fa_size - off || off % 4 || n % 4) {
+	if (off > fa->fa_size || n > fa->fa_size - off || off % UNIT || n % UNIT) {
 		check(false, "write outside a slot or not aligned", 0);
 		return -EINVAL;
 	}
 	ops++;
 	if (cut >= 0 && cut-- == 0) {
-		n = rnd(n + 1);
-		for (uint32_t i = 0; i < n; i++) {
-			p[i] &= b[i];
-		}
+		program(p, b, rnd(n + 1), n);
 		longjmp(dark, 1);
 	}
-	for (uint32_t i = 0; i < n; i++) {
-		p[i] &= b[i];
-	}
+	program(p, b, n, n);
 	return 0;
 }
 int flash_area_erase(const struct flash_area *fa, uint32_t off, uint32_t n)
@@ -92,7 +100,11 @@ int flash_area_erase(const struct flash_area *fa, uint32_t off, uint32_t n)
 	for (uint32_t i = 0; i < n; i += PAGE) {
 		ops++;
 		if (cut >= 0 && cut-- == 0) {
-			memset(flash + fa->fa_off + off + i, 0xff, rnd(PAGE));
+			if (RRAM) {
+				program(flash + fa->fa_off + off + i, NULL, rnd(PAGE + 1), PAGE);
+			} else {
+				memset(flash + fa->fa_off + off + i, 0xff, rnd(PAGE));
+			}
 			longjmp(dark, 1);
 		}
 		memset(flash + fa->fa_off + off + i, 0xff, PAGE);
@@ -147,7 +159,8 @@ bool run_mcuboot(unsigned run, unsigned cuts)
 		if (setjmp(dark)) {
 			left--;
 		}
-		cut = left ? (long)(rnd(3) ? rnd(900) : rnd(12)) : -1;
+		/* anywhere, at once, or in the last steps */
+		cut = !left ? -1 : rnd(3) ? (long)rnd((uint32_t)longest) : rnd(2) ? (long)rnd(12) : (long)(longest - rnd(40));
 		boot_state_init(&loader);
 		if (context_boot_go(&loader, &rsp)) {
 			cut = -1;

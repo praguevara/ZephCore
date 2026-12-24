@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * The real MCUboot (swap using move) and the real meshfw_mcuboot.c on one simulated flash, with the slot geometry of ESP32
- * boards: installs, trials, ways back, and power cuts at any write or erase of either of them.
+ * The real MCUboot (swap using move) and the real meshfw_mcuboot.c on one simulated flash, with the slot geometry of the
+ * boards (build.sh): installs, trials, ways back, and power cuts at any write or erase of either of them.
  *   swap [runs] */
 #include "flash.h"
 #include "meshfw_flash.h"
@@ -12,7 +12,7 @@
 #include <zota.h>
 
 /* ---- images ---- */
-#define IMAGES 3
+#define IMAGES 4
 static uint8_t *img[IMAGES];
 static uint32_t len[IMAGES];
 static uint8_t sha[IMAGES][32];
@@ -61,7 +61,8 @@ static int boot(unsigned run, unsigned cuts)
 	return -1;
 }
 
-static uint8_t kept[3 * 4096 + 40 * 4096];
+#define STORE_BYTES (160 * 1024)
+static uint8_t kept[STORE_BYTES + 3 * PAGE];	/* package, records, keep page */
 
 /* What the core stores must survive whatever MCUboot does. */
 static void keep_fill(void)
@@ -69,27 +70,29 @@ static void keep_fill(void)
 	for (uint32_t i = 0; i < sizeof(kept); i++) {
 		kept[i] = (uint8_t)rnd(256);
 	}
-	for (uint32_t p = 0; p < 42; p++) {
-		enum meshfw_area a = p < 40 ? MESHFW_STORE : MESHFW_STATE;
-		uint32_t off = (p < 40 ? p : p - 40) * PAGE;
-
-		meshfw_flash_erase(NULL, a, off);
-		meshfw_flash_write(NULL, a, off, kept + p * PAGE, PAGE);
+	for (uint32_t off = 0; off < STORE_BYTES; off += PAGE) {
+		meshfw_flash_erase(NULL, MESHFW_STORE, off);
+	}
+	for (uint32_t off = 0; off < STORE_BYTES; off += 152) { /* a piece: not a multiple of 16 */
+		meshfw_flash_write(NULL, MESHFW_STORE, off, kept + off, MIN(152, STORE_BYTES - off));
+	}
+	for (uint32_t off = 0; off < 2 * PAGE; off += 64) {
+		if (off % PAGE == 0) {
+			meshfw_flash_erase(NULL, MESHFW_STATE, off);
+		}
+		meshfw_flash_write(NULL, MESHFW_STATE, off, kept + STORE_BYTES + off, 64);
 	}
 	meshfw_keep_erase();
-	meshfw_keep_write(0, kept + 42 * PAGE, PAGE);
+	meshfw_keep_write(4, kept + STORE_BYTES + 2 * PAGE + 4, PAGE - 4);
+	meshfw_keep_write(0, kept + STORE_BYTES + 2 * PAGE, 4);
 }
 static bool keep_same(void)
 {
-	static uint8_t b[PAGE];
+	static uint8_t b[STORE_BYTES + 2 * PAGE];
 
-	for (uint32_t p = 0; p < 42; p++) {
-		meshfw_flash_read(NULL, p < 40 ? MESHFW_STORE : MESHFW_STATE, (p < 40 ? p : p - 40) * PAGE, b, PAGE);
-		if (memcmp(b, kept + p * PAGE, PAGE)) {
-			return false;
-		}
-	}
-	return !memcmp(meshfw_keep_page(), kept + 42 * PAGE, PAGE);
+	return !meshfw_flash_read(NULL, MESHFW_STORE, 0, b, STORE_BYTES) &&
+	       !meshfw_flash_read(NULL, MESHFW_STATE, 0, b + STORE_BYTES, 2 * PAGE) && !memcmp(b, kept, sizeof(b)) &&
+	       !memcmp(meshfw_keep_page(), kept + sizeof(b), PAGE);
 }
 
 static void stage(int k)
@@ -144,6 +147,9 @@ int main(int c, char **v)
 	make_image(0, 200000);
 	make_image(1, 262100);
 	make_image(2, 170003);
+	make_image(3, MIN(meshfw_flash_size(NULL, MESHFW_STAGE), 440000) - 72); /* the largest that is accepted */
+	check(meshfw_flash_size(NULL, MESHFW_STORE) == STORE_BYTES && meshfw_flash_size(NULL, MESHFW_STATE) == 2 * PAGE,
+	      "sizes of the areas", 0);
 	for (unsigned run = 1; run <= runs && failed < 5; run++) {
 		int now = (int)rnd(IMAGES), old, k;
 
@@ -199,6 +205,7 @@ int main(int c, char **v)
 				}
 				check(up == k, "the new image does not run after the swap", run);
 				most = !n && ops - e > most ? ops - e : most;
+				longest = most ? most : longest;
 			}
 			trials++;
 			check(meshfw_flash_boot_state(NULL) == MESHFW_BOOT_TRIAL, "a new image must be on trial", run);

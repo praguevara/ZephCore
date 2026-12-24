@@ -5,7 +5,7 @@
  *
  * An image is the signed file, header and hash included, as MCUboot takes it.
  * MCUboot touches the start of a slot (the images) and its end (the trailer). In
- * between, slot 1 has room for what the core stores:
+ * between, slot 1 has room for what the core stores (in erase units, 4 or 8 KB):
  *
  *   slot 1   staged or previous image | package | records | order | keep page | reserve for the trailer
  *
@@ -35,7 +35,7 @@ LOG_MODULE_REGISTER(zephcore_meshfw_flash, CONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL);
 #define PAGE		MESHFW_PAGE
 #define SLOT_SIZE	PARTITION_SIZE(slot1_partition)
 #define TRAILER_ROOM	(SLOT_SIZE >= MB(4) ? KB(256) : KB(64))
-#define STORE_SIZE	(40 * PAGE)
+#define STORE_SIZE	KB(160)	/* a page for the manifest and room for the 960 pieces the core allows */
 #define STATE_SIZE	(2 * PAGE)
 
 #define KEEP_OFF	(SLOT_SIZE - TRAILER_ROOM - PAGE)
@@ -44,7 +44,9 @@ LOG_MODULE_REGISTER(zephcore_meshfw_flash, CONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL);
 #define STORE_OFF	(STATE_OFF - STORE_SIZE)
 
 BUILD_ASSERT(PARTITION_SIZE(slot0_partition) == SLOT_SIZE, "the slots must be of equal size");
-BUILD_ASSERT(SLOT_SIZE % PAGE == 0);
+BUILD_ASSERT(SLOT_SIZE % PAGE == 0 && TRAILER_ROOM % PAGE == 0 && STORE_SIZE % PAGE == 0);
+/* MCUboot notes three steps for each page of a slot, each in a write of up to 16 bytes, and a few flags. */
+BUILD_ASSERT(SLOT_SIZE / PAGE * 3 * 16 + 256 <= TRAILER_ROOM);
 
 static const struct flash_area *slot0, *slot1;
 static uint32_t running_len;
@@ -53,6 +55,8 @@ static bool can_go_back;
 
 const struct meshfw_image_tag meshfw_image_tag = {
 	.magic = MESHFW_TAG_MAGIC,
+	.base = CONFIG_FLASH_BASE_ADDRESS + PARTITION_OFFSET(slot0_partition),
+	.len = STORE_OFF,	/* not of this image: room for the next one */
 	.version = ZEPHCORE_MESHFW_VERSION,
 	.product = "zephcore/" CONFIG_BOARD "/repeater",
 };
@@ -108,6 +112,34 @@ static enum meshfw_boot read_boot_state(void)
 	return MESHFW_BOOT_CONFIRMED;
 }
 
+/* The flash may want larger units than the 4 bytes of the core (nRF54L: 16). RRAM, which needs no erase, is the only
+ * such memory here, so a unit may be written again to add to it. A cut can then damage what shares the unit: pieces are
+ * checked against their tags after every start, records fill whole units. */
+static int write_units(const struct flash_area *fa, uint32_t off, const uint8_t *b, uint32_t len)
+{
+	const uint32_t unit = flash_area_align(fa);
+	uint8_t x[16];
+	int rc = unit > sizeof(x) ? -ENOTSUP : 0;
+
+	while (rc == 0 && len) {
+		uint32_t in = off % unit, n = in || len < unit ? MIN(unit - in, len) : len - len % unit;
+
+		if (n % unit == 0) {
+			rc = flash_area_write(fa, off, b, n);
+		} else {
+			rc = flash_area_read(fa, off - in, x, unit);
+			if (rc == 0) {
+				memcpy(x + in, b, n);
+				rc = flash_area_write(fa, off - in, x, unit);
+			}
+		}
+		off += n;
+		b += n;
+		len -= n;
+	}
+	return rc;
+}
+
 static int note_order(void)
 {
 	struct order o = {.magic = ORDER_MAGIC};
@@ -116,10 +148,11 @@ static int note_order(void)
 		return -ENOEXEC;
 	}
 	if (flash_area_erase(slot1, ORDER_OFF, PAGE) ||
-	    flash_area_write(slot1, ORDER_OFF, &o, offsetof(struct order, magic))) {
+	    write_units(slot1, ORDER_OFF, (const uint8_t *)&o, offsetof(struct order, magic))) {
 		return -EIO;
 	}
-	return flash_area_write(slot1, ORDER_OFF + offsetof(struct order, magic), &o.magic, sizeof(o.magic));
+	return write_units(slot1, ORDER_OFF + offsetof(struct order, magic), (const uint8_t *)&o.magic,
+			   sizeof(o.magic));
 }
 
 /* The usual MCUboot of these boards only overwrites, and an app that came over WiFi may sit on top of one. Only ours
@@ -218,7 +251,7 @@ int meshfw_flash_write(void *ctx, enum meshfw_area a, uint32_t off, const void *
 	const struct flash_area *fa = a == MESHFW_RUNNING ? NULL : locate(a, &off, len);
 
 	ARG_UNUSED(ctx);
-	return fa ? flash_area_write(fa, off, buf, len) : -EINVAL;
+	return fa ? write_units(fa, off, buf, len) : -EINVAL;
 }
 
 int meshfw_flash_erase(void *ctx, enum meshfw_area a, uint32_t off)
@@ -350,5 +383,5 @@ int meshfw_keep_erase(void)
 
 int meshfw_keep_write(uint32_t off, const void *buf, uint32_t len)
 {
-	return slot1 ? flash_area_write(slot1, KEEP_OFF + off, buf, len) : -ENODEV;
+	return slot1 ? write_units(slot1, KEEP_OFF + off, buf, len) : -ENODEV;
 }

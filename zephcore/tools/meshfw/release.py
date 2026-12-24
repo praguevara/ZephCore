@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Makes a signed firmware package for meshfw nodes (docs/MESHFW.md) from two OTA builds.
+"""Makes a firmware package (docs/MESHFW.md) from two builds with updates over LoRa. The releases of this repository have them ready;
+this is for own builds.
 
-    release.py OLD NEW --out DIR --test-key 1             package signed with a public TEST key
-    release.py OLD NEW --out DIR --release                step 1: writes DIR/<name>.msg for the signer
-      openssl pkeyutl -sign -rawin -inkey release.key -in <name>.msg -out <name>.sig
-    release.py OLD NEW --out DIR --release --pub release.pub --sig <name>.sig       step 2: the package
+    release.py OLD NEW --out DIR
 
-OLD is the build that runs on the nodes, NEW the one they should get. nRF52: zephyr.elf (best), zephyr.bin or
-zephcore-seed.uf2 of builds made with boards/common/meshfw.conf. Boards with MCUboot, such as ESP32-S3:
-zephcore/zephyr/zephyr.signed.bin of builds made with boards/common/meshfw_mcuboot.conf. Before anything is written, the package is taken apart
-again with the code that runs on the node: signature, tags, patch, image.
+OLD is the build that runs on the nodes, NEW the one they should get. nRF52: zephyr.elf (best), zephyr.bin or zephcore-seed.uf2.
+Boards with MCUboot: zephcore/zephyr/zephyr.signed.bin. The package is unsigned; meshfw.py signs it with the key of your companion.
+Before it is written it is taken apart again with the code that runs on the node: tags, patch, image.
 
-Writes <name>.mfw (the package; usbload.py sends it) and <name>.load.txt (its `fw load` lines, for a console by hand).
-Needs a C compiler, and the Python packages bsdiff4, pyelftools and (for test keys) cryptography.
+Needs a C compiler, and the Python packages bsdiff4, pyelftools and cryptography.
 """
 
 import argparse
@@ -26,7 +22,7 @@ import sys
 import tempfile
 
 import mdz
-from holder import load_lines
+from meshfw import load_lines, TRAILER
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "lib" / "meshfw"
@@ -39,7 +35,7 @@ PIECES_PER_PAGE = PAGE // CHUNK
 
 MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
 MCUBOOT_STORE_PAGES = 40  # meshfw_mcuboot.c
-MCUBOOT_STAGE_PAGES = 276  # the smallest slot in use (1344 KB, original ESP32) without the rest of its end
+MAX_PIECES = 960  # MAXP in meshfw_priv.h
 ESP_LOAD_MAGIC = 0xACE637D3
 
 TAG_MAGIC = b"meshfw-image-v1\0"
@@ -110,7 +106,7 @@ class Build:
             )
 
     def _signed(self, data):
-        """The file as MCUboot takes it is the image; its tag has no address and no length."""
+        """The file as MCUboot takes it is the image; its tag holds the address of the slot and the room for a new image."""
         at = data.find(TAG_MAGIC)
         if at < 0:
             sys.exit(f"{self.path}: not an OTA build (no meshfw tag)")
@@ -119,8 +115,22 @@ class Build:
         magic, tlv = struct.unpack_from("<HH", data, end) if end + 4 <= len(data) else (0, 0)
         if magic != 0x6907 or end + tlv != len(data):
             sys.exit(f"{self.path}: not a whole signed image; use zephyr.signed.bin")
-        self.data, self.base = data, 0
-        self._read_tag(at)
+        self.data = data
+        self.base, self.room = self._read_tag(at)
+        self.img = self._arm_layout(header, end)
+
+    def _arm_layout(self, header, end):
+        """What the patch format needs to follow Thumb code and addresses; None for other chips"""
+        sp, pc = struct.unpack_from("<2I", self.data, header)
+        if sp >> 20 != 0x200 or not pc & 1 or not header <= pc - self.base < end:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:  # finds the end of the code
+            src = Path(tmp) / "image.uf2"
+            src.write_bytes(self._uf2(self.data[header:end], self.base + header))
+            code = mdz.load(str(src))
+        return mdz.Image(
+            self.data, header + code.text_start, header + code.text_end, self.base, code.ram, code.ram_len
+        )
 
     def _read_tag(self, at):
         _, base, length, version, product = TAG.unpack_from(self.data, at)
@@ -159,12 +169,6 @@ class Build:
             )
         return b"".join(out)
 
-    def has_key(self, pub):
-        return pub.hex().encode() in self.data.lower()  # Kconfig takes either case
-
-    def test_keys(self):
-        return [n for n in (1, 2) if self.has_key(test_public(n))]
-
 
 def esp_ranges(data):
     """(address of the first image byte, start and size of RAM) for code and for constants, from the table that tells MCUboot
@@ -177,7 +181,7 @@ def esp_ranges(data):
 
 
 def make_patch(old, new):
-    if not old.mcuboot:
+    if old.img:
         return mdz.make(old.img, new.img)[0]
     # The patch format follows one range of flash addresses and one of RAM. Which one helps most, if any, depends on the build.
     best = None
@@ -228,21 +232,9 @@ def main():
     p.add_argument("new")
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--floor", default="0.0.0", help="lowest version nodes accept once this one is confirmed")
-    p.add_argument("--test-key", type=int, choices=(1, 2), help="sign with a public test key")
-    p.add_argument("--release", action="store_true", help="a real release: refuses test keys everywhere")
-    p.add_argument("--pub", type=Path, help="public key of the signer, 32 raw bytes")
-    p.add_argument("--sig", type=Path, help="signature over <name>.msg, 64 raw bytes")
-    p.add_argument(
-        "--retire-key",
-        action="store_true",
-        help="the new build no longer carries the key that signs this package",
-    )
+    p.add_argument("--test-key", type=int, choices=(1, 2), help="sign with a public test key, for builds that accept them")
     a = p.parse_args()
 
-    if bool(a.test_key) == a.release:
-        p.error("choose --test-key N or --release")
-    if bool(a.pub) != bool(a.sig):
-        p.error("--pub and --sig go together")
     old, new = Build(a.old), Build(a.new)
     if old.product != new.product:
         sys.exit(f"two products: {old.product} and {new.product}")
@@ -250,16 +242,8 @@ def main():
         sys.exit("the builds are linked at different addresses")
     if new.version_word <= old.version_word:
         sys.exit(f"{new.version} is not newer than {old.version}")
-    if a.release:
-        for b in (old, new):
-            if b.test_keys():
-                sys.exit(
-                    f"{b.path}: carries TEST release keys, which anybody can sign with. Not a release: "
-                    "set CONFIG_ZEPHCORE_MESHFW_KEY1/2 and rebuild"
-                )
-
     if old.mcuboot:
-        room, stage = MCUBOOT_STORE_PAGES, MCUBOOT_STAGE_PAGES
+        room, stage = MCUBOOT_STORE_PAGES, old.room // PAGE
     else:
         room = store_pages(pages(len(old.data)))
         stage = SLOT_B_PAGES - 1 - room
@@ -268,7 +252,7 @@ def main():
 
     patch = make_patch(old, new)
     a.out.mkdir(parents=True, exist_ok=True)
-    name = f"{new.product.replace('/', '-')}-{old.version}-{new.version}" + ("" if a.release else "-TEST")
+    name = f"{new.product.replace('/', '-')}-{old.version}-{new.version}" + ("-TEST" if a.test_key else "")
 
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
@@ -290,37 +274,27 @@ def main():
         msg = (t / "msg").read_bytes()
         pieces = -(-len(patch) // CHUNK) + -(-(t / "pages").stat().st_size // CHUNK)
         need = 1 + -(-pieces // PIECES_PER_PAGE)
+        if pieces > MAX_PIECES:
+            sys.exit(f"does not fit: {pieces} pieces, a node takes {MAX_PIECES}. Install this step by cable or Bluetooth")
         if need > room:
             sys.exit(
                 f"does not fit: patch of {len(patch)} bytes needs {need} pages next to the image, "
                 f"a node running {old.version} has {room}. Install this step by cable or Bluetooth"
             )
 
-        if a.release and not a.sig:
-            (a.out / f"{name}.msg").write_bytes(msg)
-            print(f"{a.out / name}.msg: sign it, then run again with --pub and --sig")
-            return
-        if a.test_key:
-            pub, sig = test_public(a.test_key), test_sign(a.test_key, msg)
-        else:
-            pub, sig = a.pub.read_bytes(), a.sig.read_bytes()
-            if pub in (test_public(1), test_public(2)):
-                sys.exit("signed with a TEST key: refused for a release")
-        if len(pub) != 32 or not old.has_key(pub):
-            sys.exit(f"{a.old} does not carry this public key: its nodes would refuse the package")
-        if not new.has_key(pub) and not a.retire_key:
-            sys.exit(
-                f"{a.new} does not carry this public key: after this update its nodes refuse every package signed with it. "
-                "If that is the purpose, add --retire-key"
-            )
-        (t / "pub").write_bytes(pub)
-        (t / "sig").write_bytes(sig)
+        key = a.test_key or 1
+        (t / "pub").write_bytes(test_public(key))
+        (t / "sig").write_bytes(test_sign(key, msg))
         run(exe, "wrap", t / "msg", t / "pages", t / "patch", t / "pub", t / "sig", t / "pkg")
         run(exe, "check", t / "pkg", new.product, t / "old", t / "new", t / "pub")
-        package = (t / "pkg").read_bytes()
+        package = bytearray((t / "pkg").read_bytes())
 
+    if a.test_key:
+        (a.out / f"{name}.load.txt").write_text("\n".join(load_lines(package)) + "\n")
+    else:
+        end = 1 + package[0]
+        package[end - TRAILER : end] = bytes(TRAILER)
     (a.out / f"{name}.mfw").write_bytes(package)
-    (a.out / f"{name}.load.txt").write_text("\n".join(load_lines(package)) + "\n")
     print(
         f"{a.out / name}.mfw: {old.version} -> {new.version} for {new.product}\n"
         f"  image {len(old.data)} -> {len(new.data)} bytes, patch {len(patch)}, package {len(package)}, {pieces} pieces\n"

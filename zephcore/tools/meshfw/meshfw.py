@@ -10,6 +10,7 @@
     meshfw.py status HILL ROOF              what their firmware is doing
     meshfw.py update HILL ROOF              newest release; `update HILL 1.19.2` for a certain one
     meshfw.py cmd HILL fw back              any repeater command, here: back to the previous release
+    meshfw.py sign PACKAGE.mfw              with the key of your companion, for `load`
     meshfw.py load PACKAGE.mfw -c /dev/ttyACM0      put a package on a repeater that is on USB here
 
 Repeaters are named as in the MeshCore app, or by the first digits of their key. The companion is found by itself on USB;
@@ -879,6 +880,8 @@ def arguments():
     x = sub.add_parser("cmd", parents=[common], help="send a command to a repeater")
     x.add_argument("repeater")
     x.add_argument("text", nargs=argparse.REMAINDER)
+    x = sub.add_parser("sign", parents=[common], help="sign package files with the key of the companion")
+    x.add_argument("package", nargs="+")
     x = sub.add_parser("load", parents=[common], help="put a signed package on a repeater that is on USB here")
     x.add_argument("package")
     return p
@@ -887,7 +890,8 @@ def arguments():
 def run(a, p):
     if a.command == "load":
         package = Path(a.package).read_bytes()
-        Shelf([a.package])
+        if not Shelf([a.package]).packages[0].signer:
+            raise Failure(f"{a.package} is not signed yet: meshfw.py sign {a.package}")
         if not a.companion:
             p.error("load needs -c PORT, the USB port of the repeater")
         reply = load(Console(a.companion), package)
@@ -912,6 +916,10 @@ def run(a, p):
     program = Program(Companion(connect(a.companion, say), say), a.yes, os.environ.get("MESHFW_PASSWORD"), say)
     if a.command == "list":
         program.list()
+    elif a.command == "sign":
+        for f in a.package:
+            Path(f).write_bytes(program.signed(Shelf([f]).packages[0]).blob())
+            say(f"{f}: signed by {program.co.name}")
     elif a.command == "status":
         program.status(program.pick(a.repeater))
     elif a.command == "cmd":

@@ -248,6 +248,13 @@ jobs:
         bash build.sh mg24
         bash build.sh stm32wl
 
+    # Firmware over LoRa: compiled, not packaged.
+    - name: compile-only roles
+      run: |
+        west build -b xiao_nrf54l15/nrf54l15/cpuapp zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b seeed_lr2021_evk_lm20a/nrf54lm20a/cpuapp zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b xiao_mg24 zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+
     - name: ccache stats
       if: always()
       run: ccache -s -vv

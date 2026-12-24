@@ -31,6 +31,13 @@ include("${APP_DIR}/cmake/zephcore_board.cmake")
 #
 # Feeding the same partitions.overlay to MCUboot keeps both flash maps identical.
 zephcore_board_file(_board_partitions_file partitions.overlay)
+if("${EXTRA_CONF_FILE}" MATCHES "meshfw_mcuboot\\.conf")
+    # Two slots on boards whose usual build has one
+    zephcore_board_file(_fw_partitions partitions_meshfw.overlay)
+    if(_fw_partitions)
+        set(_board_partitions_file "${_fw_partitions}")
+    endif()
+endif()
 if(_board_partitions_file)
     set(mcuboot_EXTRA_DTC_OVERLAY_FILE "${_board_partitions_file}"
         CACHE INTERNAL "MCUboot partitions overlay: shared with the app image")
