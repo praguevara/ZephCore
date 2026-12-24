@@ -982,7 +982,7 @@ TEST(bbs_global_limits, "ZTC-BBS-012", "The reply bucket and the password-failur
 	CHECK(std::string(reply) == "@B1:OK:2:1/1:authed=1");
 }
 
-TEST(bbs_mail_quota, "ZTC-BBS-013", "Unread mail is never evicted: a sender hits its quota, a full store refuses, read mail makes room")
+TEST(bbs_mail_quota, "ZTC-BBS-013", "Recent unread mail is never evicted: a sender hits its quota, a full store refuses, read mail makes room")
 {
 	MemBackend backend;
 	bbs::BbsStore store;
@@ -1011,6 +1011,43 @@ TEST(bbs_mail_quota, "ZTC-BBS-013", "Unread mail is never evicted: a sender hits
 	CHECK(id != 0 && err == bbs::MailError::None);
 	CHECK(!store.readMail(rcpt, 5, m));
 	CHECK(store.countUnreadMail(rcpt) == bbs::MAX_MAIL);
+}
+
+TEST(bbs_mail_expiry, "ZTC-BBS-085", "A mailbox full of unread mail gives up its oldest after 30 days, one per new mail; read mail goes first, and a clock behind expires nothing")
+{
+	MemBackend backend;
+	bbs::BbsStore store;
+	CHECK(store.begin(&backend, bbs::LANG_EN));
+	const uint32_t t0 = 1700000000u, days30 = 30u * 86400u;
+	uint8_t rcpt[32], from[32] = {};
+	makePub(0x77, rcpt);
+	from[0] = 0x50;
+	bbs::MailError err;
+	bbs::MailRecord m;
+	/* Mail 1 is short and the rest long, so a wrong offset would break the file. */
+	for (int i = 0; i < bbs::MAX_MAIL; i++) {
+		from[1] = (uint8_t)(i / bbs::MAIL_UNREAD_PER_SENDER);
+		CHECK(store.sendMail(from, "f", rcpt, i == 0 ? "x" : "a longer text", t0 + (uint32_t)i, &err) == (uint32_t)(i + 1));
+	}
+	from[1] = 0xFF;
+	CHECK(store.sendMail(from, "f", rcpt, "new", t0 + days30 - 1, &err) == 0 && err == bbs::MailError::Full);
+	CHECK(store.sendMail(from, "f", rcpt, "new", t0 - 1, &err) == 0 && err == bbs::MailError::Full);
+
+	/* Only mail 1 is old enough: one new mail fits, a second one does not. */
+	const uint32_t id = store.sendMail(from, "f", rcpt, "new", t0 + days30, &err);
+	CHECK(id == (uint32_t)bbs::MAX_MAIL + 1 && err == bbs::MailError::None);
+	CHECK(store.sendMail(from, "f", rcpt, "more", t0 + days30, &err) == 0 && err == bbs::MailError::Full);
+	CHECK(!store.readMail(rcpt, 1, m));
+	CHECK(store.countUnreadMail(rcpt) == bbs::MAX_MAIL);
+
+	/* With one read, that one goes and the expired ones stay. */
+	CHECK(store.readMail(rcpt, 9, m) && std::string(m.text) == "a longer text");
+	CHECK(store.sendMail(from, "f", rcpt, "third", t0 + 2 * days30, &err) != 0);
+	CHECK(!store.readMail(rcpt, 9, m) && store.readMail(rcpt, 2, m));
+
+	bbs::BbsStore again;
+	CHECK(again.begin(&backend, bbs::LANG_EN));
+	CHECK(again.readMail(rcpt, id, m) && std::string(m.text) == "new");
 }
 
 TEST(bbs_poll_full, "ZTC-BBS-014", "A vote beyond the voter list is refused and changes no count")
