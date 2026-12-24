@@ -522,6 +522,14 @@ exchange before sending pong. This isolates bidirectional text delivery from
 concurrent discovery. The trace does not establish why the emulated radio
 missed the packet.
 
+### Companion Bluetooth and the settings region
+
+`test_companion_ble` (`test_zcommands.py`) boots the companion twice: on an erased flash and with 16 KB of foreign bytes at
+0xD0000, as when it replaces another firmware without a clean install. `renode` logs every write to RADIO.FREQUENCY; the
+case passes when the main loop runs and the three advertising channels were used. It shows that the controller
+advertises, not that a phone can connect. The published 1.19.1-ztc.2 fails `foreign_settings` with no channel used
+(2026-12-23, macOS).
+
 ### USB CLI startup and session boundaries
 
 In [run 51097756807](https://github.com/xejarque/ZephtaCore/actions/runs/51097756807)

@@ -3,6 +3,19 @@
 Still based on [ZephCore 1.19.1](RELEASE_NOTES_1.19.1-zephcore.md). This prerelease makes LR1110 and LR2021 boards hear
 MeshCore and Meshtastic together, joins the repeater's room to its BBS, and fixes what a full review of the changes found.
 
+> [!WARNING]
+> **Coming from Meshtastic? Choose "Clean install"** ("Instalación limpia") in the web flasher, not "Keep my data", and
+> do not just copy the UF2. On nRF52 boards such as the RAK4631 or the ThinkNode M1, what Meshtastic leaves in flash can
+> stop the companion's Bluetooth from starting, and restarting does not fix it. If it already happened, a clean install
+> does; it erases the node's identity, contacts and settings. 1.19.1-ztc.1 has the same problem. Updating from
+> ZephtaCore is not affected, nor are repeaters and rooms.
+
+> [!NOTE]
+> **After replacing Meshtastic on an nRF52 board, one restart marked `WATCHDOG(hang)` in the first hours is expected.**
+> Meshtastic's watchdog timer keeps running after the installation, until it expires once. ZephtaCore does not use it.
+> Removing all power after installing (battery included) avoids it. If it happens again without going back to
+> Meshtastic, please report it.
+
 > [!NOTE]
 > A normal upgrade keeps your identity, settings, contacts and phone pairing. If a BBS board has grown past the old
 > post limit, 1.19.1-ztc.1 cannot open it: keep that in mind before going back.
