@@ -146,6 +146,8 @@ jobs:
       run: |
         west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
         west build -b lilygo_t3s3/esp32s3/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b xiao_esp32c6/esp32c6/hpcore zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b ttgo_tbeam/esp32/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
         tests/meshfw/run.sh mcuboot
 
     - name: ccache stats

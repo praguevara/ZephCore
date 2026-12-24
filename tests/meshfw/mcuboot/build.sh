@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 root=../../.. mcu=$root/bootloader/mcuboot
 S=$mcu/boot/bootutil/src
 core="$(ls $root/zephcore/lib/meshfw/*.c | grep -v zcboot) $root/zephcore/lib/monocypher/monocypher.c $root/zephcore/lib/monocypher/monocypher-ed25519.c"
-for size in 0x7C6000 0x3C6000 0x1C6000; do	# boards with 16, 8 and 4 MB
+for size in 0x7C6000 0x3C6000 0x1C6000 0x150000; do	# ESP32 boards with 16, 8 and 4 MB, and the original ESP32
 	for prog in swap node; do
 	gcc -std=gnu11 -g -O2 -w ${SAN--fsanitize=address,undefined -fno-sanitize-recover=all} -o "$1/$prog-$size" \
 		-D__BOOTSIM__ -DMCUBOOT_USE_FLASH_AREA_GET_SECTORS -DMCUBOOT_HAVE_ASSERT_H -DMCUBOOT_HAVE_LOGGING -DMCUBOOT_IMAGE_NUMBER=1 \

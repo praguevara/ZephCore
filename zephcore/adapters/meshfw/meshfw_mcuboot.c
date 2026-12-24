@@ -146,6 +146,18 @@ static bool find_swap_move(void)
 	return found;
 }
 
+/* Another firmware may have used the end of slot 0. MCUboot reads that as a damaged record, and then the image counts as
+ * unconfirmed and cannot be confirmed. No swap leaves such a record under an image that runs. */
+static void clear_leftovers(void)
+{
+	struct boot_swap_state s;
+
+	if (running_len && running_len <= SLOT_SIZE - PAGE && boot_read_swap_state(slot0, &s) == 0 &&
+	    s.magic == BOOT_MAGIC_BAD) {
+		(void)flash_area_erase(slot0, SLOT_SIZE - PAGE, PAGE);
+	}
+}
+
 void meshfw_flash_init(void)
 {
 	can_go_back = find_swap_move();
@@ -155,6 +167,7 @@ void meshfw_flash_init(void)
 		return;
 	}
 	running_len = image_len(slot0);
+	clear_leftovers();
 	boot_state = read_boot_state();
 }
 
