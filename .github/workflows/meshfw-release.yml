@@ -1,0 +1,175 @@
+name: release with updates over LoRa
+
+# Once a day: if ZephCore has a new release, merge it, test, build every repeater, make the patches from our earlier releases and
+# publish (docs/MESHFW.md, "Releases"). GitHub does not tell a fork about a release of its parent, so this asks. It runs only from the
+# default branch of the repository and only once Actions are enabled there.
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  upstream: https://github.com/liquidraver/ZephCore.git
+  # "false" once an update and a way back have worked on real boards. meshfw.py asks before it installs a pre-release.
+  prerelease: "true"
+  # Patches are made from this many earlier releases.
+  keep: 3
+
+jobs:
+  check:
+    if: github.repository_owner != 'liquidraver'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.follow.outputs.version }}
+      upstream: ${{ steps.follow.outputs.upstream }}
+      sdk: ${{ steps.follow.outputs.sdk }}
+      sha: ${{ steps.push.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - id: follow
+        run: |
+          .github/follow-upstream.sh "$upstream" >"$RUNNER_TEMP/found"
+          tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/found"
+      # Not on the branch yet: only after tests and builds.
+      - id: push
+        if: steps.follow.outputs.version != ''
+        run: |
+          git push --force origin HEAD:refs/heads/meshfw-next
+          echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      # ThreadSanitizer of GCC 13 does not start with more random bits than this.
+      - run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - run: pip install --break-system-packages cryptography bsdiff4 pyelftools
+      # As in tests.yml
+      - run: |
+          rev=$(sed -n 's/.*littlefs fetch -q --depth 1 [^ ]* \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/tests.yml | head -1)
+          git init -q modules/fs/littlefs
+          git -C modules/fs/littlefs fetch -q --depth 1 https://github.com/zephyrproject-rtos/littlefs "$rev"
+          git -C modules/fs/littlefs checkout -q FETCH_HEAD
+      - run: python3 tests/run.py run --sanitize
+      - run: tests/meshfw/run.sh SEEDS=5
+
+  build:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: nrf, toolchains: arm-zephyr-eabi }
+          - { group: nrf54l, toolchains: arm-zephyr-eabi }
+          - { group: mg24, toolchains: arm-zephyr-eabi, blobs: hal_silabs }
+          - group: esp32
+            toolchains: xtensa-espressif_esp32s3_zephyr-elf:xtensa-espressif_esp32_zephyr-elf:riscv64-zephyr-elf
+            blobs: hal_espressif
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Setup Zephyr project
+        uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a # v1.0.15
+        with:
+          app-path: zephcore
+          toolchains: ${{ matrix.toolchains }}
+          sdk-version: ${{ needs.check.outputs.sdk }}
+          ccache-cache-key: meshfw-${{ matrix.group }}
+      - if: matrix.blobs
+        run: west blobs fetch ${{ matrix.blobs }}
+      - run: zephcore/scripts/meshfw_release.py build ${{ matrix.group }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: meshfw-${{ matrix.group }}
+          path: out
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [check, test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      version: ${{ needs.check.outputs.version }}
+      sha: ${{ needs.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: meshfw-*
+          merge-multiple: true
+          path: out
+      - run: pip install --break-system-packages cryptography bsdiff4 pyelftools
+      - name: patches from earlier releases
+        run: |
+          mkdir -p patches
+          gh release list --limit 50 --json tagName --jq '.[].tagName' | grep -E '^[0-9.]+-ota$' | sort -rV | head -n "$keep" >earlier || true
+          while read -r tag; do
+            old=${tag%-ota}
+            [ "$old" != "$version" ] || continue
+            echo "== from $old"
+            gh release download "$tag" --pattern "builds-$old.zip" --dir earlier-builds
+            unzip -q "earlier-builds/builds-$old.zip" -d "earlier-builds/$old"
+            zephcore/scripts/meshfw_release.py packages "earlier-builds/$old" out/builds patches
+          done <earlier
+          find patches -name '*.load.txt' -delete
+          (cd patches && touch README && echo "Unsigned patches for meshfw.py $version" >README && zip -q "../packages-$version.zip" -r .)
+          (cd out/builds && zip -q "../../builds-$version.zip" -r .)
+          cat out/failed-*.txt >failed.txt 2>/dev/null || true
+          ls -l ./*.zip
+      # The branch first: if somebody pushed to it meanwhile this fails, and the next run starts from there.
+      - run: git push origin "$sha:refs/heads/$GITHUB_REF_NAME"
+      - name: release
+        run: |
+          cat >notes.md <<EOF
+          ZephCore ${{ needs.check.outputs.upstream }} for repeaters, with updates over LoRa.
+
+          * **Already runs a release from here:** \`meshfw.py update <repeater>\`. [How](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/MESHFW.md)
+          * **First time:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
+
+          Built and tested by a machine. Nobody has run this release on a radio yet, unless it is no longer marked as a pre-release.
+
+          \`packages-$version.zip\` and \`builds-$version.zip\` are for meshfw.py and for making later patches.
+          EOF
+          notes="releasenotes/RELEASE_NOTES_${{ needs.check.outputs.upstream }}.md"
+          if [ -s failed.txt ]; then { echo; echo "Did not build, so not in this release:"; cat failed.txt; } >>notes.md; fi
+          if [ -f "$notes" ]; then { echo; echo "---"; echo; cat "$notes"; } >>notes.md; fi
+          flags=(); [ "$prerelease" = false ] || flags+=(--prerelease)
+          gh release create "$version-ota" --target "$sha" --title "$version with updates over LoRa" --notes-file notes.md "${flags[@]}" \
+            out/install/* "packages-$version.zip" "builds-$version.zip" zephcore/tools/meshfw/meshfw.py
+          git push origin --delete meshfw-next || true

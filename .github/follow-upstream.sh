@@ -17,7 +17,7 @@ if [[ $(printf '%s\n' "$have" "$new" | sort -V | tail -1) != "$have" ]]; then
     result=$(git merge-tree --write-tree --name-only --no-messages --merge-base="$old" HEAD "$head") || [[ $? -eq 1 ]]
     conflicts=$(tail -n +2 <<<"$result" | grep -v '^\.github/' | grep . || true)
     if [[ -n $conflicts ]]; then
-        echo "::error::$new conflicts with this fork; merge it by hand:" $conflicts >&2
+        echo "::error::$new conflicts with this fork; merge it by hand:" "$conflicts" >&2
         exit 1
     fi
     git read-tree -u --reset "$(head -1 <<<"$result")"

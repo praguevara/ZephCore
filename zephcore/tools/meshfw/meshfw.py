@@ -152,6 +152,7 @@ class Shelf:
     def __init__(self, files=(), say=print):
         self.say = say
         self.packages = []
+        self.untried = set()  # releases that nobody has marked as proven on real boards
         for f in files:
             p = Path(f)
             for x in sorted(p.glob("*.mfw")) if p.is_dir() else [p]:
@@ -198,6 +199,8 @@ class Shelf:
                 m = re.fullmatch(r"(\d+\.\d+\.\d+)-ota", r["tag_name"])
                 if m and not r["draft"]:
                     found.append(m[1])
+                    if r["prerelease"]:
+                        self.untried.add(m[1])
             if not found:
                 raise Failure(f"{REPO} has no release with updates yet; give package files with --package")
             version = max(found, key=version_key)
@@ -769,6 +772,8 @@ class Program:
 
     def update(self, nodes, shelf, version=None, duty=5.0, force=False, install=True):
         version = shelf.fetch(version)
+        if version in shelf.untried and not self.confirm(f"{version} is a pre-release: built and tested by a machine only. Go on?"):
+            return False
         self.say(f"release {version}, signed by your companion {self.co.name}")
         now = self.co.link.now
         sender = Sender(lambda *a: self.signed(shelf.find(*a)), self.co.radio, now(), duty, force, say=self.say)
