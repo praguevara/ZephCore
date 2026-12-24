@@ -883,11 +883,6 @@ if(CONFIG_ZEPHCORE_BLE_OTA)
   target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters/ota)
 endif()
 
-# ========== Firmware over LoRa (meshfw): core, adapter, loader, seed image ==========
-if(CONFIG_ZEPHCORE_MESHFW)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/meshfw.cmake)
-endif()
-
 # ========== Post-build: Generate DFU zip for OTA updates (nRF52 only) ==========
 # This runs after ALL build steps (linking, objcopy) via a custom target
 # Only applicable on nRF52 boards with Adafruit bootloader
@@ -910,4 +905,9 @@ if(ADAFRUIT_NRFUTIL AND ZEPHCORE_PLATFORM STREQUAL "nrf52" AND NOT CONFIG_ZEPHCO
   message(STATUS "DFU zip generation: ENABLED (adafruit-nrfutil found)")
 else()
   message(STATUS "DFU zip generation: DISABLED (adafruit-nrfutil not found)")
+endif()
+
+# ========== Firmware over LoRa (meshfw): core, adapter, loader, seed image ==========
+if(CONFIG_ZEPHCORE_MESHFW)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/meshfw.cmake)
 endif()
