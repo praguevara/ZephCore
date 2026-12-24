@@ -107,7 +107,21 @@ jobs:
           sdk-version: ${{ needs.check.outputs.sdk }}
           ccache-cache-key: meshfw-${{ matrix.group }}
       - if: matrix.blobs
-        run: west blobs fetch ${{ matrix.blobs }}
+        uses: actions/cache@v6
+        with:
+          path: modules/hal/*/zephyr/blobs
+          key: meshfw-blobs-${{ matrix.blobs }}-${{ hashFiles('zephcore/west.yml') }}
+      # About a hundred downloads in a row: GitHub answers some with 429 (too many requests). What is there is not fetched again.
+      - name: vendor blobs
+        if: matrix.blobs
+        run: |
+          for wait in 60 120 300 600 0; do
+            west blobs fetch ${{ matrix.blobs }} && exit 0
+            echo "::warning::some blobs are missing, next try in $wait s"
+            sleep $wait
+          done
+          echo "::error::the vendor blobs could not be downloaded"
+          exit 1
       - run: zephcore/scripts/meshfw_release.py build ${{ matrix.group }}
         env:
           MESHFW_REVISION: ${{ needs.check.outputs.revision }}

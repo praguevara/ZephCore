@@ -97,7 +97,7 @@ def build(group, only):
             run("west", "build", "-b", target, "zephcore", "--pristine", *([] if nrf52 else ["--sysbuild"]), "--", f"-DEXTRA_CONF_FILE={confs}", *extra)
             package(target, stem, install, builds)
             done += 1
-        except subprocess.CalledProcessError as e:
+        except (subprocess.CalledProcessError, SystemExit, OSError) as e:
             failed.append(stem)
             print(f"::warning::{stem} does not build: {e}")
         print("::endgroup::", flush=True)
