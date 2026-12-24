@@ -798,20 +798,7 @@ int RepeaterMesh::bbsUpsertPeer(const mesh::Identity &id)
 	if (idx >= 0) {
 		return idx;
 	}
-	int slot = -1;
-	int oldest = 0;
-	uint32_t oldest_act = 0xFFFFFFFFu;
-	for (int i = 0; i < bbs::MAX_USERS; i++) {
-		if (!_bbs_peers[i].valid) {
-			slot = i;
-			break;
-		}
-		if (_bbs_peers[i].last_activity <= oldest_act) {
-			oldest_act = _bbs_peers[i].last_activity;
-			oldest = i;
-		}
-	}
-	if (slot < 0) slot = oldest;
+	const int slot = bbs::peerSlot(_bbs_peers, bbs::MAX_USERS);
 
 	BbsPeer &p = _bbs_peers[slot];
 	p.valid = true;
@@ -820,6 +807,7 @@ int RepeaterMesh::bbsUpsertPeer(const mesh::Identity &id)
 	p.out_path_len = OUT_PATH_UNKNOWN;
 	p.last_timestamp = _replay_floor;
 	p.last_activity = 0;
+	p.last_heard = 0;
 	p.name[0] = '\0';
 	return slot;
 }
@@ -831,7 +819,11 @@ void RepeaterMesh::bbsSyncPeersFromStore()
 		const bbs::UserRecord *u = _bbs_store.getUser(i);
 		if (u) {
 			mesh::Identity id(u->pubkey);
-			bbsUpsertPeer(id);
+			const int idx = bbsUpsertPeer(id);
+			if (idx >= 0) {
+				/* A user has written: a stranger's advert does not take its place. */
+				_bbs_peers[idx].last_activity = u->last_seen > 0 ? u->last_seen : 1;
+			}
 		}
 	}
 }
@@ -850,6 +842,9 @@ void RepeaterMesh::bbsOnChatAdvert(const mesh::Identity &id, const char *name)
 	}
 #endif
 	const int idx = bbsUpsertPeer(id);
+	if (idx >= 0) {
+		_bbs_peers[idx].last_heard = (uint32_t)(k_uptime_get() / 1000);
+	}
 	if (idx >= 0 && name) {
 		const size_t n = zcmd::utf8Cut(name, bbs::HANDLE_MAX);
 		memcpy(_bbs_peers[idx].name, name, n);
