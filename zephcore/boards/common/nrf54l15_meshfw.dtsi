@@ -1,0 +1,33 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * nRF54L15 (1524 KB of RRAM) with MCUboot and two slots, for meshfw_mcuboot.conf. The file system stays
+ * where the plain builds have it, so a node keeps its identity and settings.
+ *
+ *   0x000000   62 KB   MCUboot
+ *   0x010000  636 KB   slot 0, every image is linked here
+ *   0x0AF000  636 KB   slot 1
+ *   0x14E000   92 KB   LittleFS
+ *   0x165000   96 KB   not used
+ */
+
+&cpuapp_rram {
+	partitions {
+		/* By name: which of them exist depends on the board, and MCUboot does not see board.overlay. */
+		/delete-node/ partition@10000;
+		/delete-node/ partition@b6000;
+		/delete-node/ partition@c2000;
+		/delete-node/ partition@15c000;
+		/delete-node/ partition@174000;
+
+		slot0_partition: partition@10000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-0";
+			reg = <0x10000 0x9F000>;
+		};
+		slot1_partition: partition@af000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-1";
+			reg = <0xAF000 0x9F000>;
+		};
+	};
+};

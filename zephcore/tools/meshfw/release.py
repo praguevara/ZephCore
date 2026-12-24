@@ -8,7 +8,7 @@
     release.py OLD NEW --out DIR --release --pub release.pub --sig <name>.sig       step 2: the package
 
 OLD is the build that runs on the nodes, NEW the one they should get. nRF52: zephyr.elf (best), zephyr.bin or
-zephcore-seed.uf2 of builds made with boards/common/meshfw.conf. Boards with MCUboot, such as ESP32-S3:
+zephcore-seed.uf2 of builds made with boards/common/meshfw.conf. Boards with MCUboot (ESP32-S3, nRF54L, MG24):
 zephcore/zephyr/zephyr.signed.bin of builds made with boards/common/meshfw_mcuboot.conf. Before anything is written, the package is taken apart
 again with the code that runs on the node: signature, tags, patch, image.
 
@@ -39,7 +39,7 @@ PIECES_PER_PAGE = PAGE // CHUNK
 
 MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
 MCUBOOT_STORE_PAGES = 40  # meshfw_mcuboot.c
-MCUBOOT_STAGE_PAGES = 394  # the smallest slot in use (1816 KB, boards with 4 MB) without the rest of its end
+MAX_PIECES = 960  # MAXP in meshfw_priv.h
 # Address of the first image byte, start and size of RAM, as the patch format takes them: it follows one range of flash
 # addresses and one of RAM. Which one helps most depends on the chip and the build, so all are tried.
 MCUBOOT_RANGES = (
@@ -104,21 +104,21 @@ class Build:
                 src = os.path.join(tmp, "image.uf2")
                 Path(src).write_bytes(self._uf2(blob, slot))
             self.img = mdz.load(str(src))
-        self.data = bytes(self.img.b)
+        self.data = bytes(self.img.data)
         at = self.data.find(TAG_MAGIC)
         if at < 0:
             sys.exit(f"{path}: not an OTA build (no meshfw tag)")
         self.base, length = self._read_tag(at)
         if length < len(self.data) and not self.data[length:].strip(b"\xff"):
             self.data = self.data[:length]
-            self.img.b = self.data
+            self.img.data = self.data
         if length != len(self.data) or self.base != self.img.base:
             sys.exit(
                 f"{path}: {len(self.data)} bytes at {self.img.base:#x}, but the image says {length} at {self.base:#x}"
             )
 
     def _signed(self, data):
-        """The file as MCUboot takes it is the image; its tag has no address and no length."""
+        """The file as MCUboot takes it is the image; its tag holds the address of the slot and the room for a new image."""
         at = data.find(TAG_MAGIC)
         if at < 0:
             sys.exit(f"{self.path}: not an OTA build (no meshfw tag)")
@@ -127,8 +127,22 @@ class Build:
         magic, tlv = struct.unpack_from("<HH", data, end) if end + 4 <= len(data) else (0, 0)
         if magic != 0x6907 or end + tlv != len(data):
             sys.exit(f"{self.path}: not a whole signed image; use zephyr.signed.bin")
-        self.data, self.base = data, 0
-        self._read_tag(at)
+        self.data = data
+        self.base, self.room = self._read_tag(at)
+        self.img = self._arm_layout(header, end)
+
+    def _arm_layout(self, header, end):
+        """What the patch format needs to follow Thumb code and addresses; None for other chips"""
+        sp, pc = struct.unpack_from("<2I", self.data, header)
+        if sp >> 20 != 0x200 or not pc & 1 or not header <= pc - self.base < end:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:  # finds the end of the code
+            src = Path(tmp) / "image.uf2"
+            src.write_bytes(self._uf2(self.data[header:end], self.base + header))
+            code = mdz.load(str(src))
+        return mdz.Image(
+            self.data, header + code.text_start, header + code.text_end, self.base, code.ram, code.ram_len
+        )
 
     def _read_tag(self, at):
         _, base, length, version, product = TAG.unpack_from(self.data, at)
@@ -175,7 +189,7 @@ class Build:
 
 
 def make_patch(old, new):
-    if not old.mcuboot:
+    if old.img:
         return mdz.make(old.img, new.img)[0]
     best = None
     for base, ram, size in MCUBOOT_RANGES:
@@ -256,7 +270,7 @@ def main():
                 )
 
     if old.mcuboot:
-        room, stage = MCUBOOT_STORE_PAGES, MCUBOOT_STAGE_PAGES
+        room, stage = MCUBOOT_STORE_PAGES, old.room // PAGE
     else:
         room = store_pages(pages(len(old.data)))
         stage = SLOT_B_PAGES - 1 - room
@@ -287,6 +301,8 @@ def main():
         msg = (t / "msg").read_bytes()
         pieces = -(-len(patch) // CHUNK) + -(-(t / "pages").stat().st_size // CHUNK)
         need = 1 + -(-pieces // PIECES_PER_PAGE)
+        if pieces > MAX_PIECES:
+            sys.exit(f"does not fit: {pieces} pieces, a node takes {MAX_PIECES}. Install this step by cable or Bluetooth")
         if need > room:
             sys.exit(
                 f"does not fit: patch of {len(patch)} bytes needs {need} pages next to the image, "

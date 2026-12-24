@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * One node from end to end, with real builds: the whole core, meshfw_mcuboot.c and MCUboot on the simulated flash. The package
- * comes in through `fw load`, as over USB.
- *   node <old zephyr.signed.bin> <new zephyr.signed.bin> <package>.load.txt <x.y.z old> <x.y.z new> <key 1, 64 hex digits> */
+ * comes in through `fw load`, as over USB. First the whole story, then `runs` updates with power cuts at any write or erase.
+ *   node <old zephyr.signed.bin> <new zephyr.signed.bin> <package>.load.txt <x.y.z old> <x.y.z new> <key 1, 64 hex digits> [runs] */
 #include "flash.h"
 #include "meshfw_flash.h"
 
@@ -19,7 +19,7 @@ static char product[64];
 static uint64_t mem[MESHFW_SIZE / 8], scratch[MESHFW_SCRATCH / 8];
 static struct meshfw *const m = (struct meshfw *)mem;
 static uint64_t now, up, reset_at, tick_at, wake_at;
-static bool work;
+static bool work, quiet;
 
 static int p_send(void *c, const uint8_t *f, uint32_t n, const struct meshfw_path *p) { (void)c, (void)f, (void)n, (void)p; return 0; }
 static uint32_t p_airtime(void *c, uint32_t n) { (void)c; return 150 + n * 6; }
@@ -84,7 +84,7 @@ static const char *say(const char *line, bool show)
 	static char r[MESHFW_REPLY];
 
 	check(meshfw_cli(m, line, true, r, now - up), "not a fw command", 0);
-	if (show) {
+	if (show && !quiet) {
 		printf("%3u h  > %-18s %s\n", (unsigned)(now / HOUR), line, r);
 	}
 	tick_at = 0;
@@ -142,11 +142,47 @@ static void bring(const char *version)
 	say("fw", true);
 }
 
+/* Power may go at any write or erase, of the application or of MCUboot. True once the new release is kept. */
+static bool rough_step(const char *file, const char *version)
+{
+	if (running() == 1) {
+		run_for(26 * HOUR);
+	} else {
+		run_for(10 * MIN); /* it hashes the running image first */
+		load(file);
+		bring(version);
+	}
+	cut = -1;
+	return running() == 1 && !meshfw_in_trial(m);
+}
+
+static unsigned rough(const char *file, const char *version)
+{
+	volatile unsigned cuts = 0;
+	volatile bool done = false;
+
+	memset(flash, 0xff, 2 * SLOT_BYTES);
+	memcpy(flash, img[0], len[0]);
+	start(0);
+	for (volatile unsigned step = 0; step < 60 && !done; step++) {
+		if (setjmp(dark)) {
+			cuts++;
+			now += rnd(10) * MIN;
+			start(rnd(3));
+			continue;
+		}
+		cut = step < 12 ? (long)rnd((const uint32_t[]){10, 200, 1400}[rnd(3)]) : -1;
+		done = rough_step(file, version);
+	}
+	check(done, "the new release does not get in after power cuts", 0);
+	return cuts;
+}
+
 int main(int c, char **v)
 {
 	static const char tag[] = "meshfw-image-v1";
 
-	if (c != 7) {
+	if (c != 7 && c != 8) {
 		fprintf(stderr, "usage: see the head of node.c\n");
 		return 2;
 	}
@@ -188,6 +224,16 @@ int main(int c, char **v)
 	run_for(10 * MIN);
 	say("fw", true);
 	check(running() == 0, "no way back afterwards", 0);
+
+	unsigned runs = c == 8 ? (unsigned)atoi(v[7]) : 0, cuts = 0;
+
+	quiet = !getenv("SHOW");
+	for (unsigned i = 0; i < runs && !failed; i++) {
+		cuts += rough(v[3], v[5]);
+	}
+	if (runs) {
+		printf("%u more updates with %u power cuts\n", runs, cuts);
+	}
 	printf("%s\n", failed ? "FAILED" : "PASS");
 	return failed != 0;
 }

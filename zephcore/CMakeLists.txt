@@ -293,6 +293,12 @@ endforeach()
 # MCUboot looks for the OTA image at a different address than the app writes it
 # to and OTA silently reverts on reboot.
 zephcore_board_file(ZEPHCORE_BOARD_PARTITIONS partitions.overlay)
+if("meshfw_mcuboot" IN_LIST _user_conf_names)
+    zephcore_board_file(_fw_partitions partitions_meshfw.overlay)
+    if(_fw_partitions)
+        set(ZEPHCORE_BOARD_PARTITIONS "${_fw_partitions}")
+    endif()
+endif()
 zephcore_add_overlay("${ZEPHCORE_BOARD_PARTITIONS}")
 
 set(EXTRA_CONF_FILE "${ZEPHCORE_CONFS}" CACHE STRING "" FORCE)

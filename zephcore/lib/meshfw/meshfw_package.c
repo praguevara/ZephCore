@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* The package in STORE. Page 0: magic, length, manifest, CRC. Then 26 pieces of 152 bytes per page, in the
- * order of their places. Which pieces are there is never stored: it follows from their tags, so no bit can
- * outlive its data (F1, F2). */
+/* The package in STORE. Page 0: magic, length, manifest, CRC. Then PER_PAGE pieces of 152 bytes per page, in
+ * the order of their places. Which pieces are there is never stored: it follows from their tags, so no bit
+ * can outlive its data (F1, F2). */
 #include "meshfw_priv.h"
 
 #define CODEC_MDZ 1u

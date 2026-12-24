@@ -12,9 +12,11 @@ extern "C" {
 #define MESHFW_MAX_FRAME 162 /* RAW_CUSTOM payload: a stock companion passes 172 - 2 - path */
 #define MESHFW_PATH      8   /* longest path in bytes: 4 repeaters with 2-byte hashes */
 #define MESHFW_REPLY     160 /* longest CLI reply, terminator included */
-#define MESHFW_PAGE      4096
-#define MESHFW_SIZE      2048  /* >= meshfw_size(), for a static buffer (align 8) */
-#define MESHFW_SCRATCH   22528 /* >= meshfw_scratch(), align 8 */
+#ifndef MESHFW_PAGE
+#define MESHFW_PAGE 4096 /* erase unit of the flash; 8192 works too */
+#endif
+#define MESHFW_SIZE    2048  /* >= meshfw_size(), for a static buffer (align 8) */
+#define MESHFW_SCRATCH 22528 /* >= meshfw_scratch(), align 8 */
 
 enum meshfw_area {
 	MESHFW_RUNNING, /* slot A, read only */

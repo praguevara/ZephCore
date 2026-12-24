@@ -54,11 +54,11 @@ threads: $(B)/images/ok $(B)/threads
 prove:
 	cbmc prove.c $(L)/zota.c --function parse $(CBMC)
 	cbmc prove.c $(L)/zota.c --function geometry $(CBMC)
-# The real MCUboot under the flash layer for ESP32; needs the west workspace
+# The real MCUboot under the flash layer, with the flash of every chip in mcuboot/chips.txt (slot, page, write unit); needs the west workspace
 mcuboot:
 	mkdir -p $(B)/mcuboot
 	mcuboot/build.sh ../$(B)/mcuboot
-	for s in 0x7C6000 0x3C6000 0x1C6000; do $(B)/mcuboot/swap-$$s $(RUNS) || exit 1; done
+	for s in `cut -d' ' -f1 mcuboot/chips.txt`; do echo $$s; $(B)/mcuboot/swap-$$s $(RUNS) || exit 1; done
 mutants: $(B)/images/ok
 	python3 mutants.py
 clean:

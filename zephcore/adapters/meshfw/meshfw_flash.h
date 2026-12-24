@@ -35,7 +35,7 @@ int meshfw_flash_go_back(void *ctx);
 #define MESHFW_TAG_MAGIC "meshfw-image-v1"
 struct meshfw_image_tag {
 	char magic[16];
-	uint32_t base, len, version;
+	uint32_t base, len, version;	/* with MCUboot: address of slot 0, room for the next image */
 	char product[52];	/* "zephcore/<board>/<role>" */
 };
 extern const struct meshfw_image_tag meshfw_image_tag;

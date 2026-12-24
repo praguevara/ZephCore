@@ -2,16 +2,24 @@
 #ifndef SIM_FLASH_H
 #define SIM_FLASH_H
 #include <setjmp.h>
+#include <meshfw.h>
 #include <zephyr/dfu/mcuboot.h>
 #include <zephyr/storage/flash_map.h>
 
-#define PAGE 4096u
+#define PAGE ((uint32_t)MESHFW_PAGE)
+
+/* Bytes in one write. 16 is the RRAM of the nRF54L: no erase needed, a write replaces what was there. */
+#ifndef UNIT
+#define UNIT 4u
+#endif
+#define RRAM (UNIT == 16)
 
 #define BOOT_BYTES 0x10000u
 extern uint8_t flash[2 * SLOT_BYTES + BOOT_BYTES];	/* slot 0, slot 1, the bootloader */
 extern const struct flash_area area[3];
 void put_bootloader(bool ours);
 extern unsigned long ops;		/* writes and erases so far */
+extern unsigned long longest;		/* and in the longest swap */
 extern long cut;			/* power goes at the cut-th write or erase from now; -1 never */
 extern jmp_buf dark;			/* and this is where it continues */
 extern unsigned failed;
