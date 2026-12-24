@@ -108,10 +108,10 @@ static uint8_t *slurp(const char *f, uint32_t *n)
 
 static uint32_t version(const char *s)
 {
-	unsigned a = 0, b = 0, c = 0;
+	unsigned a = 0, b = 0, c = 0, r = 0;
 
-	sscanf(s, "%u.%u.%u", &a, &b, &c);
-	return a << 24 | b << 16 | c << 8;
+	sscanf(s, "%u.%u.%u-%u", &a, &b, &c, &r);
+	return a << 24 | b << 16 | c << 8 | r;
 }
 
 static void load(const char *file)
