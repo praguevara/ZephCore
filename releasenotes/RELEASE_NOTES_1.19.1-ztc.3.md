@@ -36,7 +36,9 @@ Still based on [ZephCore 1.19.1](RELEASE_NOTES_1.19.1-zephcore.md). This prerele
 
 - Host tests, web tests and simulated networks (MeshBench) cover this version, and every published board is compiled.
 - **The Bluetooth fix** was reproduced and checked in the emulator only: no board that had the problem, and no phone.
-- **Not tried on the air:** the Meshtastic and BBS changes. Please report what you see.
+- **On a SenseCAP T1000-E**, installed over 1.19.1-ztc.2: it kept its identity, contacts and radio settings, started
+  and heard both networks.
+- **Not tried on hardware:** the Meshtastic and BBS changes. Please report what you see.
 
 Known limits: on LR boards, a MeshCore sender with old firmware that uses the short preamble at SF7 can be missed while
 Meshtastic is on. An app that opens its session stops a contact list being sent to another app.
