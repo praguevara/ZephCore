@@ -17,7 +17,7 @@ FUZZ_S ?= 20
 SEEDS ?= 20
 RUNS ?= 150
 
-all: test threads fuzz sim
+all: test release threads fuzz sim
 $(B)/unpack: unpack.c $(L)/mdz.c $(L)/mdz.h
 	mkdir -p $(B)
 	$(CC) $(W) $(SAN) -o $@ unpack.c $(L)/mdz.c
@@ -33,6 +33,9 @@ $(B)/sim_san: sim.c $(DEP)
 	$(CC) $(W) $(SAN) -DZC_CRC_EXTERN -o $@ sim.c $(SRC) -lm
 test: $(B)/images/ok $(B)/rules
 	$(B)/rules $(IMG)
+# The tool that makes packages; needs bsdiff4, pyelftools and cryptography
+release: $(B)/images/ok
+	python3 release_test.py $(IMG)
 fuzz: $(B)/images/ok $(B)/fuzz
 	$(B)/fuzz $(IMG) $(FUZZ_S)
 sim: $(B)/images/ok $(B)/sim_san
@@ -63,4 +66,4 @@ mutants: $(B)/images/ok
 	python3 mutants.py
 clean:
 	rm -rf $(B)
-.PHONY: all test threads prove fuzz sim campaign mcuboot mutants clean
+.PHONY: all test release threads prove fuzz sim campaign mcuboot mutants clean

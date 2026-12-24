@@ -104,14 +104,14 @@ class Build:
                 src = os.path.join(tmp, "image.uf2")
                 Path(src).write_bytes(self._uf2(blob, slot))
             self.img = mdz.load(str(src))
-        self.data = bytes(self.img.b)
+        self.data = bytes(self.img.data)
         at = self.data.find(TAG_MAGIC)
         if at < 0:
             sys.exit(f"{path}: not an OTA build (no meshfw tag)")
         self.base, length = self._read_tag(at)
         if length < len(self.data) and not self.data[length:].strip(b"\xff"):
             self.data = self.data[:length]
-            self.img.b = self.data
+            self.img.data = self.data
         if length != len(self.data) or self.base != self.img.base:
             sys.exit(
                 f"{path}: {len(self.data)} bytes at {self.img.base:#x}, but the image says {length} at {self.base:#x}"
