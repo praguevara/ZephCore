@@ -141,6 +141,13 @@ jobs:
     - name: build firmwares
       run: bash build.sh esp32 repeaters
 
+    # Firmware over LoRa: compiled, not packaged; and its flash layer with the real MCUboot.
+    - name: compile-only roles
+      run: |
+        west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b lilygo_t3s3/esp32s3/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        tests/meshfw/run.sh mcuboot
+
     - name: ccache stats
       if: always()
       run: ccache -s -vv

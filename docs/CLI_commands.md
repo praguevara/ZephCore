@@ -198,7 +198,7 @@ off does not count. Packet-logging builds print a `DEAD` line for each refused r
 
 ---
 
-## Firmware over LoRa (ZephCore only; nRF52840 repeaters built with `boards/common/meshfw.conf`)
+## Firmware over LoRa (ZephCore only; nRF52840 repeaters built with `boards/common/meshfw.conf`, ESP32-S3 with `meshfw_mcuboot.conf`)
 
 Step by step, and what each reply means: [MESHFW.md](MESHFW.md). Every reply starts with the state of the node (`idle`, `asking`,
 `getting`, `building`, `ready`, `installing`, `trial`, `going back`, `holding`, ...). Versions are written `1.19.1`.

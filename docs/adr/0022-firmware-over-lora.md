@@ -18,7 +18,7 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
 
 ## Decision
 
-- **D1.** A build option, `boards/common/meshfw.conf` with `repeater.conf`, for nRF52840 repeaters. Without it nothing changes:
+- **D1.** A build option, `boards/common/meshfw.conf` with `repeater.conf`, for nRF52840 repeaters (others: D10). Without it nothing changes:
   the images are byte-identical. It is not part of a release row.
 - **D2.** The application area is divided (`meshfw.overlay`): a 4 KB loader (`zcboot`), two job pages, slot A (every image is
   linked and runs there), slot B (staged or previous image from the bottom, the package from the top), two pages of records, one
@@ -43,6 +43,13 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
   enrolled repeater, or a PC behind a stock companion (`tools/meshfw/holder.py`).
 - **D9.** A node of the same build also stores pieces that still have hops to go: `Mesh::onRawDataHeard()` runs before the routing
   branch and only looks. A host test pins that forwarding and the duplicate table are the same with and without it.
+
+- **D10.** Chips that boot through MCUboot use it instead of `zcboot` (`boards/common/meshfw_mcuboot.conf`, first the ESP32-S3
+  boards). Partitions stay as they are; package, records and keep page lie at the end of slot 1, below 256 KB (64 KB on boards with 8 MB or less)
+  that are left to MCUboot's trailer. MCUboot is built as *swap using move*, because the usual *overwrite only* has no way back, so it has to
+  be flashed once by cable; the application looks for a line of that mode in the bootloader and refuses updates without it. An
+  image is the whole signed file. MCUboot's record cannot always tell a finished install from a way back that lost power
+  (found by test), so the adapter writes down which image it asked for. A trial has one start: any reset before the confirmation goes back.
 
 ### The watchdog exception, both sides
 
@@ -72,6 +79,9 @@ install remotely only where someone can reach the node.
   version is pinned, so the old image can still read what the new one wrote.
 - Routed transfers cost every repeater on the path the full air time, ahead of its other traffic. The core limits them (4 repeaters and
   10 KB unless forced, 5 % duty), but stock nodes cannot refuse.
+- On ESP32-S3 a power cut in the moment between the end of the swap and the first start also uses up the one start: the node
+  returns to the old release and says so.
 - Nothing of this has run on hardware or on a radio. The loader, the core and the flash part of the adapter ran as ARM code in an
-  emulator; the Zephyr glue has only been compiled.
+  emulator; the Zephyr glue has only been compiled. For ESP32-S3 the core, the adapter's flash part and the real MCUboot ran together on a PC, with
+  real V4.3 images and power cuts (`tests/meshfw/mcuboot`).
 - There is no record that withdraws a release or retires a lost key over the air. Each node needs `fw back`, or a new key by an admin.

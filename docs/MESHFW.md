@@ -1,7 +1,7 @@
 # Updating a repeater over LoRa
 
-For the owner of nRF52840 repeaters. Decisions and limits: [ADR 0022](adr/0022-firmware-over-lora.md); all commands:
-[CLI_commands.md](CLI_commands.md#firmware-over-lora-zephcore-only-nrf52840-repeaters-built-with-boardscommonmeshfwconf).
+For the owner of nRF52840 and ESP32-S3 repeaters (Heltec V4.3 and others, [see below](#esp32-s3)). Decisions and limits: [ADR 0022](adr/0022-firmware-over-lora.md); all commands:
+[CLI_commands.md](CLI_commands.md#firmware-over-lora-zephcore-only-nrf52840-repeaters-built-with-boardscommonmeshfwconf-esp32-s3-with-meshfw_mcubootconf).
 
 > **Not yet run on hardware or on a radio.** Everything below was tested on a PC and in an emulator. Try it on a node on your
 > desk, cable at hand, before any node you cannot reach.
@@ -30,6 +30,34 @@ regions stay. **Keep `build/zephyr/zephyr.elf`**: later patches are made from it
 |---|---|
 | `ver` | ends in `-ota`. With `+testkeys` anybody can sign for this node: desk only |
 | `fw` | `idle: running 1.19.0`. `off: ... no loader here` or a refusal about the bootloader: this node cannot take updates |
+
+### ESP32-S3
+
+Builds for: Heltec V3, V4, V4.3, V4 R8, Wireless Tracker and Tracker V2, LilyGo T3-S3, XIAO ESP32S3, Meshnology W12, Station G2. Not yet:
+ESP32-C3 and C6 (not tried), nRF54L and MG24 (no second slot), the original ESP32 (T-Beam).
+
+These boards use MCUboot, so the build line and the files differ; all `fw` commands are the same.
+
+    west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild -- \
+      -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf" \
+      -DCONFIG_ZEPHCORE_MESHFW_KEY1='"<your public key>"' -DCONFIG_ZEPHCORE_MESHFW_KEY2='"<your second key>"'
+    python3 -m esptool --chip esp32s3 write-flash 0x0 build/mcuboot/zephyr/zephyr.bin \
+      0x10000 build/zephcore/zephyr/zephyr.signed.bin
+
+Use the cable for this first time, and write **both** files: the usual bootloader of these boards only overwrites and cannot go back. With
+that one still in place `fw` says `the loader or bootloader here cannot take an update`. Name, identity, settings and regions stay; do not
+use `erase-flash`.
+
+- **Keep `build/zephcore/zephyr/zephyr.signed.bin`** instead of the `.elf`; `release.py` takes these files as OLD and NEW.
+- Patches are larger. 1.19.0 to 1.19.1 is 52 KB on the V4.3 (8 KB on a P1), because much of the WiFi code changed: 2 hours at 5 % duty
+  in direct range, 1 hour at 10 %. Through repeaters it needs `force`; WiFi (`start ota`) is the better way if you can get near.
+- A trial has **one** start, not three: a crash, `reboot` or loss of power before the 24 hours are over brings the old release back.
+  With a weak battery install by day.
+- The node is offline for about a minute while MCUboot swaps the images (estimated, not measured).
+- The display stays in the build; there is room for it.
+- `start ota` over WiFi still works. It replaces a package that is waiting in the same place, and there is no trial.
+
+### Before the roof
 
 A good first step, before the node goes on a roof: one update and one `fw back` at the desk.
 
@@ -97,7 +125,7 @@ The four proofs: `heard` a valid packet, `answered` by a neighbour, `trace` thro
 passed on something this one had forwarded. A quiet place may need longer than 24 hours. After 72 hours without them the node goes back.
 `fw keep 1.19.1` ends the trial if you know better.
 
-During a trial, `reboot` and radio changes need `force` at the end: every restart uses one of three trial starts.
+During a trial, `reboot` and radio changes need `force` at the end: every restart uses one of three trial starts (ESP32-S3: the only one).
 
 **Changing your mind.** `fw drop` cancels until the node is about to restart, `fw back` after that. `fw pause` holds everything for a while.
 A new `fw update` replaces the old one while it downloads; in a trial it is refused until `fw keep` or `fw back`.
@@ -131,7 +159,7 @@ settings are not touched. Back to stock firmware: copy the stock UF2 to the USB 
 | `a neighbour is installing or in a trial` | `fw update` waits by itself; `force` insists |
 | `the battery is low` | It waits for sun; `lowbat` insists |
 | `nobody repeated our floods yet` | After a restart it first wants to see that it relays now. It waits by itself, 24 hours at most |
-| `loader or bootloader here cannot take an update` | Enrol again; if it stays, this bootloader checks the application and cannot be used |
+| `loader or bootloader here cannot take an update` | Enrol again (ESP32-S3: the bootloader too); if it stays on an nRF52840, this bootloader checks the application and cannot be used |
 | `failed its health check here` | This release did not relay on this node. Do not force it before you know why |
-| `last install went back: three starts without a verdict` | The new release crashed or lost power three times |
+| `last install went back: restarted without a verdict` | The new release crashed or lost power three times (ESP32-S3: once) |
 | `firmware on trial` | A command that would endanger the trial. Add `force`, or wait |
