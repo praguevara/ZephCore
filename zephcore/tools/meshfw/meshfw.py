@@ -95,7 +95,7 @@ class Package:
     def __init__(self, blob):
         m = blob[1 : 1 + blob[0]] if blob else b""
         if not m or len(m) != blob[0] or m[0] != 0xA2 or not FIXED + TAG <= len(m) <= FIXED + INLINE_MAX * TAG:
-            raise ValueError("not a firmware package" + " of this version" * (m[:1] == b"\xa1"))
+            raise ValueError("not a firmware package")
         self.blob, self.manifest, self.rest = blob, m, blob[1 + len(m) :]
         self.product, self.base = m[3:7], m[7:11]
         self.patch_size = int.from_bytes(m[46:49], "little")

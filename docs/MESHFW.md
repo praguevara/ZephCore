@@ -24,8 +24,6 @@ Take the file for your board from the newest `-ota` [release](../../../releases)
 Name, identity, settings and regions stay. On the P1, whatever a companion firmware kept in the external flash is lost. The V4.3 needs this file even if its firmware is up to date: it holds another bootloader, one that can
 go back. WiFi updates cannot replace that.
 
-**Coming from 1.19.1-ota or 1.19.1-1-ota:** the cable once more. Packages and, on the P1, the flash layout have changed.
-
 The same file also rescues a node that does not start, whatever it was doing. If a V4.3 then still shows an older update on trial, restart it once.
 
 Then ask the repeater, in the app: `ver` ends in `-ota`, and `fw` answers `idle: running 1.19.1`.

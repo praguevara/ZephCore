@@ -186,7 +186,7 @@ jobs:
 
           * **Do not delete this release**, or nodes that run it cannot be updated over LoRa any more.
           * **Already runs a release from here:** \`meshfw.py update <repeater>\`. [How](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/MESHFW.md)
-          * **First time, or from 1.19.1-ota or 1.19.1-1-ota** (their packages have another format)**:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
+          * **First time:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
 
           Built and tested by a machine. Nobody has run this release on a radio yet, unless it is no longer marked as a pre-release.
 
