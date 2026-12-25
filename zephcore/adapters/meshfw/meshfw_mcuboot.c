@@ -61,8 +61,10 @@ static bool can_go_back;
 const struct meshfw_image_tag meshfw_image_tag = {
 	.magic = MESHFW_TAG_MAGIC,
 	.base = FLASH_BASE + PARTITION_OFFSET(slot0_partition),
-	.len = STORE_OFF,	/* not of this image: room for the next one */
 	.version = ZEPHCORE_MESHFW_VERSION,
+	.room = STORE_OFF,
+	.store = STORE_SIZE / PAGE,
+	.settings = CONFIG_ZEPHCORE_MESHFW_SETTINGS,
 	.product = "zephcore/" CONFIG_BOARD "/repeater",
 };
 
@@ -331,7 +333,7 @@ static int stage_hash(uint32_t len, uint8_t out[32])
 	return rc == PSA_SUCCESS ? 0 : -EIO;
 }
 
-/* The core has checked signature and product; here: a whole MCUboot image, and exactly the signed one. */
+/* The core has checked the product; here: a whole MCUboot image, and exactly the one that was ordered. */
 int meshfw_flash_arm(void *ctx, uint32_t len, const uint8_t sha[32])
 {
 	uint8_t got[32];

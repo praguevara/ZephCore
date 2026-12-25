@@ -5,9 +5,8 @@
 #define COLLECT_MS  10000u /* a holder waits this long for more WANTs */
 #define OBJECT_MS   30000u /* an installer waits this long for objections */
 #define ASKED_MS    (20 * MIN_MS)
-#define SIG_WAIT_MS 10000u /* between two signature checks */
-#define DAY_LOADS   20u    /* whole packages sent per day, whoever asks */
-#define QUERY_TRIES 150u   /* then only every 6 h */
+#define DAY_LOADS   20u  /* whole packages sent per day, whoever asks */
+#define QUERY_TRIES 150u /* then only every 6 h */
 
 enum { FRAME_QUERY = 0xD1, FRAME_OFFER, FRAME_WANT, FRAME_PIECE, FRAME_HELLO };
 _Static_assert(ROUNDS == 2, "want_from_me() and meshfw_tick() know two");
@@ -153,7 +152,7 @@ static void send_want(struct meshfw *m)
 	uint8_t f[MESHFW_MAX_FRAME] = {FRAME_WANT, 0, mfw_my_flags(m)};
 	uint32_t at, n;
 
-	memcpy(f + 3, m->package_id, 4);
+	memcpy(f + 3, m->id, 4);
 	wr32(f + 7, m->holder);
 	wr32(f + 11, m->cfg.node_id);
 	at = HDR_WANT - 1 + mfw_path_put(f + HDR_WANT - 1, &m->cfg.route, true);
@@ -207,7 +206,7 @@ static void send_piece(struct meshfw *m)
 		}
 	}
 	n = mfw_place_len(m, at);
-	memcpy(f + 2, m->package_id, 4);
+	memcpy(f + 2, m->id, 4);
 	f[6] = (uint8_t)at;
 	f[7] = (uint8_t)(at >> 8);
 	if (area_read(m, MESHFW_STORE, mfw_place_off(at), f + HDR_PIECE, n) ||
@@ -270,64 +269,45 @@ static void offer_known(struct meshfw *m, uint32_t from)
 	wake_at(m, m->want_at);
 }
 
-/* Is there room and interest for package x? The signature is not checked yet. */
-static bool offer_wanted(struct meshfw *m, const struct zota_manifest *x, bool asked)
-{
-	if (asked) { /* another package of the same release: finish the one at hand */
-		return !(mfw_goal_here(m) && m->pieces_here);
-	}
-	if (m->cfg.goal || !m->cfg.share) {
-		return false;
-	}
-	if (m->package == PKG_NONE) {
-		return true;
-	}
-	return !m->cfg.loaded && !(mfw_for_this_build(m) && x->version <= m->manifest.version);
-}
-
+/* Anybody can send an offer. Taken is only the one with the fingerprint that an admin named. */
 static void on_offer(struct meshfw *m, const uint8_t *f, uint32_t len)
 {
 	const uint8_t *raw = f + HDR_OFFER;
 	uint32_t n = len - HDR_OFFER, from = rd32(f + 3);
 	struct zota_manifest x;
+	uint8_t id[ZOTA_ID];
 	zota_err e;
-	bool asked;
 
 	if (m->package != PKG_NONE && n == m->raw_len && !memcmp(raw, m->raw, n)) {
 		offer_known(m, from);
 		return;
 	}
-	if (m->trial || m->phase || !m->image_sha_ok || !m->enrolled || m->loading || m->job ||
-	    m->drop_pending || m->package == PKG_WIPE || zota_parse(raw, n, &x)) {
+	if (!m->cfg.goal || m->trial || m->phase || !m->image_sha_ok || !m->enrolled || m->loading ||
+	    m->job || m->drop_pending || m->package == PKG_WIPE || zota_parse(raw, n, &x) ||
+	    x.version != m->cfg.goal) {
 		return;
 	}
-	asked = m->cfg.goal && x.version == m->cfg.goal;
-	if (!offer_wanted(m, &x, asked)) {
+	zota_id(raw, n, id);
+	if (memcmp(id, m->cfg.goal_id, ZOTA_ID) != 0) {
+		m->note = "had another fingerprint than the one ordered";
 		return;
 	}
 	e = mfw_package_admit(m, &x);
-	if (!e) {
-		if (mfw_version_refused(m, x.version) ||
-		    (m->last_sig && m->now - m->last_sig < SIG_WAIT_MS)) {
-			return;
-		}
-		m->last_sig = m->now;
-		e = mfw_package_signed(m, raw, n);
-	}
 	if (e) {
-		m->note = asked ? mfw_refusal(e) : m->note;
+		m->note = mfw_refusal(e);
 		return;
 	}
-	if (asked && m->cfg.route.count && x.patch_size > ROUTE_BYTES && !m->cfg.force) {
+	if (mfw_version_refused(m, x.version)) {
+		return;
+	}
+	if (m->cfg.route.count && x.patch_size > ROUTE_BYTES && !m->cfg.force) {
 		m->note = "is over 20 KB: too much for a route without force";
 		return;
 	}
 	m->note = NULL;
 	mfw_package_adopt(m, raw, n, &x, 0);
-	if (asked) {
-		m->holder = from;
-		m->query_at = 0;
-	}
+	m->holder = from;
+	m->query_at = 0;
 }
 
 /* The bitmap of a WANT: no more bytes than needed, no places that do not exist */
@@ -399,7 +379,7 @@ static void on_want(struct meshfw *m, const uint8_t *f, uint32_t len, const stru
 	const uint8_t *bits = f + hdr;
 	uint32_t bytes = len - hdr, holder = rd32(f + 7);
 
-	if (m->package == PKG_NONE || memcmp(f + 3, m->package_id, 4) != 0 || !bitmap_ok(m, bits, bytes)) {
+	if (m->package == PKG_NONE || memcmp(f + 3, m->id, 4) != 0 || !bitmap_ok(m, bits, bytes)) {
 		return;
 	}
 	if (holder == m->cfg.node_id && can_serve(m)) {
@@ -416,7 +396,7 @@ static void on_piece(struct meshfw *m, const uint8_t *f, uint32_t len)
 	bool later = false;
 	zota_err e;
 
-	if (m->package != PKG_PART || memcmp(f + 2, m->package_id, 4) || i >= m->pieces ||
+	if (m->package != PKG_PART || memcmp(f + 2, m->id, 4) || i >= m->pieces ||
 	    len - HDR_PIECE != mfw_place_len(m, i)) {
 		return;
 	}
@@ -536,8 +516,7 @@ void meshfw_on_frame(struct meshfw *m, const uint8_t *f, uint32_t len, uint64_t 
 		on_query(m, f, &back);
 		break;
 	case FRAME_OFFER:
-		if (len < HDR_OFFER + ZOTA_FIXED + ZOTA_TAG + ZOTA_TRAILER ||
-		    len > HDR_OFFER + ZOTA_MANIFEST_MAX) {
+		if (len < HDR_OFFER + ZOTA_FIXED + ZOTA_TAG || len > HDR_OFFER + ZOTA_MANIFEST_MAX) {
 			return;
 		}
 		near = !m->cfg.route.count;

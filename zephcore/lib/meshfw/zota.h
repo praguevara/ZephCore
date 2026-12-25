@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Signed manifest, stop record, tag tree and admission policy for mesh firmware updates.
+ * Manifest, tag tree and admission policy for mesh firmware updates.
  * No heap, no I/O, no globals. Every parser is strict: one accepted encoding per meaning.
  */
 #ifndef ZOTA_H
@@ -15,14 +15,13 @@ extern "C" {
 #define ZOTA_TAG          8u   /* truncated SHA-256 per chunk / page */
 #define ZOTA_FANOUT       19u  /* tags in one index page (19 * 8 = 152) */
 #define ZOTA_INLINE_MAX   4u   /* tags carried inside the manifest */
-#define ZOTA_FIXED        57u  /* manifest body before the inline tags */
-#define ZOTA_TRAILER      66u  /* key hint (2) + signature (64) */
-#define ZOTA_MANIFEST_MAX (ZOTA_FIXED + ZOTA_INLINE_MAX * ZOTA_TAG + ZOTA_TRAILER)   /* 155 */
+#define ZOTA_FIXED        58u  /* manifest before the inline tags */
+#define ZOTA_MANIFEST_MAX (ZOTA_FIXED + ZOTA_INLINE_MAX * ZOTA_TAG) /* 90 */
+#define ZOTA_ID           16u /* fingerprint: truncated SHA-256 of the manifest */
 #define ZOTA_PATCH_MAX    (ZOTA_INLINE_MAX * ZOTA_FANOUT * ZOTA_FANOUT * ZOTA_CHUNK) /* 219488 */
 #define ZOTA_IMAGE_MAX    0x400000u
-#define ZOTA_KEYS         2u
 
-enum { ZOTA_FMT_MANIFEST = 0xA1 };
+enum { ZOTA_FMT_MANIFEST = 0xA2 };
 enum { ZOTA_F_FULL = 1, ZOTA_F_PRERELEASE = 2, ZOTA_F_SECURITY = 4, ZOTA_F_KNOWN = 7 };
 
 typedef enum {
@@ -37,8 +36,6 @@ typedef enum {
 	ZOTA_E_FLOOR, /* admission, cheap */
 	ZOTA_E_SPACE,
 	ZOTA_E_CODEC,
-	ZOTA_E_KEY,
-	ZOTA_E_SIG,
 	ZOTA_E_INDEX,
 	ZOTA_E_PARENT,
 	ZOTA_E_TAG,
@@ -50,14 +47,9 @@ struct zota_manifest {
 	uint8_t flags, codec; /* codec: low nibble id, high nibble log2(window) - 8 */
 	uint8_t product[4], from[4], to[32];
 	uint32_t image_size, patch_size, version, floor;
+	uint8_t settings; /* how the new firmware stores its settings; another number: not readable for the
+			     old one */
 	uint8_t n_inline, tags[ZOTA_INLINE_MAX][ZOTA_TAG];
-	uint8_t key_hint[2];
-	uint8_t sig[64];
-};
-
-struct zota_trust {
-	const uint8_t *key[ZOTA_KEYS]; /* release keys; NULL: slot empty */
-	uint32_t floor;                /* nothing older is accepted */
 };
 
 struct zota_node { /* what the running image knows about itself */
@@ -75,17 +67,14 @@ struct zota_geom {
 zota_err zota_geometry(uint32_t patch_size, struct zota_geom *g);
 
 zota_err zota_parse(const uint8_t *buf, size_t len, struct zota_manifest *m);
-/* writes the body; returns its length, 0 on invalid input. buf holds ZOTA_MANIFEST_MAX bytes */
-size_t zota_encode_body(const struct zota_manifest *m, uint8_t *buf);
-void zota_id(const uint8_t *buf, size_t body_len, uint8_t id[8]);
+/* returns the length, 0 on invalid input. buf holds ZOTA_MANIFEST_MAX bytes */
+size_t zota_encode(const struct zota_manifest *m, uint8_t *buf);
+/* The fingerprint: covers everything, because the manifest holds the tags of all pieces and the hash of the
+ * image. */
+void zota_id(const uint8_t *buf, size_t len, uint8_t id[ZOTA_ID]);
 
-/* one Ed25519 check; rejects small-order keys (the all-zero key accepts anything otherwise) */
-int zota_sig_ok(const uint8_t sig[64], const uint8_t pub[32], const uint8_t *body, size_t body_len);
-
-/* cheap rejections first, no signature */
-zota_err zota_admit(const struct zota_manifest *m, const struct zota_node *n, const struct zota_trust *t);
-/* the manifest is signed by one of the release keys */
-zota_err zota_authorise(const uint8_t *buf, size_t len, const struct zota_trust *t);
+/* floor: nothing older is accepted */
+zota_err zota_admit(const struct zota_manifest *m, const struct zota_node *n, uint32_t floor);
 
 /* tag of a node of the tree; level 0 chunk, 1 page, 2 top page */
 void zota_tag(const struct zota_manifest *m, uint8_t level, uint16_t index, const uint8_t *data, size_t len,

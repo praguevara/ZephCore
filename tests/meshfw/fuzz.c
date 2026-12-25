@@ -55,8 +55,8 @@ static void one(int to)
 static void command(int to)
 {
 	static const char *const c[] = {"fw", "fw get 1.19.1", "fw get 1.19.0", "fw get 1.19.1 via 11,22", "fw update 1.19.1", "fw drop", "fw pause 1", "fw pause 0",
-		"fw log", "fw keys", "fw back", "fw install 1.19.1", "fw install 1.19.0 force", "fw keep 1.19.1", "set fw.share on", "set fw.share off",
-		"set fw.duty 5", "set fw.duty 0.1", "get fw.duty", "fw load 0 9b", "fw load 1 a1000100"};
+		"fw log", "fw id", "fw back", "fw install 1.19.1", "fw install 1.19.0 force", "fw keep 1.19.1", "set fw.share on", "set fw.share off",
+		"set fw.duty 5", "set fw.duty 0.1", "get fw.duty", "fw load 0 4a", "fw load 1 a2000100"};
 	char x[64];
 
 	cmds++;
@@ -66,7 +66,9 @@ static void command(int to)
 	}
 	strcpy(x, c[R(0, sizeof(c) / sizeof(c[0]))]);
 	x[R(0, (uint32_t)strlen(x))] = (char)R(32, 127);
+	plain_cli = R(0, 2);
 	cli(&w, to, R(0, 2), "%s", x);
+	plain_cli = false;
 }
 
 int main(int c, char **v)
@@ -78,7 +80,8 @@ int main(int c, char **v)
 	world_images(v[1]);
 	make_pkg(&A, V1183, V1190, "a.mdz", VER(1, 19, 0), 0, 0, product);
 	make_pkg(&B, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 0, product);
-	make_pkg(&F, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 2, product);
+	make_pkg(&F, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, ZOTA_F_SECURITY, product);
+	order_means(&B);
 	for (; time(NULL) < end; s++, runs++) {
 		const int im[] = {V1190, V1191, V1190};
 		uint8_t f[200] = {0xD2, 1, 0, 1, 2, 3, 4};

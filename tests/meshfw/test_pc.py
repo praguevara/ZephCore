@@ -7,11 +7,10 @@ file plays the stock companion between them, as zephcore/app/CompanionMesh.cpp b
 
 import collections
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "zephcore/tools/meshfw"))
@@ -48,10 +47,8 @@ class Link:
 
     def __init__(self, nodes=1, relays=0, loss=0.0, size=2, stock=(), deaf=0):
         self.bench, self.t, self.out = Bench(nodes, relays, loss), 0.0, collections.deque()
-        self.key = Ed25519PrivateKey.from_private_bytes(b"\7" * 32)
-        self.pub = self.key.public_key().public_bytes_raw()
         self.nodes = {bytes([0x50 + i]) * 32: i for i in range(nodes)}
-        self.admin, self.queue, self.signing = set(), collections.deque(), None
+        self.admin, self.queue = set(), collections.deque()
         self.path = [bytes([0xA0 + i, 0x11])[:size] for i in reversed(range(relays))]
         self.size, self.stock, self.deaf, self.said, self.sent = size, stock, deaf, [], 0
 
@@ -84,7 +81,7 @@ class Link:
         assert len(f) <= 172
         c, ok, out = f[0], bytes([0]), self.out.append
         if c == meshfw.CMD_APP_START:
-            out(bytes([5, 1, 22, 22]) + self.pub + bytes(12) + struct.pack("<IIBB", 869618, 62500, 8, 8) + b"Pablo")
+            out(bytes([5, 1, 22, 22]) + bytes(range(32)) + bytes(12) + struct.pack("<IIBB", 869618, 62500, 8, 8) + b"Pablo")
         elif c == meshfw.CMD_GET_CONTACTS:
             out(bytes([2]) + bytes(4))
             for k in self.nodes:
@@ -116,14 +113,6 @@ class Link:
             self.sent += 1
             self.bench.ask(f"send {f[1 : 1 + n].hex()} {f[1 + n :].hex()}")
             out(ok)
-        elif c == meshfw.CMD_SIGN_START:
-            self.signing = b""
-            out(bytes([19, 0]) + struct.pack("<I", 8192))
-        elif c == meshfw.CMD_SIGN_DATA:
-            self.signing += f[1:]
-            out(ok)
-        elif c == meshfw.CMD_SIGN_FINISH:
-            out(bytes([20]) + self.key.sign(self.signing))
         else:
             out(bytes([1, 1]))
 
@@ -140,11 +129,8 @@ def program(link, secret=lambda _: Link.PASSWORD, prompt=lambda _: ""):
 
 
 def shelf(link):
-    blob = bytearray.fromhex(link.bench.ask("package")[0])
-    end = 1 + blob[0]
-    blob[end - meshfw.TRAILER : end] = bytes(meshfw.TRAILER)  # as a release has it: unsigned
     s = meshfw.Shelf(say=log.append)
-    s.packages, s.local = [meshfw.Package(bytes(blob))], True
+    s.packages, s.local = [meshfw.Package(bytes.fromhex(link.bench.ask("package")[0]))], True
     return s
 
 
@@ -183,14 +169,14 @@ def through_repeaters():
     assert update(link)
     later(link, 3)
     assert link.image(0)[0] == V1191
-    assert "fw update 1.19.1 via a011,a111,a211" in link.said, link.said
+    assert any(re.fullmatch("fw update 1.19.1 [0-9a-f]{32} via a011,a111,a211", x) for x in link.said), link.said
     return link
 
 
 def short_hashes():
     link = Link(relays=1, size=1)
     assert update(link)
-    assert "fw update 1.19.1 via a0" in link.said
+    assert any(re.fullmatch("fw update 1.19.1 [0-9a-f]{32} via a0", x) for x in link.said), link.said
     return link
 
 
@@ -225,7 +211,7 @@ def stop_and_go_on():
     log.clear()
     assert update(link)
     asked = int(next(x for x in log if x.startswith("sending ") and "pieces" in x).split()[1])
-    assert asked < 45, f"it should not start over, but asks for {asked}"
+    assert asked < 50, f"it should not start over, but asks for {asked}"
     return link
 
 
@@ -234,27 +220,31 @@ def passwords():
     answers = ["wrong", Link.PASSWORD]
     p = program(link, secret=lambda _: answers.pop(0))
     assert p.open(p.pick(["Hill 0"])[0]).startswith("idle")
-    assert not answers
+    assert not answers and not any("usual password" in x for x in log)
+    link.bench.close()
+    link = Link()
+    link.PASSWORD = "password"
+    p = program(link, secret=lambda _: "password")
+    p.open(p.pick(["Hill 0"])[0])
+    assert any("usual password" in x for x in log)
     return link
 
 
 def refusals():
     link = Link(nodes=2, stock=(1,))
+    s = shelf(link)
+    s.untried.add("1.19.1")
     p = program(link, prompt=lambda _: "n")
-    assert not p.update(p.pick(names(link)), shelf(link))
-    assert "Hill 0: not updated" in log and any("Hill 1 has no firmware with updates" in x for x in log)
-    assert not any("set fw.key" in x or "fw update" in x for x in link.said)
+    assert not p.update(p.pick(names(link)), s) and not link.said
+    p = program(link)
+    p.cmd(p.pick(["Hill 0"])[0], "set fw.lock usb")
+    assert not p.update(p.pick(names(link)), s)
+    assert any("fw.lock is usb" in x for x in log) and any("Hill 1 has no firmware with updates" in x for x in log)
     try:
         p.pick(["valley"])
         raise AssertionError("no such repeater")
     except meshfw.Failure:
         pass
-    p = program(link)
-    p.cmd(p.pick(["Hill 0"])[0], "set fw.key1 " + "ab" * 32)
-    p.trust(p.pick(["Hill 0"])[0])  # a second owner: key 2 is free
-    assert f"set fw.key2 {link.pub.hex()}" in link.said
-    p.cmd(p.pick(["Hill 0"])[0], "set fw.key2 " + "cd" * 32)
-    assert not p.update(p.pick(["Hill 0"]), shelf(link)) and "two other keys only" in log[-1]
     return link
 
 
@@ -263,11 +253,10 @@ def no_patch():
     link = Link(nodes=2)
     p, s = program(link), shelf(link)
     s.packages[0].base = b"else"
-    s.packages[0].id = b"else"
     start = link.t
     assert not p.update(p.pick(names(link)), s)
-    assert link.t - start < 1800, "it should give up soon"
-    assert link.said.count("fw drop") == 2 and "no patch from the build it runs" in " ".join(log)
+    assert link.t - start < 60, "it knows before it orders anything"
+    assert not any("fw update" in x for x in link.said) and "no patch from the build it runs" in " ".join(log)
     return link
 
 
@@ -279,7 +268,7 @@ def in_a_trial():
     s = shelf(link)
     s.packages[0].version = "1.19.2"
     p = program(link)
-    assert not p.update(p.pick(["Hill 0"]), s) and "refused until this is over" in log[-1]
+    assert not p.update(p.pick(["Hill 0"]), s) and "still busy with the last update" in log[-1]
     return link
 
 

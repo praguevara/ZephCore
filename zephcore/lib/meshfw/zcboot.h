@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * zcboot: 4 KB chain loader between an untouched UF2 bootloader and the application (nRF52840).
- * The same algorithm is compiled for the target (main_nrf.c) and for the power-cut model (../flashsim).
+ * The same algorithm is compiled for the target (main_nrf.c) and for the power-cut models (tests/meshfw).
  *
  * Region from BASE (end of the SoftDevice) to END (settings store):
  *   page 0          this loader, never written by the application
  *   page 1, 2       two job pages; one update uses one page, the next update the other
  *   A: MAXP pages   the image that runs (all images are linked here)
- *   B: MAXP+1 pages staged image at B+1, previous image at B after the swap
+ *   B: MAXP+1 pages staged image at B+1, previous image at B after the swap. Behind A, or anywhere else that
+ *                   fl_rd(), fl_er() and fl_cp() reach by address, such as an external flash
  *
  * Offset swap, page by page:  B[i] := A[i]; A[i] := B[i+1].  Revert:  A[i] := B[i].
  * A job page is a header, a few flags and a log of words that only go from ones to zero. An entry is written
@@ -26,11 +27,11 @@
 #define ZC_MAGIC 0x4A42435Au
 
 struct zc_geo {
-	uint32_t base, maxp;
-}; /* geometry, constant per SoftDevice version */
+	uint32_t base, maxp, b;
+}; /* geometry, constant per layout; b: address of B */
 #define JOB(g, k) ((g)->base + PAGE * (1u + (k)))
 #define SLOT_A(g) ((g)->base + PAGE * 3u)
-#define SLOT_B(g) (SLOT_A(g) + PAGE * (g)->maxp)
+#define SLOT_B(g) ((g)->b)
 
 /* job page, word offsets */
 enum {
@@ -55,6 +56,8 @@ enum {
 uint32_t fl_rd(uint32_t addr);
 void fl_wr(uint32_t addr, uint32_t val);
 void fl_er(uint32_t page);
+void fl_cp(uint32_t to,
+	   uint32_t from);        /* one page, `to` is erased; here word by word unless ZC_COPY_EXTERN */
 void fl_settle(uint32_t resumes); /* wait longer after every interruption, before the next erase */
 
 enum { ZC_BOOT, ZC_TRIAL, ZC_DEAD }; /* run A; run A unconfirmed; nothing bootable: go to DFU */

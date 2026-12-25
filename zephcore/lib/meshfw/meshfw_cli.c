@@ -98,12 +98,19 @@ static void status_running(struct meshfw *m, char *r)
 	}
 }
 
+/* Why this node takes no updates at all */
+static const char *off_reason(const struct meshfw *m)
+{
+	return m->preflight == MESHFW_PF_EXT ? "the external flash does not answer, restart it or look at it"
+					     : "no loader here, enrol once over USB";
+}
+
 static void cmd_status(struct meshfw *m, char *r)
 {
 	if (!m->enrolled) {
-		mfw_reply(m, r, "running %s; no loader here, enrol once over USB", mfw_ver_text(m->version));
+		mfw_reply(m, r, "running %s; %s", mfw_ver_text(m->version), off_reason(m));
 	} else if (m->phase == PHASE_RESET || m->phase == PHASE_BACK) {
-		mfw_reply(m, r, "about 20 s offline, then type fw again");
+		mfw_reply(m, r, "about 30 s offline, then type fw again");
 	} else if (m->trial) {
 		status_trial(m, r);
 	} else if (m->phase) {
@@ -153,9 +160,9 @@ static bool take_route(const char **s, struct meshfw_path *p)
 	return true;
 }
 
-/* Why version v cannot be asked for now; false if it can. The reply is written. */
-static bool get_refused(struct meshfw *m, uint32_t v, const struct meshfw_path *route, bool usb, bool force,
-			char *r)
+/* Why package id of version v cannot be asked for now; false if it can. The reply is written. */
+static bool get_refused(struct meshfw *m, uint32_t v, const uint8_t *id, const struct meshfw_path *route,
+			bool usb, bool force, char *r)
 {
 	if (route->count > ROUTE_HOPS && !force) {
 		mfw_reply(m, r,
@@ -165,7 +172,7 @@ static bool get_refused(struct meshfw *m, uint32_t v, const struct meshfw_path *
 	} else if (m->cfg.lock && !usb) {
 		mfw_reply(m, r, "refused, fw.lock is usb: only over the cable");
 	} else if (!m->enrolled) {
-		mfw_reply(m, r, "refused, no loader here: enrol once over USB");
+		mfw_reply(m, r, "refused, %s", off_reason(m));
 	} else if (m->trial || m->phase) {
 		mfw_reply(m, r, "refused until this is over");
 	} else if (v <= m->version) {
@@ -175,7 +182,7 @@ static bool get_refused(struct meshfw *m, uint32_t v, const struct meshfw_path *
 		mfw_reply(m, r, "refused, %s failed its health check here; add force to insist",
 			  mfw_ver_text(m->cfg.failed));
 	} else if (m->package != PKG_NONE && m->cfg.loaded && m->image_sha_ok &&
-		   !(mfw_for_this_build(m) && m->manifest.version == v)) {
+		   memcmp(m->id, id, ZOTA_ID) != 0) {
 		mfw_reply(m, r, "refused, this node holds %s for others; fw drop first",
 			  mfw_ver_text(m->manifest.version));
 	} else {
@@ -184,10 +191,12 @@ static bool get_refused(struct meshfw *m, uint32_t v, const struct meshfw_path *
 	return true;
 }
 
-/* A new order replaces the old one. Pieces of the same release that are here already stay. */
-static void order(struct meshfw *m, uint32_t v, const struct meshfw_path *route, bool force, bool install)
+/* A new order replaces the old one. Pieces of the same package that are here already stay. */
+static void order(struct meshfw *m, uint32_t v, const uint8_t *id, const struct meshfw_path *route,
+		  bool force, bool install)
 {
 	m->cfg.goal = v;
+	memcpy(m->cfg.goal_id, id, ZOTA_ID);
 	m->cfg.force = force;
 	m->cfg.auto_install = install;
 	m->cfg.route = *route;
@@ -207,21 +216,22 @@ static void order(struct meshfw *m, uint32_t v, const struct meshfw_path *route,
 static void cmd_get(struct meshfw *m, const char *a, bool usb, bool install, char *r)
 {
 	uint32_t v = mfw_take_version(&a);
+	uint8_t id[ZOTA_ID];
 	struct meshfw_path route = {0};
-	bool good = !mfw_take_word(&a, "via") || take_route(&a, &route), force = mfw_take_word(&a, "force");
+	bool good = v && mfw_take_id(&a, id) && (!mfw_take_word(&a, "via") || take_route(&a, &route)),
+	     force = mfw_take_word(&a, "force");
 
-	if (!v || !good || *a) {
+	if (!good || *a) {
 		mfw_reply(m, r,
-			  "use fw %s <version> [via <hash,hash,...>] [force]: repeaters from here to the "
-			  "holder, "
-			  "8 bytes at most",
+			  "use fw %s <version> <fingerprint, 32 hex digits> [via <hash,hash,...>: from here "
+			  "to the holder] [force]",
 			  install ? "update" : "get");
 		return;
 	}
-	if (get_refused(m, v, &route, usb, force, r)) {
+	if (get_refused(m, v, id, &route, usb, force, r)) {
 		return;
 	}
-	order(m, v, &route, force, install);
+	order(m, v, id, &route, force, install);
 	if (route.count) {
 		bool known = mfw_goal_here(m);
 		uint32_t n = known ? m->manifest.patch_size : ROUTE_BYTES;
@@ -264,29 +274,40 @@ static void cmd_install(struct meshfw *m, const char *a, bool usb, char *r)
 		m->auto_at = m->now + AUTO_RETRY_MS;
 		mfw_cfg_save(m);
 		mfw_reply(m, r,
-			  "%s, checks take up to 6 min, then 20 s offline; at least 24 h of trial. fw back "
+			  "%s, checks take up to 6 min, then about 30 s offline; at least 24 h of trial. fw "
+			  "back "
 			  "undoes it",
 			  mfw_ver_text(v));
 	}
 }
 
-static void cmd_back(struct meshfw *m, char *r)
+static void cmd_back(struct meshfw *m, const char *a, char *r)
 {
-	if (m->phase) {
+	bool force = mfw_take_word(&a, "force");
+
+	if (*a) {
+		mfw_reply(m, r, "use fw back [force]");
+	} else if (m->phase) {
 		mfw_reply(m, r, "refused until this is over");
 	} else if (m->trial) {
 		mfw_trial_leave(m, EVENT_BACK);
-		mfw_reply(m, r, "to %s, about 20 s offline",
+		mfw_reply(m, r, "to %s, about 30 s offline",
 			  m->cfg.from ? mfw_ver_text(m->cfg.from) : "the old release");
 	} else if (!m->cfg.back_to) {
 		mfw_reply(m, r, "refused, no older release kept here");
-	} else if (m->job || m->port.save_critical(m->port.ctx)) {
+	} else if (m->cfg.back_settings < m->settings && !force) {
+		mfw_reply(m, r,
+			  "refused, %s cannot read the settings of %s; with force it returns to those from "
+			  "before the update",
+			  mfw_ver_text(m->cfg.back_to), mfw_ver_text(m->version));
+	} else if (m->job || m->port.save_critical(m->port.ctx, m->cfg.back_settings)) {
 		mfw_reply(m, r, "refused, busy; try again in a minute");
 	} else {
 		uint32_t to = m->cfg.back_to;
 
 		m->cfg.install = INSTALL_BACK;
 		m->cfg.from = m->version;
+		m->cfg.from_settings = m->settings;
 		m->cfg.to = to;
 		m->cfg.goal = m->cfg.force = 0;
 		if (mfw_cfg_save(m)) {
@@ -301,16 +322,9 @@ static void cmd_back(struct meshfw *m, char *r)
 
 static void cmd_log(struct meshfw *m, char *r)
 {
-	static const char *const name[EVENT_N] = {"",
-						  "trial of",
-						  "kept",
-						  "went back,",
-						  "no relay proof,",
-						  "identity lost,",
-						  "restarted,",
-						  "never ran",
-						  "got",
-						  "loaded"};
+	static const char *const name[EVENT_N] = {
+		"",           "trial of",  "kept", "went back,", "no relay proof,", "identity lost,",
+		"restarted,", "never ran", "got",  "loaded"};
 
 	mfw_reply(m, r, "boot %u", m->cfg.boots);
 	for (unsigned i = 0; i < EVENTS; i++) {
@@ -329,21 +343,23 @@ static void cmd_log(struct meshfw *m, char *r)
 	}
 }
 
-static void cmd_keys(struct meshfw *m, char *r)
+/* What a patch has to fit, and the package at hand: all that is needed to order one */
+static void cmd_id(struct meshfw *m, char *r)
 {
-	char x[2][40];
+	char board[9], build[9], id[2 * ZOTA_ID + 1];
 
-	for (unsigned i = 0; i < 2; i++) {
-		const uint8_t *k = mfw_release_key(m, i);
-
-		if (k) {
-			snprintf(x[i], sizeof(x[i]), "%02x%02x%02x%02x%02x%02x%02x%02x%s", k[0], k[1], k[2],
-				 k[3], k[4], k[5], k[6], k[7], m->key[i][0] ? " (set here)" : "");
-		} else {
-			strcpy(x[i], "none");
-		}
+	if (!m->image_sha_ok) {
+		mfw_reply(m, r, "busy, try again in a minute");
+		return;
 	}
-	mfw_reply(m, r, "key1 %s, key2 %s", x[0], x[1]);
+	mfw_hex(board, m->product4, 4);
+	mfw_hex(build, m->image_sha, 4);
+	if (m->package == PKG_NONE) {
+		mfw_reply(m, r, "board %s, build %s", board, build);
+	} else {
+		mfw_reply(m, r, "board %s, build %s, package %s %s", board, build,
+			  mfw_ver_text(m->manifest.version), mfw_hex(id, m->id, ZOTA_ID));
+	}
 }
 
 static void set_share(struct meshfw *m, const char *a, char *r)
@@ -387,39 +403,6 @@ static void set_lock(struct meshfw *m, const char *a, bool usb, char *r)
 	}
 }
 
-/* key[i]: 1 and the key, or 0 for the compiled-in one */
-static void set_key(struct meshfw *m, unsigned i, const char *hex, bool usb, char *r)
-{
-	uint8_t x[33] = {1};
-	bool ok = strlen(hex) == 64;
-
-	if (m->cfg.lock && !usb) {
-		mfw_reply(m, r, "refused, fw.lock is usb: only over the cable");
-		return;
-	}
-	if (m->phase || m->job) {
-		mfw_reply(m, r, "refused, busy; try again in a minute");
-		return;
-	}
-	for (unsigned k = 0; ok && k < 32; k++) {
-		int b = mfw_hex2(hex + 2 * k);
-
-		ok = b >= 0;
-		x[1 + k] = (uint8_t)b;
-	}
-	if (!strcmp(hex, "default")) {
-		memset(x, 0, sizeof(x));
-		ok = true;
-	}
-	if (!ok) {
-		mfw_reply(m, r, "use set fw.key1 <64 hex digits>|default");
-		return;
-	}
-	memcpy(m->key[i], x, sizeof(x));
-	mfw_rec_save(m, (uint8_t)(REC_KEY0 + i));
-	cmd_keys(m, r);
-}
-
 static void cmd_set(struct meshfw *m, const char *a, bool usb, char *r)
 {
 	if (mfw_take_word(&a, "share")) {
@@ -428,12 +411,8 @@ static void cmd_set(struct meshfw *m, const char *a, bool usb, char *r)
 		set_duty(m, a, r);
 	} else if (mfw_take_word(&a, "lock")) {
 		set_lock(m, a, usb, r);
-	} else if (!strncmp(a, "key1 ", 5)) {
-		set_key(m, 0, a + 5, usb, r);
-	} else if (!strncmp(a, "key2 ", 5)) {
-		set_key(m, 1, a + 5, usb, r);
 	} else {
-		mfw_reply(m, r, "unknown; there are fw.share, fw.duty, fw.lock, fw.key1, fw.key2");
+		mfw_reply(m, r, "unknown; there are fw.share, fw.duty, fw.lock");
 	}
 }
 
@@ -527,8 +506,8 @@ bool meshfw_cli(struct meshfw *m, const char *cmd, bool usb, char r[MESHFW_REPLY
 		cmd_get(m, cmd, usb, false, r);
 	} else if (mfw_take_word(&cmd, "install")) {
 		cmd_install(m, cmd, usb, r);
-	} else if (mfw_take_word(&cmd, "back") && !*cmd) {
-		cmd_back(m, r);
+	} else if (mfw_take_word(&cmd, "back")) {
+		cmd_back(m, cmd, r);
 	} else if (mfw_take_word(&cmd, "keep")) {
 		cmd_keep(m, cmd, r);
 	} else if (mfw_take_word(&cmd, "pause")) {
@@ -537,12 +516,12 @@ bool meshfw_cli(struct meshfw *m, const char *cmd, bool usb, char r[MESHFW_REPLY
 		cmd_drop(m, r);
 	} else if (mfw_take_word(&cmd, "log") && !*cmd) {
 		cmd_log(m, r);
-	} else if (mfw_take_word(&cmd, "keys") && !*cmd) {
-		cmd_keys(m, r);
+	} else if (mfw_take_word(&cmd, "id") && !*cmd) {
+		cmd_id(m, r);
 	} else if (mfw_take_word(&cmd, "load")) {
 		mfw_cmd_load(m, cmd, usb, r);
 	} else {
-		mfw_reply(m, r, "use fw, fw update|get|install|keep <ver>, fw back|pause|drop|log|keys");
+		mfw_reply(m, r, "use fw, fw update|get|install|keep <ver>, fw back|pause|drop|log|id");
 	}
 	return true;
 }

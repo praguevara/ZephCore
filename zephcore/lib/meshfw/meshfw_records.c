@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Records in STATE: two pages of 64-byte records; the newest valid one of each type counts.
+/* Records in STATE: two pages of 128-byte records; the newest valid one of each type counts.
  * The page record in slot 0 is written last, so a page is valid only when it holds a complete copy. Slot 1 is
  * used after a reset only: once it was started, slot 0 is known to be complete. */
 #include "meshfw_priv.h"
 
-#define SLOT 64u /* one record: type, version, 0, 0, 56 bytes, CRC-32 */
-#define BODY 56u
+#define SLOT 128u /* one record: type, version, 0, 0, 120 bytes, CRC-32 */
+#define BODY 120u
 
 _Static_assert(sizeof(struct cfg) <= BODY, "settings do not fit a record");
 _Static_assert(sizeof(struct event) * EVENTS <= BODY, "log does not fit a record");
@@ -68,17 +68,12 @@ static bool rec_read(struct meshfw *m, uint32_t page, uint32_t slot, uint8_t r[S
 
 static const void *rec_body(const struct meshfw *m, uint8_t type, uint32_t *n)
 {
-	switch (type) {
-	case REC_CFG:
+	if (type == REC_CFG) {
 		*n = sizeof(m->cfg);
 		return &m->cfg;
-	case REC_LOG:
-		*n = sizeof(m->events);
-		return m->events;
-	default:
-		*n = 33;
-		return m->key[type - REC_KEY0];
 	}
+	*n = sizeof(m->events);
+	return m->events;
 }
 
 static int rec_compact(struct meshfw *m)
@@ -93,7 +88,7 @@ static int rec_compact(struct meshfw *m)
 		return -1;
 	}
 	m->rec_spare_ok = 0;
-	for (uint8_t t = REC_CFG; t <= REC_KEY1; t++) {
+	for (uint8_t t = REC_CFG; t <= REC_LOG; t++) {
 		const void *b = rec_body(m, t, &n);
 
 		if (rec_write(m, to, slot++, t, b, n)) {
@@ -195,8 +190,6 @@ int mfw_rec_load(struct meshfw *m)
 			memcpy(&m->cfg, r + 4, sizeof(m->cfg));
 		} else if (r[0] == REC_LOG) {
 			memcpy(m->events, r + 4, sizeof(m->events));
-		} else if (r[0] == REC_KEY0 || r[0] == REC_KEY1) {
-			memcpy(m->key[r[0] - REC_KEY0], r + 4, 33);
 		}
 	}
 	m->rec_next = (uint8_t)(last + 2); /* the next slot may have been touched by a lost write */

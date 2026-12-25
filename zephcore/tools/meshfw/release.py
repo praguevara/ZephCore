@@ -6,14 +6,12 @@ this is for own builds.
     release.py OLD NEW --out DIR
 
 OLD is the build that runs on the nodes, NEW the one they should get. nRF52: zephyr.elf (best), zephyr.bin or zephcore-seed.uf2.
-Boards with MCUboot: zephcore/zephyr/zephyr.signed.bin. The package is unsigned; meshfw.py signs it with the key of your companion.
-Before it is written it is taken apart again with the code that runs on the node: tags, patch, image.
+Boards with MCUboot: zephcore/zephyr/zephyr.signed.bin. Before the package is written it is taken apart again with the code that runs on the node: tags, patch, image.
 
-Needs a C compiler, and the Python packages bsdiff4, pyelftools and cryptography.
+Needs a C compiler, and the Python packages bsdiff4 and pyelftools.
 """
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import struct
@@ -22,11 +20,10 @@ import sys
 import tempfile
 
 import mdz
-from meshfw import load_lines, TRAILER, version_text
+from meshfw import Package, version_text
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "lib" / "meshfw"
-MONOCYPHER = HERE.parents[1] / "lib" / "monocypher"
 
 PAGE = 4096
 SLOT_B_PAGES = 81  # meshfw.overlay
@@ -34,29 +31,11 @@ CHUNK = 152  # ZOTA_CHUNK
 PIECES_PER_PAGE = PAGE // CHUNK
 
 MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
-MCUBOOT_STORE_PAGES = 40  # meshfw_mcuboot.c
 MAX_PIECES = 960  # MAXP in meshfw_priv.h
 ESP_LOAD_MAGIC = struct.pack("<I", 0xACE637D3)  # the table that tells MCUboot where an ESP32 image wants its parts
 
-TAG_MAGIC = b"meshfw-image-v1\0"
-TAG = struct.Struct("<16s3I52s")  # struct meshfw_image_tag
-
-
-def test_seed(n):
-    """Not a secret: the default keys in Kconfig are made from these."""
-    return hashlib.sha256(f"ZephCore meshfw TEST key {n}, never for a release".encode()).digest()
-
-
-def test_public(n):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    return Ed25519PrivateKey.from_private_bytes(test_seed(n)).public_key().public_bytes_raw()
-
-
-def test_sign(n, msg):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    return Ed25519PrivateKey.from_private_bytes(test_seed(n)).sign(msg)
+TAG_MAGIC = b"meshfw-image-v2\0"
+TAG = struct.Struct("<16s6I52s")  # struct meshfw_image_tag
 
 
 def store_pages(image_pages):
@@ -87,7 +66,7 @@ class Build:
                 at = blob.find(TAG_MAGIC)
                 if at < 0:
                     sys.exit(f"{path}: not an OTA build (no meshfw tag)")
-                _, slot, length, _, _ = TAG.unpack_from(blob, at)
+                _, slot, length, *_ = TAG.unpack_from(blob, at)
                 blob = blob[slot - base : slot - base + length] if base is not None else blob
                 src = os.path.join(tmp, "image.uf2")
                 Path(src).write_bytes(self._uf2(blob, slot))
@@ -106,7 +85,7 @@ class Build:
             )
 
     def _signed(self, data):
-        """The file as MCUboot takes it is the image; its tag holds the address of the slot and the room for a new image."""
+        """The file as MCUboot takes it is the image."""
         at = data.find(TAG_MAGIC)
         if at < 0:
             sys.exit(f"{self.path}: not an OTA build (no meshfw tag)")
@@ -116,7 +95,7 @@ class Build:
         if magic != 0x6907 or end + tlv != len(data):
             sys.exit(f"{self.path}: not a whole signed image; use zephyr.signed.bin")
         self.data = data
-        self.base, self.room = self._read_tag(at)
+        self.base, _ = self._read_tag(at)
         self.img = self._arm_layout(header, end)
 
     def _arm_layout(self, header, end):
@@ -133,7 +112,7 @@ class Build:
         )
 
     def _read_tag(self, at):
-        _, base, length, version, product = TAG.unpack_from(self.data, at)
+        _, base, length, version, self.room, self.store, self.settings, product = TAG.unpack_from(self.data, at)
         self.product = product.split(b"\0")[0].decode()
         self.version = version_text(struct.pack("<I", version))
         self.version_word = version
@@ -188,13 +167,13 @@ def compiled(tmp, name, *more):
     """one of the C programs next to this file"""
     exe = os.path.join(tmp, name)
     cc = os.environ.get("CC", "cc")
-    subprocess.run([cc, "-O2", "-o", exe, HERE / f"{name}.c", "-I", CORE, "-I", MONOCYPHER, *more], check=True)
+    subprocess.run([cc, "-O2", "-o", exe, HERE / f"{name}.c", "-I", CORE, *more], check=True)
     return exe
 
 
 def pkgtool(tmp):
     core = [CORE / f"{n}.c" for n in ("zota", "zota_sha256", "mdz", "mdz2")]
-    return compiled(tmp, "pkgtool", *core, MONOCYPHER / "monocypher.c", MONOCYPHER / "monocypher-ed25519.c")
+    return compiled(tmp, "pkgtool", *core)
 
 
 def run(exe, *args):
@@ -210,7 +189,6 @@ def main():
     p.add_argument("new")
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--floor", default="0.0.0", help="lowest version nodes accept once this one is confirmed")
-    p.add_argument("--test-key", type=int, choices=(1, 2), help="sign with a public test key, for builds that accept them")
     a = p.parse_args()
 
     old, new = Build(a.old), Build(a.new)
@@ -220,8 +198,10 @@ def main():
         sys.exit("the builds are linked at different addresses")
     if new.version_word <= old.version_word:
         sys.exit(f"{new.version} is not newer than {old.version}")
-    if old.mcuboot:
-        room, stage = MCUBOOT_STORE_PAGES, old.room // PAGE
+    if (old.room, old.store) != (new.room, new.store):
+        sys.exit("the builds have a different flash layout: this step needs the cable")
+    if old.room:
+        room, stage = old.store, old.room // PAGE
     else:
         room = store_pages(pages(len(old.data)))
         stage = SLOT_B_PAGES - 1 - room
@@ -230,27 +210,16 @@ def main():
 
     patch = make_patch(old, new)
     a.out.mkdir(parents=True, exist_ok=True)
-    name = f"{new.product.replace('/', '-')}-{old.version}-{new.version}" + ("-TEST" if a.test_key else "")
+    name = f"{new.product.replace('/', '-')}-{old.version}-{new.version}"
 
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         exe = pkgtool(tmp)
         for f, data in (("old", old.data), ("new", new.data), ("patch", patch)):
             (t / f).write_bytes(data)
-        run(
-            exe,
-            "body",
-            new.product,
-            t / "old",
-            t / "new",
-            t / "patch",
-            new.version,
-            a.floor,
-            t / "msg",
-            t / "pages",
-        )
-        msg = (t / "msg").read_bytes()
-        pieces = -(-len(patch) // CHUNK) + -(-(t / "pages").stat().st_size // CHUNK)
+        run(exe, "make", new.product, t / "old", t / "new", t / "patch", new.version, a.floor, new.settings, t / "pkg")
+        package = Package((t / "pkg").read_bytes())
+        pieces = len(package.pieces)
         need = 1 + -(-pieces // PIECES_PER_PAGE)
         if pieces > MAX_PIECES:
             sys.exit(f"does not fit: {pieces} pieces, a node takes {MAX_PIECES}. Install this step by cable or Bluetooth")
@@ -260,26 +229,15 @@ def main():
                 f"a node running {old.version} has {room}. Install this step by cable or Bluetooth"
             )
 
-        key = a.test_key or 1
-        (t / "pub").write_bytes(test_public(key))
-        (t / "sig").write_bytes(test_sign(key, msg))
-        run(exe, "wrap", t / "msg", t / "pages", t / "patch", t / "pub", t / "sig", t / "pkg")
-        run(exe, "check", t / "pkg", new.product, t / "old", t / "new", t / "pub")
-        package = bytearray((t / "pkg").read_bytes())
+        run(exe, "check", t / "pkg", new.product, t / "old", t / "new")
 
-    if a.test_key:
-        (a.out / f"{name}.load.txt").write_text("\n".join(load_lines(package)) + "\n")
-    else:
-        end = 1 + package[0]
-        package[end - TRAILER : end] = bytes(TRAILER)
-    (a.out / f"{name}.mfw").write_bytes(package)
+    (a.out / f"{name}.mfw").write_bytes(package.blob)
     print(
         f"{a.out / name}.mfw: {old.version} -> {new.version} for {new.product}\n"
-        f"  image {len(old.data)} -> {len(new.data)} bytes, patch {len(patch)}, package {len(package)}, {pieces} pieces\n"
-        f"  storage {need} of {room} pages; decoded and compared with the new build: identical"
+        f"  image {len(old.data)} -> {len(new.data)} bytes, patch {len(patch)}, package {len(package.blob)}, {pieces} pieces\n"
+        f"  storage {need} of {room} pages; decoded and compared with the new build: identical\n"
+        f"  fw update {new.version} {package.fingerprint}"
     )
-    if a.test_key:
-        print("  signed with a public TEST key: for tests only")
 
 
 if __name__ == "__main__":

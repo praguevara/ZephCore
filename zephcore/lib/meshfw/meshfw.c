@@ -278,7 +278,7 @@ bool meshfw_in_trial(const struct meshfw *m)
 }
 
 int meshfw_init(struct meshfw *m, const struct meshfw_port *port, const char *product, uint32_t version,
-		const uint8_t (*keys)[32], unsigned nkeys, uint64_t now)
+		uint8_t settings, uint64_t now)
 {
 	zota_sha256_ctx c;
 	uint8_t h[32];
@@ -287,8 +287,7 @@ int meshfw_init(struct meshfw *m, const struct meshfw_port *port, const char *pr
 	m->port = *port;
 	m->product = product;
 	m->version = version;
-	m->keys = keys;
-	m->nkeys = nkeys < 2 ? nkeys : 2;
+	m->settings = settings;
 	m->boot = m->now = now;
 	m->wake = now;
 	zota_sha256_init(&c);
@@ -300,7 +299,8 @@ int meshfw_init(struct meshfw *m, const struct meshfw_port *port, const char *pr
 	}
 	m->frame_ctr = (uint8_t)m->port.rand32(m->port.ctx);
 	m->cfg.boots++;
-	m->enrolled = m->port.preflight(m->port.ctx) == 0;
+	m->preflight = m->port.preflight(m->port.ctx);
+	m->enrolled = m->preflight == 0;
 	mfw_boot_check(m, m->port.boot_state(m->port.ctx));
 	if (m->cfg.goal <= version) {
 		m->cfg.goal = m->cfg.force = 0;

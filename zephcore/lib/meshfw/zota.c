@@ -1,11 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "zota.h"
 #include <string.h>
-#include "monocypher.h"
-#include "monocypher-ed25519.h"
-
-/* Never transmitted: keeps these signatures apart from MeshCore adverts and any other use of the key. */
-static const uint8_t DOMAIN[16] = "ZephCore-OTA-v1";
 
 static void put24(uint8_t *p, uint32_t v)
 {
@@ -85,10 +80,10 @@ static zota_err check_fields(const struct zota_manifest *m, struct zota_geom *g)
 zota_err zota_parse(const uint8_t *b, size_t len, struct zota_manifest *m)
 {
 	struct zota_geom g;
-	if (len < ZOTA_FIXED + ZOTA_TAG + ZOTA_TRAILER || len > ZOTA_MANIFEST_MAX) {
+	if (len < ZOTA_FIXED + ZOTA_TAG || len > ZOTA_MANIFEST_MAX) {
 		return ZOTA_E_LEN;
 	}
-	if ((len - ZOTA_FIXED - ZOTA_TRAILER) % ZOTA_TAG) {
+	if ((len - ZOTA_FIXED) % ZOTA_TAG) {
 		return ZOTA_E_LEN;
 	}
 	if (b[0] != ZOTA_FMT_MANIFEST) {
@@ -104,14 +99,13 @@ zota_err zota_parse(const uint8_t *b, size_t len, struct zota_manifest *m)
 	m->patch_size = get24(b + 46);
 	m->version = get32(b + 49);
 	m->floor = get32(b + 53);
-	m->n_inline = (uint8_t)((len - ZOTA_FIXED - ZOTA_TRAILER) / ZOTA_TAG);
+	m->settings = b[57];
+	m->n_inline = (uint8_t)((len - ZOTA_FIXED) / ZOTA_TAG);
 	memcpy(m->tags, b + ZOTA_FIXED, (size_t)m->n_inline * ZOTA_TAG);
-	memcpy(m->key_hint, b + len - ZOTA_TRAILER, 2);
-	memcpy(m->sig, b + len - 64, 64);
 	return check_fields(m, &g);
 }
 
-size_t zota_encode_body(const struct zota_manifest *m, uint8_t *b)
+size_t zota_encode(const struct zota_manifest *m, uint8_t *b)
 {
 	struct zota_geom g;
 	if (check_fields(m, &g)) {
@@ -127,38 +121,22 @@ size_t zota_encode_body(const struct zota_manifest *m, uint8_t *b)
 	put24(b + 46, m->patch_size);
 	put32(b + 49, m->version);
 	put32(b + 53, m->floor);
+	b[57] = m->settings;
 	memcpy(b + ZOTA_FIXED, m->tags, (size_t)m->n_inline * ZOTA_TAG);
 	return ZOTA_FIXED + (size_t)m->n_inline * ZOTA_TAG;
 }
 
-void zota_id(const uint8_t *b, size_t body_len, uint8_t id[8])
+void zota_id(const uint8_t *b, size_t len, uint8_t id[ZOTA_ID])
 {
 	zota_sha256_ctx c;
 	uint8_t h[32];
 	zota_sha256_init(&c);
-	zota_sha256_update(&c, b, body_len);
+	zota_sha256_update(&c, b, len);
 	zota_sha256_final(&c, h);
-	memcpy(id, h, 8);
+	memcpy(id, h, ZOTA_ID);
 }
 
-int zota_sig_ok(const uint8_t sig[64], const uint8_t pub[32], const uint8_t *body, size_t n)
-{
-	uint8_t msg[sizeof(DOMAIN) + ZOTA_FIXED + ZOTA_INLINE_MAX * ZOTA_TAG];
-	uint8_t probe[64] = {0};
-	const uint8_t zero_h[32] = {0};
-	if (n > sizeof(msg) - sizeof(DOMAIN)) {
-		return 0;
-	}
-	memcpy(probe, pub, 32); /* same test as Identity::isSmallOrder in the fork */
-	if (crypto_eddsa_check_equation(probe, pub, zero_h) == 0) {
-		return 0;
-	}
-	memcpy(msg, DOMAIN, sizeof(DOMAIN));
-	memcpy(msg + sizeof(DOMAIN), body, n);
-	return crypto_ed25519_check(sig, pub, msg, sizeof(DOMAIN) + n) == 0;
-}
-
-zota_err zota_admit(const struct zota_manifest *m, const struct zota_node *n, const struct zota_trust *t)
+zota_err zota_admit(const struct zota_manifest *m, const struct zota_node *n, uint32_t floor)
 {
 	if (memcmp(m->product, n->product, 4)) {
 		return ZOTA_E_PRODUCT;
@@ -169,7 +147,7 @@ zota_err zota_admit(const struct zota_manifest *m, const struct zota_node *n, co
 	if (m->version <= n->version) {
 		return ZOTA_E_OLD;
 	}
-	if (m->version < t->floor) {
+	if (m->version < floor) {
 		return ZOTA_E_FLOOR;
 	}
 	if (m->image_size > n->slot_size || m->patch_size > n->patch_space) {
@@ -179,25 +157,6 @@ zota_err zota_admit(const struct zota_manifest *m, const struct zota_node *n, co
 		return ZOTA_E_CODEC;
 	}
 	return ZOTA_OK;
-}
-
-zota_err zota_authorise(const uint8_t *b, size_t len, const struct zota_trust *t)
-{
-	zota_err e = ZOTA_E_KEY;
-	if (len < ZOTA_TRAILER + 1 || len > ZOTA_MANIFEST_MAX) {
-		return ZOTA_E_LEN;
-	}
-	size_t body = len - ZOTA_TRAILER;
-	for (unsigned i = 0; i < ZOTA_KEYS; i++) {
-		if (!t->key[i] || memcmp(t->key[i], b + body, 2) != 0) {
-			continue;
-		}
-		if (zota_sig_ok(b + body + 2, t->key[i], b, body)) {
-			return ZOTA_OK;
-		}
-		e = ZOTA_E_SIG;
-	}
-	return e;
 }
 
 void zota_tag(const struct zota_manifest *m, uint8_t level, uint16_t index, const uint8_t *d, size_t n,

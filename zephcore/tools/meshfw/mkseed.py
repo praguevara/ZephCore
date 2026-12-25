@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """First-install image of a meshfw build: loader, two erased job pages, application at slot A, in one contiguous piece.
 
-    mkseed.py --loader loader.bin --app zephyr.bin --base 0x27000 --out DIR/zephcore-seed [--sd-req 0x0123]
+    mkseed.py --loader loader.bin --app zephyr.bin --base 0x27000 --slot 0xa3000 --out DIR/zephcore-seed [--sd-req 0x0123]
 
 Writes <out>.bin and <out>.uf2 (drag and drop) and, with --sd-req, <out>.zip (Bluetooth or serial DFU). All of them rewrite
 the job pages, so installing by cable also cancels an update in progress.
@@ -16,13 +16,12 @@ import zipfile
 
 PAGE = 4096
 APP_PAGES = 3  # loader and two job pages in front of slot A
-SLOT_B = 0x7C000
 UF2_FAMILY = 0xADA52840  # nRF52840
 UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
 DEV_TYPE = 0x0052  # what the Adafruit bootloader accepts
 
 
-def seed_image(loader, app, base):
+def seed_image(loader, app, base, slot):
     slot_a = base + APP_PAGES * PAGE
     if len(loader) > PAGE:
         sys.exit("the loader does not fit its page")
@@ -32,7 +31,7 @@ def seed_image(loader, app, base):
     sp, pc = struct.unpack_from("<2I", loader)
     if not (sp == 0x20040000 and pc & 1 and base <= pc < base + len(loader)):
         sys.exit(f"the loader is not linked at {base:#x}")
-    if slot_a + len(app) > SLOT_B:
+    if len(app) > slot:
         sys.exit("the application does not fit slot A")
     image = loader.ljust(PAGE, b"\xff") + b"\xff" * (2 * PAGE) + app
     return image + b"\xff" * (-len(image) % PAGE)
@@ -94,6 +93,7 @@ def main():
     p.add_argument("--loader", required=True)
     p.add_argument("--app", required=True)
     p.add_argument("--base", required=True, type=lambda s: int(s, 0), help="first byte after the SoftDevice")
+    p.add_argument("--slot", required=True, type=lambda s: int(s, 0), help="size of slot A")
     p.add_argument("--out", required=True)
     p.add_argument("--sd-req", type=lambda s: int(s, 0), help="SoftDevice id; also writes the DFU zip")
     a = p.parse_args()
@@ -101,7 +101,7 @@ def main():
         loader = f.read()
     with open(a.app, "rb") as f:
         app = f.read()
-    image = seed_image(loader, app, a.base)
+    image = seed_image(loader, app, a.base, a.slot)
     with open(a.out + ".bin", "wb") as f:
         f.write(image)
     with open(a.out + ".uf2", "wb") as f:

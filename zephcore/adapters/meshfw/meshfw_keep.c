@@ -85,7 +85,7 @@ uint32_t meshfw_keep_last_clock(void)
 	for (uint32_t i = 0; k && i < CLOCK_WORDS; i++) {
 		uint32_t v = clock_at(page, i);
 
-		if (v == 0) {
+		if (v == MESHFW_KEEP_CLOCK_USED) {
 			return 0;
 		}
 		if (v != UINT32_MAX && v > last && v - last < 7 * 86400u) {
@@ -105,6 +105,38 @@ void meshfw_keep_clock(uint32_t clock)
 			return;
 		}
 	}
+}
+
+bool meshfw_keep_start(struct meshfw_keep *k, uint8_t own, uint8_t next)
+{
+	const struct meshfw_keep *old = meshfw_keep_get();
+	bool theirs = next < own && old && old->settings == next;
+
+	if (theirs) {
+		*k = *old;
+		memset(k->id, 0, sizeof(k->id));
+	} else {
+		memset(k, 0, sizeof(*k));
+		k->settings = own;
+	}
+	k->newest = MAX(own, next);
+	return theirs;
+}
+
+bool meshfw_keep_prefs_due(uint8_t own)
+{
+	const struct meshfw_keep *k = meshfw_keep_get();
+	const uint8_t *page = (const uint8_t *)k;
+
+	if (!k || k->settings != own || k->newest <= own) {
+		return false;
+	}
+	for (uint32_t i = 0; i < CLOCK_WORDS; i++) {
+		if (clock_at(page, i) == MESHFW_KEEP_PREFS_USED) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void meshfw_keep_wipe(void)

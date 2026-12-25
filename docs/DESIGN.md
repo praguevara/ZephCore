@@ -343,8 +343,6 @@ it polls external state. Repeater, room server and sensor share one loop (`serve
 - **No hardware watchdog** (deliberate). Every stall-prone state machine owns a bounded software recovery in the
   layer that owns the state (radio parked-RX, RX-latch deadline, CAD timeout, BLE TX timeout, advertising
   watchdog, parser resyncs).
-- Proposed exception (ADR 0022 D7, off by default): in builds with `meshfw.conf` the loader may arm the watchdog for
-  an image that is still on trial.
 - R8.2: a new blocking wait or latch ships with its bound and its recovery.
 - Fatal errors reboot (`fatal_reboot.c`) and leave a record for the next boot.
 

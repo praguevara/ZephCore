@@ -1333,16 +1333,17 @@ endmenu
 menu "Mesh firmware update (meshfw)"
 
 config ZEPHCORE_MESHFW
-	bool "Signed firmware patches over LoRa"
+	bool "Firmware patches over LoRa"
 	depends on ZEPHCORE_ROLE_REPEATER
 	depends on (SOC_SERIES_NRF52 && $(dt_nodelabel_exists,meshfw_loader)) || BOOTLOADER_MCUBOOT
 	depends on FLASH_MAP && FLASH_PAGE_LAYOUT
 	help
-	  Receive, check, install and undo signed patches (docs/MESHFW.md,
-	  ADR 0022). Enabled by boards/common/meshfw.conf on nRF52840, whose
+	  Receive, check, install and undo patches that an admin ordered
+	  (docs/MESHFW.md, ADR 0022). Enabled by boards/common/meshfw.conf on nRF52840, whose
 	  overlay divides the application area into a loader page and two
-	  slots, and by meshfw_mcuboot.conf on boards with MCUboot. The first
-	  install is over USB.
+	  slots, or by meshfw_ext.conf, which has the second slot in an
+	  external flash, and by meshfw_mcuboot.conf on boards with MCUboot.
+	  The first install is over USB.
 
 if ZEPHCORE_MESHFW
 
@@ -1357,24 +1358,14 @@ config ZEPHCORE_MESHFW_REVISION
 	  Makes 1.19.2 a 1.19.2-1 for updates over LoRa, which need a higher
 	  version. The release workflow sets it.
 
-config ZEPHCORE_MESHFW_TEST_KEYS
-	bool "Accept the public TEST keys"
+config ZEPHCORE_MESHFW_SETTINGS
+	int "How this firmware stores its settings"
+	range 1 255
+	default 1
 	help
-	  Their private halves are in tools/meshfw/release.py, so anybody can
-	  sign for this build. For tests only.
-
-config ZEPHCORE_MESHFW_KEY1
-	string "Release key 1 (Ed25519 public key, 64 hex digits)"
-	default "b0f4dfc24162f85e80483cd1884f36b0798982733b641709feaa733c34ee75cf" if ZEPHCORE_MESHFW_TEST_KEYS
-	default ""
-	help
-	  Either release key may sign a package. Empty: the owner sets one on the
-	  node (set fw.key1), which tools/meshfw/meshfw.py does.
-
-config ZEPHCORE_MESHFW_KEY2
-	string "Release key 2 (Ed25519 public key, 64 hex digits)"
-	default "a72be4777662ac17a79deb258e11208c28602e4f93baa49bc2cccb9ef8615243" if ZEPHCORE_MESHFW_TEST_KEYS
-	default ""
+	  Goes up by one when an older release would misread the preferences that
+	  this one writes. Going back over such a step returns to the
+	  preferences from before the update.
 
 config ZEPHCORE_MESHFW_WORKER_STACK_SIZE
 	int "Stack of the low-priority worker thread"

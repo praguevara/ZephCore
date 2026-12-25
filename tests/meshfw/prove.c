@@ -17,8 +17,8 @@ void parse(void)
 		uint8_t o[ZOTA_MANIFEST_MAX];
 		assert(m.n_inline <= ZOTA_INLINE_MAX);
 		assert(m.patch_size && m.patch_size <= ZOTA_PATCH_MAX);
-		size_t n = zota_encode_body(&m, o);
-		assert(n == len - ZOTA_TRAILER);
+		size_t n = zota_encode(&m, o);
+		assert(n == len);
 		size_t k = nondet_size();
 		__CPROVER_assume(k < n);
 		assert(o[k] == b[k]);

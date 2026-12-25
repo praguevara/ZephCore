@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * meshfw: signed firmware patches over one LoRa hop. Portable core: no heap, no RTOS, no MeshCore types. */
+ * meshfw: firmware patches over LoRa, only the ones an admin ordered. Portable core: no heap, no RTOS, no
+ * MeshCore types. */
 #ifndef MESHFW_H
 #define MESHFW_H
 #include <stdbool.h>
@@ -53,14 +54,17 @@ struct meshfw_port {
 	/* loader; arm and go_back run on the worker thread and may take seconds, everything else on the main
 	 * thread */
 	enum meshfw_boot (*boot_state)(void *ctx);
-	int (*preflight)(void *ctx); /* 0 = this bootloader and layout can take an update */
+	int (*preflight)(void *ctx); /* 0 = this node can take an update, else one of these: */
+#define MESHFW_PF_NO_LOADER  (-1)
+#define MESHFW_PF_BOOTLOADER (-2)
+#define MESHFW_PF_EXT        (-3)                                   /* the external flash does not answer */
 	int (*arm)(void *ctx, uint32_t len, const uint8_t sha[32]); /* files the job; does not reset */
 	int (*confirm)(void *ctx);
 	int (*go_back)(void *ctx); /* files the way back, in or after a trial */
 	void (*reset)(void *ctx, uint32_t delay_ms);
-	/* before arm(): save identity, preferences and wall clock; identity_ok(): running identity equals the
-	 * saved one */
-	int (*save_critical)(void *ctx);
+	/* before arm() and go_back(): save identity, preferences and wall clock. `next` tells how the
+	 * firmware to come stores its settings. identity_ok(): running identity equals the saved one */
+	int (*save_critical)(void *ctx, uint8_t next);
 	bool (*identity_ok)(void *ctx);
 	/* health probes: start one; results arrive through meshfw_evidence() */
 	void (*probe)(void *ctx, uint32_t what);
@@ -76,9 +80,10 @@ struct meshfw_port {
 
 struct meshfw; /* opaque; size from meshfw_size() */
 size_t meshfw_size(void);
-/* product: "zephcore/<board>/<role>"; keys: 32-byte Ed25519 release keys, compiled in; all zeros: none */
+/* product: "zephcore/<board>/<role>"; settings: goes up when older firmware cannot read what this one writes
+ */
 int meshfw_init(struct meshfw *m, const struct meshfw_port *port, const char *product, uint32_t version,
-		const uint8_t (*keys)[32], unsigned nkeys, uint64_t now_ms);
+		uint8_t settings, uint64_t now_ms);
 /* main thread. Returns ms until it wants to be called again. */
 uint32_t meshfw_tick(struct meshfw *m, uint64_t now_ms);
 /* Every RAW_CUSTOM frame heard, also one that still has hops to go. Call meshfw_tick() after this, after

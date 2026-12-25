@@ -72,20 +72,22 @@ enum {
 	EVENT_LOAD,
 	EVENT_N
 };
-enum { REC_PAGE = 1, REC_CFG, REC_LOG, REC_KEY0, REC_KEY1 };
+enum { REC_PAGE = 1, REC_CFG, REC_LOG };
 
 /* Settings and the open install, as stored */
 struct cfg {
 	uint32_t node_id;
-	uint32_t floor;       /* nothing older is accepted */
-	uint32_t failed;      /* highest release that failed its health check here */
-	uint32_t goal;        /* release asked for with fw get */
+	uint32_t floor;  /* nothing older is accepted */
+	uint32_t failed; /* highest release that failed its health check here */
+	uint32_t goal;   /* release asked for with fw get, and the fingerprint of its package */
+	uint8_t goal_id[ZOTA_ID];
 	uint32_t from, to;    /* of the open install */
 	uint32_t back_to;     /* release that fw back returns to */
 	uint16_t boots, duty; /* duty in 0.1 % */
 	uint8_t share, lock, force, install, waive, loaded, pause_h;
-	struct meshfw_path route; /* from here to the holder; count 0 = zero hop */
-	uint8_t auto_install;     /* fw update: install as soon as the image is checked */
+	struct meshfw_path route;             /* from here to the holder; count 0 = zero hop */
+	uint8_t auto_install;                 /* fw update: install as soon as the image is checked */
+	uint8_t from_settings, back_settings; /* how `from` and `back_to` store their settings */
 };
 
 /* What one route asked this holder for */
@@ -105,27 +107,27 @@ struct event {
 struct meshfw {
 	struct meshfw_port port;
 	const char *product;
-	const uint8_t (*keys)[32]; /* compiled in; the caller's memory */
-	unsigned int nkeys;
 	uint32_t version;
+	uint8_t settings;
 	uint64_t boot, now, wake;
 	uint8_t product4[4];                 /* start of the hash of the product name */
 	uint8_t image_sha[32], image_sha_ok; /* of the running image */
-	uint8_t enrolled;                    /* there is a loader */
+	uint8_t enrolled;                    /* it can take updates; else why not: */
+	int preflight;
 	uint8_t trial, checked_id;
 
 	/* records */
 	struct cfg cfg;
 	struct event events[EVENTS];
-	uint8_t key[2][33]; /* 1 and a key set here, or 0 */
 	uint32_t rec_seq;
 	uint8_t rec_page, rec_next, rec_spare_ok, cfg_dirty;
 
 	/* package */
 	struct zota_manifest manifest;
 	struct zota_geom geom;
-	uint8_t raw[ZOTA_MANIFEST_MAX], raw_len; /* the manifest as signed */
-	uint8_t package, package_id[4];
+	uint8_t raw[ZOTA_MANIFEST_MAX], raw_len; /* the manifest as it came */
+	uint8_t id[ZOTA_ID];                     /* its fingerprint; frames carry the first 4 bytes */
+	uint8_t package;
 	uint8_t store_dirty, drop_pending, logged;
 	uint16_t pieces, pieces_here;
 	uint8_t have[MAXP / 8 + 1]; /* zota's order: chunks, pages, tops */
@@ -140,7 +142,7 @@ struct meshfw {
 
 	/* as a target */
 	uint32_t holder, silent_holder;
-	uint64_t query_at, want_at, deadline, last_piece, last_want, last_sig;
+	uint64_t query_at, want_at, deadline, last_piece, last_want;
 	uint32_t piece_gap;
 	uint8_t query_tries, silent_waits;
 
@@ -167,14 +169,14 @@ struct meshfw {
 	const char *note;
 
 	/* fw load */
-	uint8_t load_buf[ZOTA_MANIFEST_MAX], loading; /* the manifest is the longest */
+	uint8_t load_buf[ZOTA_CHUNK], loading;
 	uint32_t load_off;
 	uint16_t load_fill, load_place;
 	uint64_t load_end;
 };
 
 /* page 0 of STORE */
-#define PKG_MAGIC 0x3146574Du /* "MWF1" */
+#define PKG_MAGIC 0x3246574Du /* "MWF2" */
 #define PKG_HDR   (8 + ((ZOTA_MANIFEST_MAX + 3) & ~3u) + 4)
 
 /* ---- small things ---- */
@@ -281,11 +283,9 @@ int mfw_piece_ok(struct meshfw *m, uint32_t place, const uint8_t *d);
 zota_err mfw_piece_put(struct meshfw *m, uint32_t place, const uint8_t *d, uint32_t n);
 bool mfw_for_this_build(const struct meshfw *m);
 bool mfw_goal_here(const struct meshfw *m);
-const uint8_t *mfw_release_key(const struct meshfw *m, unsigned i);
 const char *mfw_refusal(zota_err e);
 zota_err mfw_package_fits(struct meshfw *m, const struct zota_manifest *n);
 zota_err mfw_package_admit(struct meshfw *m, const struct zota_manifest *n);
-zota_err mfw_package_signed(struct meshfw *m, const uint8_t *raw, uint32_t len);
 bool mfw_version_refused(const struct meshfw *m, uint32_t ver);
 void mfw_package_load(struct meshfw *m);
 void mfw_package_adopt(struct meshfw *m, const uint8_t *raw, uint32_t len, const struct zota_manifest *n,
@@ -329,6 +329,8 @@ uint32_t mfw_take_version(const char **s);
 bool mfw_take_word(const char **s, const char *w);
 int mfw_hex1(char c);
 int mfw_hex2(const char *s);
+const char *mfw_hex(char *out, const uint8_t *b, uint32_t n);
+bool mfw_take_id(const char **s, uint8_t id[ZOTA_ID]);
 bool mfw_tenths(const char *s, uint32_t *v);
 
 /* meshfw_load.c */

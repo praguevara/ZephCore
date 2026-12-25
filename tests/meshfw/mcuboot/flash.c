@@ -183,3 +183,22 @@ void lose_mcuboot(void)
 	}
 	cut = -1;
 }
+
+void flash_blank(void)
+{
+	memset(flash, 0xff, sizeof(flash));
+	put_bootloader(true);
+}
+
+/* One adapter for both images: what differs is in the images themselves. */
+const struct app *app(int image)
+{
+	static const struct app a = {
+		meshfw_flash_init, meshfw_flash_read, meshfw_flash_write, meshfw_flash_erase, meshfw_flash_size, meshfw_flash_running_len,
+		meshfw_flash_boot_state, meshfw_flash_preflight, meshfw_flash_arm, meshfw_flash_confirm, meshfw_flash_go_back,
+		&meshfw_image_tag, meshfw_keep_get, meshfw_keep_put, meshfw_keep_start, meshfw_keep_prefs_due, meshfw_keep_clock,
+	};
+
+	(void)image;
+	return &a;
+}

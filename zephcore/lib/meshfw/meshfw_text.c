@@ -33,7 +33,7 @@ static const char *state_name(const struct meshfw *m)
 		       : m->image == IMAGE_READY                   ? "ready"
 								   : "building";
 	}
-	return m->package == PKG_FULL ? "holding" : m->package == PKG_NONE ? "idle" : "listening";
+	return m->package == PKG_FULL ? "holding" : "idle";
 }
 
 /* The answer to a command, with the state in front */
@@ -153,4 +153,33 @@ bool mfw_tenths(const char *s, uint32_t *v)
 		s += 2;
 	}
 	return !*s;
+}
+
+/* out: 2 * n + 1 bytes */
+const char *mfw_hex(char *out, const uint8_t *b, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		snprintf(out + 2 * i, 3, "%02x", b[i]);
+	}
+	return out;
+}
+
+/* A whole fingerprint, then a space or the end */
+bool mfw_take_id(const char **s, uint8_t id[ZOTA_ID])
+{
+	for (uint32_t i = 0; i < ZOTA_ID; i++, *s += 2) {
+		int x = mfw_hex2(*s);
+
+		if (x < 0) {
+			return false;
+		}
+		id[i] = (uint8_t)x;
+	}
+	if (**s && **s != ' ') {
+		return false;
+	}
+	while (**s == ' ') {
+		(*s)++;
+	}
+	return true;
 }

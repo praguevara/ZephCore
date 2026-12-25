@@ -130,26 +130,11 @@ bool mfw_for_this_build(const struct meshfw *m)
 	       !memcmp(m->manifest.from, m->image_sha, 4);
 }
 
+/* The package at hand is the one that an admin named. The version alone would let anybody in. */
 bool mfw_goal_here(const struct meshfw *m)
 {
-	return m->cfg.goal && mfw_for_this_build(m) && m->manifest.version == m->cfg.goal;
-}
-
-const uint8_t *mfw_release_key(const struct meshfw *m, unsigned i)
-{
-	static const uint8_t none[32];
-	const uint8_t *k = m->key[i][0] ? m->key[i] + 1 : i < m->nkeys ? m->keys[i] : none;
-
-	return memcmp(k, none, sizeof(none)) ? k : NULL;
-}
-
-static void trust_fill(const struct meshfw *m, struct zota_trust *t)
-{
-	memset(t, 0, sizeof(*t));
-	t->floor = m->cfg.floor;
-	for (unsigned i = 0; i < ZOTA_KEYS; i++) {
-		t->key[i] = mfw_release_key(m, i);
-	}
+	return m->cfg.goal && mfw_for_this_build(m) && m->manifest.version == m->cfg.goal &&
+	       !memcmp(m->id, m->cfg.goal_id, ZOTA_ID);
 }
 
 const char *mfw_refusal(zota_err e)
@@ -167,10 +152,6 @@ const char *mfw_refusal(zota_err e)
 		return "does not fit";
 	case ZOTA_E_CODEC:
 		return "in a patch format this node does not know";
-	case ZOTA_E_KEY:
-		return "signer unknown";
-	case ZOTA_E_SIG:
-		return "signature wrong";
 	default:
 		return "not a valid package";
 	}
@@ -199,7 +180,7 @@ zota_err mfw_package_fits(struct meshfw *m, const struct zota_manifest *n)
 	return ZOTA_OK;
 }
 
-/* Everything about a package for this node, except the signature */
+/* Is this a package for this node? */
 zota_err mfw_package_admit(struct meshfw *m, const struct zota_manifest *n)
 {
 	struct zota_node me = {.version = m->version,
@@ -207,22 +188,12 @@ zota_err mfw_package_admit(struct meshfw *m, const struct zota_manifest *n)
 			       .patch_space = UINT32_MAX,
 			       .codecs = 0xffff,
 			       .max_window_log2 = 255};
-	struct zota_trust t;
 	zota_err e;
 
-	trust_fill(m, &t);
 	memcpy(me.product, m->product4, 4);
 	memcpy(me.image_hash4, m->image_sha, 4);
-	e = zota_admit(n, &me, &t);
+	e = zota_admit(n, &me, m->cfg.floor);
 	return e ? e : mfw_package_fits(m, n);
-}
-
-zota_err mfw_package_signed(struct meshfw *m, const uint8_t *raw, uint32_t len)
-{
-	struct zota_trust t;
-
-	trust_fill(m, &t);
-	return zota_authorise(raw, len, &t);
 }
 
 /* F10 */
@@ -233,14 +204,11 @@ bool mfw_version_refused(const struct meshfw *m, uint32_t ver)
 
 static void package_set(struct meshfw *m, const uint8_t *raw, uint32_t len, const struct zota_manifest *n)
 {
-	uint8_t id[8];
-
 	memcpy(m->raw, raw, len);
 	m->raw_len = (uint8_t)len;
 	m->manifest = *n;
 	zota_geometry(n->patch_size, &m->geom);
-	zota_id(raw, len - ZOTA_TRAILER, id);
-	memcpy(m->package_id, id, 4);
+	zota_id(raw, len, m->id);
 	m->pieces = (uint16_t)(m->geom.chunks + mfw_tag_pieces(m));
 	m->pieces_here = 0;
 	memset(m->have, 0, sizeof(m->have));
@@ -261,14 +229,14 @@ void mfw_package_load(struct meshfw *m)
 	if (area_read(m, MESHFW_STORE, 0, b, sizeof(b)) || rd32(b) != PKG_MAGIC ||
 	    (len = rd32(b + 4)) > ZOTA_MANIFEST_MAX ||
 	    rd32(b + sizeof(b) - 4) != mfw_crc32(b, sizeof(b) - 4) || zota_parse(b + 8, len, &n) ||
-	    mfw_package_fits(m, &n) || mfw_package_signed(m, b + 8, len)) {
+	    mfw_package_fits(m, &n)) {
 		return;
 	}
 	package_set(m, b + 8, len, &n);
 	m->package = PKG_SCAN;
 }
 
-/* Take over a verified manifest. */
+/* Take over a manifest that was ordered, or came over the cable. */
 void mfw_package_adopt(struct meshfw *m, const uint8_t *raw, uint32_t len, const struct zota_manifest *n,
 		       uint8_t loaded)
 {

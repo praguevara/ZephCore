@@ -14,7 +14,6 @@
 #include <zephyr/logging/log.h>
 
 #include <Stream.h>
-#include <mesh/Utils.h>
 #include <helpers/MeshfwTrialGuard.h>
 #include <helpers/PrefsJson.h>
 #include <soc.h>
@@ -27,10 +26,6 @@ LOG_MODULE_REGISTER(zephcore_meshfw, CONFIG_ZEPHCORE_MAIN_LOG_LEVEL);
 
 #define PREFS_PATH "/lfs/repeater/prefs.json"
 #define KEEP_CLOCK_MS (60 * 60 * 1000)
-
-#define KEY_OK(hex) (sizeof(hex) == 65 || sizeof(hex) == 1)
-BUILD_ASSERT(KEY_OK(CONFIG_ZEPHCORE_MESHFW_KEY1) && KEY_OK(CONFIG_ZEPHCORE_MESHFW_KEY2),
-	     "a release key is 64 hex digits, or empty");
 
 static uint64_t core_mem[DIV_ROUND_UP(MESHFW_SIZE, 8)];
 static uint64_t scratch_mem[DIV_ROUND_UP(MESHFW_SCRATCH, 8)];
@@ -88,20 +83,20 @@ static void port_reset(void *, uint32_t delay_ms) { k_work_schedule(&reset_work,
 
 static struct meshfw_keep keep_buf;
 
-static int port_save_critical(void *)
+static int port_save_critical(void *, uint8_t next)
 {
 	size_t n = 0;
 
-	memset(&keep_buf, 0, sizeof(keep_buf));
+	if (!meshfw_keep_start(&keep_buf, CONFIG_ZEPHCORE_MESHFW_SETTINGS, next)) {
+		if (!zephcore_fs_read_file(PREFS_PATH, keep_buf.prefs, sizeof(keep_buf.prefs), &n) || n == 0 ||
+		    n == sizeof(keep_buf.prefs)) {	/* full: the file may be longer */
+			return -1;
+		}
+		keep_buf.prefs_len = (uint16_t)n;
+	}
 	keep_buf.clock = rtc_clock.getCurrentTime();
 	keep_buf.id_len = (uint16_t)host->meshfwIdentity().writeToStorage(keep_buf.id, sizeof(keep_buf.id));
-	if (keep_buf.id_len == 0 ||
-	    !zephcore_fs_read_file(PREFS_PATH, keep_buf.prefs, sizeof(keep_buf.prefs), &n) || n == 0 ||
-	    n == sizeof(keep_buf.prefs)) {	/* full: the file may be longer */
-		return -1;
-	}
-	keep_buf.prefs_len = (uint16_t)n;
-	return meshfw_keep_put(&keep_buf);
+	return keep_buf.id_len ? meshfw_keep_put(&keep_buf) : -1;
 }
 
 static bool port_identity_ok(void *)
@@ -159,7 +154,7 @@ void meshfw_restore_clock(mesh::ZephyrRTCClock &clock)
 	}
 	/* Once after a revert: at a power-on months later it would pass for a clock that ran on. */
 	if (saved && boot == MESHFW_BOOT_REVERTED) {
-		meshfw_keep_clock(0);
+		meshfw_keep_clock(MESHFW_KEEP_CLOCK_USED);
 	}
 }
 
@@ -188,14 +183,21 @@ public:
 	size_t write(uint8_t) override { return 0; }
 };
 
-/* False when the copies are still good for this boot and the file is not. */
+/* False when the copies are still good for this boot and the file is not: damaged, or written by a newer firmware that
+ * stores its settings in another way. */
 bool meshfw_prefs_readable()
 {
 	static NodePrefs scratch;
 
-	return meshfw_flash_boot_state(nullptr) == MESHFW_BOOT_CONFIRMED || !meshfw_keep_get() ||
+	if (meshfw_flash_boot_state(nullptr) == MESHFW_BOOT_CONFIRMED || !meshfw_keep_get()) {
+		return true;
+	}
+	return !meshfw_keep_prefs_due(CONFIG_ZEPHCORE_MESHFW_SETTINGS) &&
 	       zephcore_prefs_json_load(PREFS_PATH, scratch, serverPrefsFromJson);
 }
+
+/* The file is ours again. Once: what the owner changes from here on must last. */
+void meshfw_prefs_restored() { meshfw_keep_clock(MESHFW_KEEP_PREFS_USED); }
 
 bool meshfw_restore_prefs(NodePrefs &prefs)
 {
@@ -229,19 +231,14 @@ static void start_failed()
 
 void meshfw_start(MeshfwHost *h)
 {
-	/* static: the core keeps this pointer */
-	static uint8_t keys[2][32];
-
 	host = h;
-	if ((CONFIG_ZEPHCORE_MESHFW_KEY1[0] && !mesh::Utils::fromHex(keys[0], 32, CONFIG_ZEPHCORE_MESHFW_KEY1)) ||
-	    (CONFIG_ZEPHCORE_MESHFW_KEY2[0] && !mesh::Utils::fromHex(keys[1], 32, CONFIG_ZEPHCORE_MESHFW_KEY2)) ||
-	    meshfw_size() > sizeof(core_mem) || meshfw_scratch() > sizeof(scratch_mem)) {
-		LOG_ERR("meshfw: bad key or memory size, off");
+	if (meshfw_size() > sizeof(core_mem) || meshfw_scratch() > sizeof(scratch_mem)) {
+		LOG_ERR("meshfw: memory size, off");
 		start_failed();
 		return;
 	}
-	int rc = meshfw_init(core, &port, meshfw_image_tag.product, meshfw_image_tag.version, keys, 2,
-			     (uint64_t)k_uptime_get());
+	int rc = meshfw_init(core, &port, meshfw_image_tag.product, meshfw_image_tag.version,
+			     CONFIG_ZEPHCORE_MESHFW_SETTINGS, (uint64_t)k_uptime_get());
 
 	if (rc != 0) {
 		LOG_ERR("meshfw: init failed (%d), off", rc);
@@ -303,11 +300,7 @@ bool meshfw_command(char *cmd, bool usb, char *reply, size_t cap)
 			strcpy(buf, "Err - unknown fw command");
 		}
 		next_tick = 0;
-		if (strcmp(cmd, "fw keys") == 0 && IS_ENABLED(CONFIG_ZEPHCORE_MESHFW_TEST_KEYS)) {
-			snprintf(reply, cap, "TEST KEYS, not for deployment. %s", buf);
-		} else {
-			snprintf(reply, cap, "%s", buf);
-		}
+		snprintf(reply, cap, "%s", buf);
 		return true;
 	}
 

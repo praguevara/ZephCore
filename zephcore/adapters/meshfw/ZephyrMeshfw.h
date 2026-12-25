@@ -38,6 +38,7 @@ void meshfw_restore_clock(mesh::ZephyrRTCClock &clock);
 bool meshfw_restore_identity(mesh::LocalIdentity &id);
 bool meshfw_prefs_readable();
 bool meshfw_restore_prefs(NodePrefs &prefs);
+void meshfw_prefs_restored();
 /* A trial without an identity cannot go on: puts the old image back; does not return. */
 void meshfw_give_up_trial();
 /* The owner erased the node: the copies go too. */

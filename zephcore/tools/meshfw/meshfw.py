@@ -10,14 +10,13 @@
     meshfw.py status HILL ROOF              what their firmware is doing
     meshfw.py update HILL ROOF              newest release; `update HILL 1.19.2` for a certain one
     meshfw.py cmd HILL fw back              any repeater command, here: back to the previous release
-    meshfw.py sign PACKAGE.mfw              with the key of your companion, for `load`
     meshfw.py load PACKAGE.mfw -c /dev/ttyACM0      put a package on a repeater that is on USB here
 
 Repeaters are named as in the MeshCore app, or by the first digits of their key. The companion is found by itself on USB;
 else say -c /dev/ttyACM0, COM5, 192.168.1.20:5000, ble or ble:NAME. Close the phone app meanwhile: a companion talks to one program.
 
-`update` downloads the patch, signs it with the key of your companion and sends it. A repeater takes only patches signed with a key
-it knows; the first time, this program offers to give it yours. Leave the program running until it says that everything
+`update` downloads the patch and tells the repeater, as its admin, which one to take: by its fingerprint. Then it sends the patch. A
+repeater takes nothing else, whoever sends it. Leave the program running until it says that everything
 is delivered. Then the repeaters install by themselves, try the new release for a day and go back if it does not relay.
 """
 
@@ -47,8 +46,7 @@ REPO = os.environ.get("MESHFW_REPO", "praguevara/ZephCore")
 
 # lib/meshfw/zota.h, PROTOCOL.md
 CHUNK, TAG, FANOUT, INLINE_MAX = 152, 8, 19, 4
-FIXED, TRAILER = 57, 66
-DOMAIN = b"ZephCore-OTA-v1\0"
+FIXED = 58
 QUERY, OFFER, WANT, PIECE = 0xD1, 0xD2, 0xD3, 0xD4
 PIECE_HEAD = 8
 MAX_REPEATERS = 4
@@ -60,10 +58,8 @@ LINE_BYTES = 112  # the USB console takes lines of up to 255 characters
 
 # MeshCore companion protocol
 CMD_APP_START, CMD_SEND_TXT, CMD_GET_CONTACTS, CMD_NEXT_MESSAGE = 1, 2, 4, 10
-CMD_SEND_RAW, CMD_LOGIN, CMD_CONTACT_BY_KEY, CMD_SIGN_START, CMD_SIGN_DATA, CMD_SIGN_FINISH = 25, 26, 30, 33, 34, 35
-OK, ERR, CONTACT, CONTACTS_END, SELF_INFO, SENT, MSG, NO_MORE, MSG3, SIGN_READY, SIGNATURE = (
-    *(0, 1, 3, 4, 5, 6, 7, 10, 16, 19, 20),
-)
+CMD_SEND_RAW, CMD_LOGIN, CMD_CONTACT_BY_KEY = 25, 26, 30
+OK, ERR, CONTACT, CONTACTS_END, SELF_INFO, SENT, MSG, NO_MORE, MSG3 = 0, 1, 3, 4, 5, 6, 7, 10, 16
 PUSH_WAITING, PUSH_RAW, PUSH_LOGIN_OK, PUSH_LOGIN_FAIL = 0x83, 0x84, 0x85, 0x86
 REPEATER, TXT_CLI, NO_PATH = 2, 1, 0xFF
 
@@ -94,24 +90,25 @@ def version_key(text):
 
 
 class Package:
-    """A .mfw file: length, manifest (body, key hint, signature), tag pages, patch. From release.py it comes unsigned."""
+    """A .mfw file: length, manifest, tag pages, patch"""
 
     def __init__(self, blob):
         m = blob[1 : 1 + blob[0]] if blob else b""
-        if not m or len(m) != blob[0] or m[0] != 0xA1 or not FIXED + TAG + TRAILER <= len(m) <= FIXED + INLINE_MAX * TAG + TRAILER:
-            raise ValueError("not a firmware package")
-        self.manifest, self.rest = m, blob[1 + len(m) :]
+        if not m or len(m) != blob[0] or m[0] != 0xA2 or not FIXED + TAG <= len(m) <= FIXED + INLINE_MAX * TAG:
+            raise ValueError("not a firmware package" + " of this version" * (m[:1] == b"\xa1"))
+        self.blob, self.manifest, self.rest = blob, m, blob[1 + len(m) :]
         self.product, self.base = m[3:7], m[7:11]
         self.patch_size = int.from_bytes(m[46:49], "little")
         self.version_word = m[49:53]
         self.version = version_text(self.version_word)
-        self.id = hashlib.sha256(self.body).digest()[:4]
+        self.fingerprint = hashlib.sha256(m).digest()[:16].hex()  # over everything: the manifest holds the tags of all pieces
+        self.id = bytes.fromhex(self.fingerprint[:8])
         chunks = divup(self.patch_size, CHUNK)
         pages = divup(chunks, FANOUT)
         levels = [chunks * TAG, self.patch_size]
         if pages > INLINE_MAX:
             levels.insert(0, pages * TAG)
-        self.pieces, at, tags = [], 0, m[FIXED:-TRAILER]
+        self.pieces, at, tags = [], 0, m[FIXED:]
         for i, size in enumerate(levels):
             level = [self.rest[at + k : at + min(k + CHUNK, size)] for k in range(0, size, CHUNK)]
             self._check(len(levels) - 1 - i, level, tags)
@@ -127,27 +124,9 @@ class Package:
             if hashlib.sha256(head + data).digest()[:TAG] != tags[i * TAG : i * TAG + TAG]:
                 raise ValueError("the package file is damaged")
 
-    @property
-    def body(self):
-        return self.manifest[:-TRAILER]
-
-    @property
-    def signer(self):
-        """First two bytes of the signer's key, None if unsigned"""
-        return self.manifest[-TRAILER : -TRAILER + 2] if any(self.manifest[-TRAILER:]) else None
-
-    def to_sign(self):
-        return DOMAIN + self.body
-
-    def signed(self, key, signature):
-        self.manifest = self.body + key[:2] + signature
-
-    def blob(self):
-        return bytes([len(self.manifest)]) + self.manifest + self.rest
-
 
 def load_lines(package):
-    """`fw load` lines. One ends with the manifest: there the node checks the signature and clears its storage, and
+    """`fw load` lines. One ends with the manifest: there the node clears its storage, and
     repeats that offset in its replies until it is ready."""
     cut = 1 + package[0]
     starts = [*range(0, cut, LINE_BYTES), *range(cut, len(package), LINE_BYTES)]
@@ -431,7 +410,6 @@ class Companion:
         info = self.ask(bytes([CMD_APP_START, 3]) + b" " * 6 + b"meshfw", SELF_INFO, wait=5, tries=3)
         if not info or len(info) < 58:
             raise Failure("no answer from the companion. Is it one (not a repeater), and is no app connected to it?")
-        self.key = info[4:36]
         bw, sf, cr = struct.unpack_from("<IBB", info, 52)
         self.radio, self.name = Radio(bw / 1000, sf, cr), info[58:].decode(errors="replace")
 
@@ -470,15 +448,6 @@ class Companion:
     def refresh(self, contact):
         f = self.ask(bytes([CMD_CONTACT_BY_KEY]) + contact.key, CONTACT)
         return Contact(f) if f and len(f) >= 132 else contact
-
-    def sign(self, data):
-        ok = self.ask(bytes([CMD_SIGN_START]), SIGN_READY)
-        for i in range(0, len(data), 128):
-            ok = ok and self.ask(bytes([CMD_SIGN_DATA]) + data[i : i + 128], OK)
-        f = ok and self.ask(bytes([CMD_SIGN_FINISH]), SIGNATURE, wait=10)
-        if not f or len(f) < 65:
-            raise Failure("this companion cannot sign: update its firmware")
-        return f[1:65]
 
     def login(self, contact, password):
         """True, False (refused or no admin), None (no answer)"""
@@ -547,7 +516,6 @@ class Sender:
         self.rounds = {}  # (package id, path): [due, places, package]
         self.packages = {}
         self.pieces_day = collections.deque()
-        self.unknown = set()
         self.sent = 0
 
     @staticmethod
@@ -573,10 +541,7 @@ class Sender:
     def _query(self, f, way, now):
         node, package = f[3:7].hex(), self.find(f[7:11], f[11:15], f[15:19])
         if not package:
-            if f[7:15] not in self.unknown:
-                self.unknown.add(f[7:15])
-                self.say(f"a repeater asks for a patch to {version_text(f[15:19])} that does not exist for the exact build it runs")
-            return
+            return  # somebody else's update
         hops = way[0] & 63
         if hops and package.patch_size > ROUTED_PATCH_MAX and not self.force:
             self.say(
@@ -673,7 +638,6 @@ def state_of(reply):
 class Program:
     def __init__(self, companion, yes=False, password=None, say=print, prompt=input, secret=getpass.getpass):
         self.co, self.yes, self.password, self.say, self.prompt, self.secret = companion, yes, password, say, prompt, secret
-        self.key = companion.key
 
     def confirm(self, question):
         return self.yes or self.prompt(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
@@ -702,6 +666,8 @@ class Program:
             if self.password is None:
                 self.password = self.secret(f"admin password of {node.name}: ")
             if self.co.login(node, self.password):
+                if self.password == "password":
+                    self.say(f"{node.name} takes the usual password, so anybody can replace its firmware. Change it: password NEW")
                 reply = self.co.command(node, "fw")
                 break
             # A repeater does not answer a wrong password.
@@ -713,30 +679,25 @@ class Program:
             raise Failure(f"{node.name} has no firmware with updates over LoRa yet; the first one goes on by cable ({reply})")
         return reply
 
-    def trust(self, node):
-        """Makes sure that the node takes our signature."""
-        reply = self.co.command(node, "fw keys") or ""
-        keys = re.findall(r"key(\d) (\w+)", reply)
-        if len(keys) != 2:
-            raise Failure(f"{node.name}: no answer about its keys ({reply})")
-        if any(k == self.key[:8].hex() for _, k in keys):
-            return
-        free = next((i for i, k in keys if k == "none"), None)
-        if free is None:
-            raise Failure(
-                f"{node.name} takes updates from two other keys only ({', '.join(k for _, k in keys)}). To replace the second one with "
-                f"yours: meshfw.py cmd {quoted(node)} set fw.key2 {self.key.hex()}"
-            )
-        if not self.confirm(f"{node.name} does not know your companion yet. Let {self.co.name} sign updates for it?"):
-            raise Failure(f"{node.name}: not updated")
-        reply = self.co.command(node, f"set fw.key{free} {self.key.hex()}") or "no answer"
-        if self.key[:8].hex() not in reply:
-            raise Failure(f"{node.name}: {reply}")
-
-    def signed(self, package):
-        if package and package.signer != self.key[:2]:
-            package.signed(self.key, self.co.sign(package.to_sign()))
-        return package
+    def package_for(self, node, shelf, version):
+        """The patch from the exact build that the node runs"""
+        for _ in range(4):  # it hashes itself first after a start
+            reply = self.co.command(node, "fw id") or ""
+            m = re.search(r"board (\w{8}), build (\w{8})", reply)
+            if m or "try again" not in reply:
+                break
+            self.co.receive(20, ())
+        if not m:
+            raise Failure(f"{node.name}: no answer about its build ({reply or 'nothing'})")
+        product, base = (bytes.fromhex(x) for x in m.groups())
+        found = [p for p in shelf.packages if (p.product, p.base, p.version) == (product, base, version)]
+        if found:
+            return found[0]
+        if any(p.product == product for p in shelf.packages):
+            why = f"An older version may be a step on the way (meshfw.py update {quoted(node)} VERSION); else the cable"
+        else:
+            why = "There are no patches for this board"
+        raise Failure(f"{node.name}: there is no patch from the build it runs to {version}. {why}")
 
     def list(self):
         nodes = self.co.load_contacts()
@@ -758,7 +719,7 @@ class Program:
         # Once: a second `reboot` would not be the same as one.
         self.say(self.co.command(node, text, tries=1) or "sent, but no answer came")
 
-    def _start(self, node, version, force, install):
+    def _start(self, node, shelf, version, force, install):
         """Tells one node to ask for its patch. True: we have to send."""
         reply = self.open(node)
         running = re.search(f"running ({VERSION})", reply)
@@ -768,13 +729,15 @@ class Program:
         if version in reply and state_of(reply) in HAS_ALL[:4]:
             self.say(f"{node.name}: {reply}")
             return False
-        self.trust(node)
+        if state_of(reply) in ("trial", "installing", "restarting", "going back"):
+            raise Failure(f"{node.name} is still busy with the last update: {reply}")
+        package = self.package_for(node, shelf, version)
         node = self.co.refresh(node)
         if node.hops is not None and node.hops > MAX_REPEATERS:
             raise Failure(f"{node.name} is {node.hops} repeaters away; {MAX_REPEATERS} are the limit. Go nearer")
-        line = f"fw {'update' if install else 'get'} {version}" + (f" via {node.via()}" if node.path else "")
+        line = f"fw {'update' if install else 'get'} {version} {package.fingerprint}" + (f" via {node.via()}" if node.path else "")
         reply = self.co.command(node, line + (" force" if force else "")) or "no answer"
-        if state_of(reply) not in ("asking", "getting", "listening"):
+        if state_of(reply) not in ("asking", "getting", "building", "ready"):
             raise Failure(f"{node.name}: {reply}")
         self.say(f"{node.name}: {reply}")
         return True
@@ -783,13 +746,13 @@ class Program:
         version = shelf.fetch(version)
         if version in shelf.untried and not self.confirm(f"{version} is a pre-release: built and tested by a machine only. Go on?"):
             return False
-        self.say(f"release {version}, signed by your companion {self.co.name}")
+        self.say(f"release {version}")
         now = self.co.link.now
-        sender = Sender(lambda *a: self.signed(shelf.find(*a)), self.co.radio, now(), duty, force, say=self.say)
+        sender = Sender(shelf.find, self.co.radio, now(), duty, force, say=self.say)
         todo, failed = {}, False
         for n in nodes:
             try:
-                if self._start(n, version, force, install):
+                if self._start(n, shelf, version, force, install):
                     todo[n.key] = n
             except Failure as e:
                 failed = True
@@ -809,10 +772,7 @@ class Program:
             due = again if sender.rounds or sender.offers else look
             f = self.co.receive(min(max(due - now(), 0.01), 60.0))
             if f and f[0] == PUSH_RAW:
-                before = len(sender.unknown)
                 sender.frame(f[4:], now())
-                if len(sender.unknown) > before:
-                    look = min(look, now() + 60)
             elif f and f[0] == ERR:
                 self.say("the companion could not send a packet; the repeater will ask for it again")
             if now() >= look and not sender.rounds and not sender.offers:
@@ -821,14 +781,6 @@ class Program:
                     if reply and (state_of(reply) in HAS_ALL or f"running {version}" in reply):
                         del todo[key]
                         self.say(f"{n.name}: has everything. {reply}")
-                    elif reply and sender.unknown and state_of(reply) == "asking":
-                        del todo[key]
-                        failed = True
-                        self.co.command(n, "fw drop")
-                        self.say(
-                            f"{n.name}: there is no patch from the build it runs to {version}. An older version may be a step on the way "
-                            f"(meshfw.py update {quoted(n)} VERSION); else the cable"
-                        )
                     elif reply:
                         self.say(f"{n.name}: {reply}")
                 look = now() + 600
@@ -867,7 +819,7 @@ def load(console, package, say=print):
             raise Failure("no answer from the repeater")
         m = re.search(r"\bat (\d+)$", reply)
         if not m:
-            return reply  # "loaded: ..." or a refusal
+            return reply  # "holding: loaded, ..." or a refusal
         off = int(m[1])
         if off < last:
             raise Failure(f"the repeater started over at {off}: {reply}")
@@ -899,9 +851,7 @@ def arguments():
     x = sub.add_parser("cmd", parents=[common], help="send a command to a repeater")
     x.add_argument("repeater")
     x.add_argument("text", nargs="+")
-    x = sub.add_parser("sign", parents=[common], help="sign package files with the key of the companion")
-    x.add_argument("package", nargs="+")
-    x = sub.add_parser("load", parents=[common], help="put a signed package on a repeater that is on USB here")
+    x = sub.add_parser("load", parents=[common], help="put a package on a repeater that is on USB here")
     x.add_argument("package")
     return p
 
@@ -909,12 +859,11 @@ def arguments():
 def run(a, p):
     if a.command == "load":
         package = Path(a.package).read_bytes()
-        if not Shelf([a.package]).packages[0].signer:
-            raise Failure(f"{a.package} is not signed yet: meshfw.py sign {a.package}")
+        Shelf([a.package])  # is it one?
         if not a.companion:
             p.error("load needs -c PORT, the USB port of the repeater")
         reply = load(Console(a.companion), package)
-        if "loaded " not in reply:
+        if ": loaded, " not in reply:
             raise Failure(f"NOT loaded: {reply}")
         print(f"\n{reply}")
         return True
@@ -933,10 +882,6 @@ def run(a, p):
     program = Program(Companion(connect(a.companion, say), say), a.yes, os.environ.get("MESHFW_PASSWORD"), say)
     if a.command == "list":
         program.list()
-    elif a.command == "sign":
-        for f in a.package:
-            Path(f).write_bytes(program.signed(Shelf([f]).packages[0]).blob())
-            say(f"{f}: signed by {program.co.name}")
     elif a.command == "status":
         program.status(program.pick(a.repeater))
     elif a.command == "cmd":

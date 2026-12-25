@@ -5,7 +5,7 @@
  *   run <ms>            "rx <hex>" for every frame that the companion hears
  *   send <route hex> <frame hex>     route: path_len byte and hashes
  *   cli <node> <command>             the reply
- *   package             the package 1.19.0 to 1.19.1, signed with a test key
+ *   package             the package 1.19.0 to 1.19.1
  *   image <node>        version it runs, and whether it is on trial */
 #include "world.h"
 
@@ -44,7 +44,7 @@ int main(int c, char **v)
 	int nodes = atoi(v[2]), relays = atoi(v[3]), at[MAXN] = {V1190, V1190, V1190, V1190, V1190, V1190};
 
 	seed(1);
-	world_no_keys = true;
+	plain_cli = true;
 	world_images(v[1]);
 	make_pkg(&p, V1190, V1191, "../../data/1.19.0-1.19.1.mdz", VER(1, 19, 1), 0, 0, product);
 	world_init(&w, nodes, at);

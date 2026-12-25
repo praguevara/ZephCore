@@ -1,19 +1,15 @@
 /* SPDX-License-Identifier: MIT
  * pkgtool - host half of release.py, built from the code that runs on the node (lib/meshfw), so a package
- * is made and checked with the node's own parser, tags, signature check and patch decoder.
+ * is made and checked with the node's own parser, tags and patch decoder.
  *
- *   pkgtool body  <product> <old.bin> <new.bin> <patch> <x.y.z> <floor x.y.z> <out.msg> <out.pages>
- *   pkgtool wrap  <in.msg> <in.pages> <patch> <pub.raw> <sig.raw> <out.pkg>
- *   pkgtool check <pkg> <product> <old.bin> <new.bin> <pub.raw>
- *
- * out.msg is exactly what has to be signed. No private key ever reaches this program. */
+ *   pkgtool make  <product> <old.bin> <new.bin> <patch> <x.y.z> <floor x.y.z> <settings> <out.pkg>
+ *   pkgtool check <pkg> <product> <old.bin> <new.bin>
+ */
 #include "mdz.h"
 #include "zota.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define DOMAIN 16	/* bytes of the domain string in front of the signed body */
 
 static void __attribute__((noreturn)) die(const char *what) { fprintf(stderr, "pkgtool: %s\n", what); exit(1); }
 
@@ -28,15 +24,6 @@ static uint8_t *slurp(const char *f, uint32_t *n)
 	*n = (uint32_t)fread(b, 1, ZOTA_IMAGE_MAX + 1, h);
 	fclose(h);
 	return b;
-}
-
-static void dump(const char *f, const uint8_t *b, size_t n)
-{
-	FILE *h = fopen(f, "wb");
-
-	if (!h || fwrite(b, 1, n, h) != n || fclose(h)) {
-		die(f);
-	}
 }
 
 static void sha(const uint8_t *b, size_t n, uint8_t out[32])
@@ -62,14 +49,15 @@ static uint32_t version(const char *s)
 
 static uint32_t count(uint32_t n, uint32_t unit) { return (n + unit - 1) / unit; }
 
-/* Tag pages of every level, highest first, then the inline tags in the manifest. */
-static int cmd_body(char **v)
+/* Length, manifest, tag pages of every level, highest first, patch. The tags of the highest level are in the manifest. */
+static int cmd_make(char **v)
 {
-	static uint8_t w[DOMAIN + ZOTA_MANIFEST_MAX] = "ZephCore-OTA-v1";
+	uint8_t raw[1 + ZOTA_MANIFEST_MAX];
+	FILE *f;
 	struct zota_manifest m = {0};
 	struct zota_geom g;
-	uint8_t h[32], *level[3], *pages;
-	uint32_t len[3], n, total = 0;
+	uint8_t h[32], *level[3];
+	uint32_t len[3], n;
 	uint8_t *b;
 
 	sha((const uint8_t *)v[0], strlen(v[0]), h);
@@ -84,6 +72,7 @@ static int cmd_body(char **v)
 	m.patch_size = len[0];
 	m.version = version(v[4]);
 	m.floor = version(v[5]);
+	m.settings = (uint8_t)atoi(v[6]);
 	if (len[0] < 3 || memcmp(level[0], "MZ", 2)) {
 		die("not a patch");
 	}
@@ -111,50 +100,23 @@ static int cmd_body(char **v)
 		}
 		level[l + 1] = up;
 		len[l + 1] = cnt * ZOTA_TAG;
-		total += len[l + 1];
 	}
-	pages = malloc(total + 1);
-	if (!pages) {
-		die("memory");
-	}
-	for (uint32_t l = g.depth, at = 0; l > 0; at += len[l], l--) {
-		memcpy(pages + at, level[l], len[l]);
-	}
-	n = (uint32_t)zota_encode_body(&m, w + DOMAIN);
+	n = (uint32_t)zota_encode(&m, raw + 1);
 	if (!n) {
 		die("inconsistent manifest");
 	}
-	dump(v[6], w, DOMAIN + n);
-	dump(v[7], pages, total);
-	return 0;
-}
-
-static int cmd_wrap(char **v)
-{
-	uint8_t raw[ZOTA_MANIFEST_MAX], *msg, *pages, *patch, *pub, *sig, len;
-	uint32_t n, np, nt, k;
-	FILE *h;
-
-	msg = slurp(v[0], &n);
-	pages = slurp(v[1], &np);
-	patch = slurp(v[2], &nt);
-	pub = slurp(v[3], &k);
-	if (k != 32 || n <= DOMAIN || n - DOMAIN > ZOTA_MANIFEST_MAX - ZOTA_TRAILER) {
-		die("bad key or message");
+	raw[0] = (uint8_t)n;
+	f = fopen(v[7], "wb");
+	if (!f || fwrite(raw, 1, 1 + n, f) != 1 + n) {
+		die(v[7]);
 	}
-	sig = slurp(v[4], &k);
-	n -= DOMAIN;
-	if (k != 64 || !zota_sig_ok(sig, pub, msg + DOMAIN, n)) {
-		die("the signature does not match the message and the key");
+	for (int l = g.depth; l >= 0; l--) {
+		if (fwrite(level[l], 1, len[l], f) != len[l]) {
+			die(v[7]);
+		}
 	}
-	memcpy(raw, msg + DOMAIN, n);
-	memcpy(raw + n, pub, 2);
-	memcpy(raw + n + 2, sig, 64);
-	len = (uint8_t)(n + ZOTA_TRAILER);
-	h = fopen(v[5], "wb");
-	if (!h || fwrite(&len, 1, 1, h) != 1 || fwrite(raw, 1, len, h) != len || fwrite(pages, 1, np, h) != np ||
-	    fwrite(patch, 1, nt, h) != nt || fclose(h)) {
-		die(v[5]);
+	if (fclose(f)) {
+		die(v[7]);
 	}
 	return 0;
 }
@@ -194,22 +156,21 @@ static int wr_new(void *c, uint32_t off, const void *b, uint32_t n)
 	return 0;
 }
 
-/* What a node does with it: parse, identify, check the signature, take piece by piece, rebuild, hash. */
+/* What a node does with it: parse, identify, take piece by piece, rebuild, hash. */
 static int cmd_check(char **v)
 {
 	static struct mdz_state state;
 	struct zota_manifest m;
 	struct zota_geom g;
 	struct mem s = {0};
-	uint32_t n, nnew, k, at;
-	uint8_t h[32], *p = slurp(v[0], &n), *new, *pub, *have;
+	uint32_t n, nnew, at;
+	uint8_t h[32], *p = slurp(v[0], &n), *new, *have;
 
 	if (n < 1 || p[0] > n - 1 || zota_parse(p + 1, p[0], &m) || zota_geometry(m.patch_size, &g)) {
 		die("not a package");
 	}
 	s.old = slurp(v[2], &s.nold);
 	new = slurp(v[3], &nnew);
-	pub = slurp(v[4], &k);
 	sha((const uint8_t *)v[1], strlen(v[1]), h);
 	if (memcmp(h, m.product, 4)) {
 		die("made for another product");
@@ -217,9 +178,6 @@ static int cmd_check(char **v)
 	sha(s.old, s.nold, h);
 	if (memcmp(h, m.from, 4)) {
 		die("made for another old image");
-	}
-	if (k != 32 || !zota_sig_ok(m.sig, pub, p + 1, p[0] - ZOTA_TRAILER)) {
-		die("signature wrong");
 	}
 	const uint32_t len[3] = {m.patch_size, g.pages ? g.chunks * ZOTA_TAG : 0, g.tops ? g.pages * ZOTA_TAG : 0};
 	const struct zota_io io = {get, put, &s};
@@ -297,13 +255,10 @@ static int cmd_check(char **v)
 
 int main(int c, char **v)
 {
-	if (c == 10 && !strcmp(v[1], "body")) {
-		return cmd_body(v + 2);
+	if (c == 10 && !strcmp(v[1], "make")) {
+		return cmd_make(v + 2);
 	}
-	if (c == 8 && !strcmp(v[1], "wrap")) {
-		return cmd_wrap(v + 2);
-	}
-	if (c == 7 && !strcmp(v[1], "check")) {
+	if (c == 6 && !strcmp(v[1], "check")) {
 		return cmd_check(v + 2);
 	}
 	fprintf(stderr, "usage: see the head of pkgtool.c\n");

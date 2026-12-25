@@ -1,25 +1,22 @@
 /* SPDX-License-Identifier: MIT */
 #include "world.h"
-#include "monocypher.h"
-#include "monocypher-ed25519.h"
 #include <math.h>
 #include <stdarg.h>
 
 struct image img[NIMG];
-uint8_t test_pub[2][32], test_sec[2][64], other_pub[32], other_sec[64];
 char fail_msg[400];
 int failures;
 bool verbose;
 unsigned cuts_in[C_NONE + 1];
 const char *product = "SenseCAP Solar";
-bool world_no_keys;
-static const uint8_t no_pub[2][32];
+bool plain_cli;
+static struct { uint32_t ver; uint8_t fp[ZOTA_ID]; } orders[16];
 static uint64_t rs = 1;
 static struct world *W;
 static struct node *cur;		/* the node whose code runs now */
 static jmp_buf cut_jmp;
 static bool in_loader, in_nested, in_work;
-static const struct zc_geo G = {BASE, SLOTP};
+static const struct zc_geo G = {BASE, SLOTP, BASE + (3 + SLOTP) * PAGE};
 
 static uint64_t rnd64(void)
 {
@@ -81,25 +78,42 @@ void world_images(const char *dir)
 {
 	static const char *const name[] = {"1.18.3.bin", "1.19.0.bin", "1.19.1.bin"};
 	static const uint32_t ver[] = {VER(1, 18, 3), VER(1, 19, 0), VER(1, 19, 1)};
-	uint8_t s[32];
 
 	idir = dir;
 	for (int i = 0; i < NIMG; i++) {
 		img[i].d = slurp(dir, name[i], &img[i].len);
 		img[i].ver = ver[i];
+		img[i].settings = 1;
 		sha(img[i].d, img[i].len, img[i].sha);
-	}
-	for (int i = 0; i < 3; i++) {
-		memset(s, 0x11 * (i + 1), 32);
-		crypto_ed25519_key_pair(i < 2 ? test_sec[i] : other_sec, i < 2 ? test_pub[i] : other_pub, s);
 	}
 }
 
-void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, uint32_t floor, int key, const char *prod)
+void pkg_id(struct pkg *p)
+{
+	uint8_t h[32];
+
+	sha(p->m, p->mlen, h);
+	memcpy(&p->id, h, 4);
+	memcpy(p->fp, h, sizeof(p->fp));
+}
+
+void order_means(const struct pkg *p)
+{
+	uint32_t ver, i = 0;
+
+	memcpy(&ver, p->m + 49, 4);
+	while (orders[i].ver && orders[i].ver != ver) {
+		i++;
+	}
+	orders[i].ver = ver;
+	memcpy(orders[i].fp, p->fp, ZOTA_ID);
+}
+
+void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, uint32_t floor, uint8_t flags, const char *prod)
 {
 	struct zota_manifest m = {0};
 	struct zota_geom g;
-	uint8_t h[32], msg[16 + ZOTA_MANIFEST_MAX] = "ZephCore-OTA-v1", *lvl[3];
+	uint8_t h[32], *lvl[3];
 	uint32_t n, len[3];
 	uint8_t *d = slurp(idir, patch, &n);
 	size_t b;
@@ -113,6 +127,8 @@ void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, 
 	m.version = ver;
 	m.floor = floor;
 	m.codec = d[2];
+	m.flags = flags;
+	m.settings = img[to].settings;
 	zota_geometry(n, &g);
 	m.n_inline = g.n_inline;
 	lvl[0] = d;
@@ -135,17 +151,14 @@ void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, 
 		len[l + 1] = c * ZOTA_TAG;
 	}
 	p->m = p->f + 1;
-	b = zota_encode_body(&m, p->m);
+	b = zota_encode(&m, p->m);
 	if (!b) {
 		fprintf(stderr, "make_pkg\n");
 		exit(2);
 	}
-	sha(p->m, b, h);
-	memcpy(&p->id, h, 4);
-	memcpy(msg + 16, p->m, b);
-	memcpy(p->m + b, key < 2 ? test_pub[key] : other_pub, 2);
-	crypto_ed25519_sign(p->m + b + 2, key < 2 ? test_sec[key] : other_sec, msg, 16 + b);
-	p->mlen = (uint32_t)b + ZOTA_TRAILER;
+	p->mlen = (uint32_t)b;
+	pkg_id(p);
+	order_means(p);
 	p->f[0] = (uint8_t)p->mlen;
 	p->len = 1 + p->mlen;
 	for (int l = g.depth; l >= 0; l--) {
@@ -559,7 +572,7 @@ static int p_arm(void *c, uint32_t len, const uint8_t s[32])
 	uint32_t nn = (len + PAGE - 1) / PAGE, no = (img[n->img].len + PAGE - 1) / PAGE;
 
 	if (k < 0 || memcmp(img[k].sha, s, 32) || img[k].len != len) {
-		bad(W, "F4: armed something that is not a signed image");
+		bad(W, "F4: armed something that is not a known image");
 	}
 	if (!n->has_saved || memcmp(n->saved, n->id, 32)) {
 		bad(W, "P2-6: armed without saving the identity");
@@ -591,10 +604,11 @@ static int p_go_back(void *c)
 	return zc_state(&G) == ZC_ST_TRIAL ? zc_abandon(&G) : zc_back(&G);
 }
 static void p_reset(void *c, uint32_t ms) { ((struct node *)c)->reset_at = W->now + ms; }
-static int p_save(void *c)
+static int p_save(void *c, uint8_t next)
 {
 	struct node *n = c;
 
+	n->next_settings = next;
 	memcpy(n->saved, n->id, 32);
 	n->has_saved = true;
 	return 0;
@@ -681,7 +695,7 @@ static void boot(struct node *n)
 	n->img = which(n, SLOT_A(&G));
 	if (n->img < 0) {
 		n->img = 0;
-		bad(W, "node %d boots something that is not a complete signed image", n->i);
+		bad(W, "node %d boots something that is not a complete known image", n->i);
 		return;
 	}
 	for (uint32_t p = 3; p < 3 + (img[n->img].len + PAGE - 1) / PAGE; p++) {
@@ -724,7 +738,7 @@ static void start_app(struct node *n)
 	}
 	n->m = (struct meshfw *)n->mem;
 	p.ctx = n;
-	if (meshfw_init(n->m, &p, product, img[n->img].ver, (const uint8_t (*)[32])(world_no_keys ? no_pub : test_pub), 2, W->now - n->boot_t)) {
+	if (meshfw_init(n->m, &p, product, img[n->img].ver, img[n->img].settings, W->now - n->boot_t)) {
 		bad(W, "node %d: init failed", n->i);
 	}
 	if (b == CRASH) {
@@ -1223,7 +1237,7 @@ void world_run(struct world *w, uint64_t until)
 }
 
 static const char *const STATES[] = {"off", "restarting", "going back", "trial", "installing", "paused", "loading", "asking",
-				     "getting", "ready", "building", "holding", "idle", "listening"};
+				     "getting", "ready", "building", "holding", "idle"};
 bool is(const char *r, const char *state)
 {
 	size_t n = strlen(state);
@@ -1251,6 +1265,39 @@ bool cli_ok(struct world *w, const char *r)
 	return true;
 }
 
+/* "fw get 1.19.1" or "fw update 1.19.1", with or without more words: puts the fingerprint behind the version */
+static void add_order(char *line, size_t cap)
+{
+	unsigned a, b, c, r = 0;
+	int at = 0, n = 0;
+	uint32_t ver, k = 0;
+	char rest[1024], word[8];
+	uint8_t none[ZOTA_ID] = {0xEE};
+
+	if (sscanf(line, "fw %7s %n", word, &at) != 1 || (strcmp(word, "get") && strcmp(word, "update")) ||
+	    sscanf(line + at, "%3u.%3u.%3u%n", &a, &b, &c, &n) != 3) {
+		return;
+	}
+	at += n;
+	n = 0;
+	if (line[at] == '-' && sscanf(line + at, "-%3u%n", &r, &n) == 1) {
+		at += n;
+	}
+	if (line[at] && line[at] != ' ') {
+		return;
+	}
+	ver = a << 24 | b << 16 | c << 8 | r;
+	while (orders[k].ver && orders[k].ver != ver) {
+		k++;
+	}
+	snprintf(rest, sizeof(rest), "%s", line + at);
+	at += snprintf(line + at, cap - (size_t)at, " ");
+	for (int i = 0; i < (int)ZOTA_ID; i++) {
+		at += snprintf(line + at, cap - (size_t)at, "%02x", orders[k].ver ? orders[k].fp[i] : none[i]);
+	}
+	snprintf(line + at, cap - (size_t)at, "%s", rest);
+}
+
 const char *cli(struct world *w, int i, bool usb, const char *fmt, ...)
 {
 	static char out[4][MESHFW_REPLY + 1], line[1024], *heap;
@@ -1269,6 +1316,9 @@ const char *cli(struct world *w, int i, bool usb, const char *fmt, ...)
 	free(heap);
 	heap = malloc(MESHFW_REPLY);
 	memset(heap, 0x7f, MESHFW_REPLY);
+	if (!plain_cli) {
+		add_order(line, sizeof(line));
+	}
 	if (!GUARD(n)) {
 		lost_power(n);
 		return "";
@@ -1300,7 +1350,7 @@ bool load_usb(struct world *w, int i, const struct pkg *p)
 			sprintf(hex + 2 * j, "%02x", p->f[at + j]);
 		}
 		r = cli(w, i, true, "fw load %u %s", at, hex);
-		if (strstr(r, "loaded ")) {
+		if (strstr(r, ": loaded, ")) {
 			return true;
 		}
 		if (!*r || strstr(r, "not now")) {
@@ -1321,7 +1371,7 @@ bool load_usb(struct world *w, int i, const struct pkg *p)
 	return false;
 }
 
-/* after a run: signed complete image, identity kept */
+/* after a run: a complete known image, identity kept */
 void world_check(struct world *w)
 {
 	W = w;
@@ -1335,7 +1385,7 @@ void world_check(struct world *w)
 		cur = n;
 		k = which(n, SLOT_A(&G));
 		if (k < 0) {
-			bad(w, "node %d ends without a complete signed image", i);
+			bad(w, "node %d ends without a complete known image", i);
 		} else if (k < n->start_img) {
 			bad(w, "node %d ends below its first release", i);
 		} else if (n->beh[k] != IDLOSS && n->on && n->m && memcmp(n->id, n->orig, 32)) {

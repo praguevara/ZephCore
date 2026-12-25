@@ -31,7 +31,7 @@ int main(int c, char **v)
 				uint32_t l = B.len - at < 64 ? B.len - at : 64;
 				for (uint32_t j = 0; j < l; j++) sprintf(hex + 2 * j, "%02x", B.f[at + j]);
 				r = cli(&w, 0, true, "fw load %u %s", at, hex);
-				if (strstr(r, "loaded ")) { at = B.len; loads++; r = cli(&w, 0, true, "fw get 1.19.1"); if (round < 2) printf("  get: %s\n", r); }
+				if (strstr(r, ": loaded, ")) { at = B.len; loads++; r = cli(&w, 0, true, "fw get 1.19.1"); if (round < 2) printf("  get: %s\n", r); }
 				else if ((q = strstr(r, ": at "))) { uint32_t nx = (uint32_t)atoi(q + 5); if (nx == at) usleep(50); at = nx; }
 				else { usleep(100); at = 0; }
 			} else {

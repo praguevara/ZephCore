@@ -1,6 +1,6 @@
-# ADR 0022 — Signed firmware patches over LoRa, with a loader that can go back
+# ADR 0022 — Firmware patches over LoRa, with a loader that can go back
 
-Status: accepted for this fork (2026-12-24).
+Status: accepted for this fork (2026-12-24). D4 replaced, D13 and D14 added 2026-12-25.
 
 ## Context
 
@@ -22,17 +22,17 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
   the images are byte-identical.
 - **D2.** The application area is divided (`meshfw.overlay`): a 4 KB loader (`zcboot`), two job pages, slot A (every image is
   linked and runs there), slot B (staged or previous image from the bottom, the package from the top), two pages of records, one
-  page of copies. NVS, LittleFS and the bootloader keep their addresses, so identity and settings survive enrolling, updating,
+  page of copies (with an external flash: D13). NVS, LittleFS and the bootloader keep their addresses, so identity and settings survive enrolling, updating,
   going back and returning to stock.
 - **D3.** The first install is one contiguous seed image by USB or Bluetooth. It covers the job pages, so any such install cancels
   a pending update.
-- **D4.** A package is signed (Ed25519; either of two release keys may sign). A piece is stored only if its tag, which the signature covers,
-  matches. Published builds hold no key and published packages no signature: the owner's companion signs, and `meshfw.py` puts its
-  public key on the node, as admin. So nobody but the owner decides what a node installs, and no key lies in the CI. Public
-  TEST keys are a build option; `ver` then says `+testkeys`.
-- **D5.** Nothing installs without the owner's order: `fw update`, or `fw get` and `fw install`. An admin may also replace the release
-  keys over the mesh, because an admin can already erase the node or take its identity. `set fw.lock usb` makes all of this
-  impossible remotely.
+- **D4.** The order names the package: `fw update <version> <fingerprint>`, 128 bits of SHA-256 over the manifest, in an encrypted admin command. The
+  manifest holds the tags of all pieces and the hash of the image, so nothing else is stored, let alone installed. There are no signatures. The first
+  version had them (Ed25519, two key slots), but any admin could set the keys over the mesh, so they were a second permission that protected
+  nothing the first one did not. What was given up: a node cannot take a release on its own because a publisher signed it. Nobody wanted that (D5).
+  A finder of a second manifest with the same fingerprint would need 2^128 tries.
+- **D5.** Nothing installs without the owner's order: `fw update`, or `fw get` and `fw install`. An admin can already erase the node or take its
+  identity. `set fw.lock usb` takes orders over the cable only. The admin password is the only protection, so `meshfw.py` warns if it is the default one.
 - **D6.** A new image is on trial for at least 24 h and is kept only if it hears packets, gets an answer to a zero-hop discover, sees a
   TRACE through a neighbour return, and hears a flood it forwarded being forwarded on. Undecided after 72 h, it goes back. Three
   starts without a verdict also go back. During a trial storage is never formatted, no identity is generated, and commands that
@@ -42,7 +42,7 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
 - **D8.** Frames are `RAW_CUSTOM`, zero-hop or direct-routed, queued at the lowest priority the queue still sends (254) on the
   sending node. Stock repeaters on a path forward them like any direct packet, at their highest priority. A holder is another
   enrolled repeater, or a PC behind a stock companion (`tools/meshfw/meshfw.py`).
-- **D9.** A node of the same build also stores pieces that still have hops to go: `Mesh::onRawDataHeard()` runs before the routing
+- **D9.** A node that has the same order also takes pieces that still have hops to go: `Mesh::onRawDataHeard()` runs before the routing
   branch and only looks. A host test pins that forwarding and the duplicate table are the same with and without it.
 - **D10.** All other chips use MCUboot instead of `zcboot` (`boards/common/meshfw_mcuboot.conf`), built as *swap using move*: the *overwrite
   only* mode of the normal ESP32 builds has no way back. The bootloader has to be flashed once by cable; the application looks for a line of
@@ -54,13 +54,21 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
 - **D12.** Espressif chips use a second patch format (`mdz2`, codec 2 in the manifest). It follows Xtensa and RISC-V addresses, and predicts new
   code from the old code around the same place, which it reads again for each instruction. That costs minutes of CPU time at the lowest
   thread priority instead of RAM, and cuts air time to a third: 1.19.0 to 1.19.1 is 18.7 KB on the Heltec V4.3 instead of 51.5 KB.
-- **D11.** The fork follows upstream by itself: a daily workflow merges a new release, tests, builds and publishes (docs/MESHFW.md).
+- **D13.** On nRF52840 boards with a QSPI flash of 2 MB, slot B and the package can go there (`meshfw_ext.conf`; the P1 of the releases has it). ZephCore grew by 19 KB in
+  the eleven weeks before 1.19.1, and with both images in the internal flash the fullest boards have 12 to 16 KB left. Slot A is now 652 KB. The loader talks to the chip as
+  plain one-lane SPI by hand: that needs no peripheral, no quad settings and no errata, and could be tested down to the pin. It grew from 1.5 to 2.3 KB. A chip that dies: the node runs
+  on, refuses updates and says why, and in a trial it stays with the new image, because the loader checks the old one before it goes back. Only in the
+  half minute of a swap itself does the node need the chip; if it dies there, Bluetooth or the cable is left. Loader and layout cannot change over the air, so this had to come before the first installs.
+- **D14.** Every build has a number for how it stores its settings (`CONFIG_ZEPHCORE_MESHFW_SETTINGS`), and the manifest carries it. ZephCore's settings are named
+  values and written with older releases in mind, so it should rarely change. When it does, the older image gets the copy of `prefs.json` from before the update, once: by itself after a
+  trial, with `fw back force` later. ACL, regions and other files are not covered.
+- **D11.** The fork follows upstream by itself: a daily workflow merges a new release, tests, builds and publishes (docs/MESHFW.md). Only boards that somebody can try: the P1 and the V4.3.
 
 ## Consequences
 
 - About 34 KB of flash and 32 KB of RAM. A node's slot B holds 80 pages of image and package together. Boards whose image is
   large have little or no room for a package; `meshfw.conf` therefore leaves the display code out.
-- The swap takes the node off the air for about 18 s, a revert 9 s (flash times at datasheet maxima).
+- The swap takes the node off the air for about 18 s, a revert 9 s (flash times at datasheet maxima); with the external flash about 30 s (estimated from instruction counts and datasheets).
 - Private key and preferences exist a second time in internal flash (keep page), as unprotected as the first copy. `erase` wipes both.
 - A bootloader that stores a real CRC of the application would refuse a changed slot A. The node checks this (0xFF000) and then refuses updates.
 - LittleFS no longer formats itself at mount in these builds; the application decides, and never does so in a trial. Its on-disk
@@ -70,6 +78,7 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
 - With MCUboot a power cut in the moment between the end of the swap and the first start also uses up the one start: the node
   returns to the old release and says so.
 - Nothing of this has run on hardware or on a radio. The loader, the core and the flash part of the adapter ran as ARM code in an
-  emulator; the Zephyr glue has only been compiled. For the other chips the core, the adapter's flash part and the real MCUboot ran together on a PC, with
+  emulator; the Zephyr glue has only been compiled. For the P1 the whole node ran on a PC with its real builds, the loader against a model of the flash chip that sees
+  every edge of every pin, with thousands of power cuts (`tests/meshfw/ext`), and the loader binary on an emulated Cortex-M4. For the other chips the core, the adapter's flash part and the real MCUboot ran together on a PC, with
   real builds and power cuts (`tests/meshfw/mcuboot`).
-- There is no record that withdraws a release or retires a lost key over the air. Each node needs `fw back`, or a new key by an admin.
+- There is no record that withdraws a release over the air. Each node needs `fw back`.

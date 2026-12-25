@@ -61,6 +61,16 @@ static void ext_flash_init(void)
 }
 #endif
 
+bool zephcore_fs_ext_power_up(void)
+{
+#if PARTITION_EXISTS(qspi_storage_partition)
+	ext_flash_init();
+	return device_is_ready(PARTITION_DEVICE(qspi_storage_partition));
+#else
+	return false;
+#endif
+}
+
 void zephcore_fs_ext_power_down(void)
 {
 #if PARTITION_EXISTS(qspi_storage_partition)

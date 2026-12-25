@@ -844,6 +844,7 @@ int server_main(const ServerRole &role)
 	if (restored || !meshfw_prefs_readable()) {
 		if (meshfw_restore_prefs(*role.prefs)) {
 			data_store.savePrefs(*role.prefs);
+			meshfw_prefs_restored();
 		} else {
 			LOG_WRN("no copy of the preferences: defaults");
 		}

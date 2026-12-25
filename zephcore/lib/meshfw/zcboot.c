@@ -18,6 +18,15 @@ uint32_t zc_crc(uint32_t a, uint32_t pages)
 }
 #endif
 
+#ifndef ZC_COPY_EXTERN
+void fl_cp(uint32_t d, uint32_t s)
+{
+	for (uint32_t i = 0; i < PAGE; i += 4) {
+		fl_wr(d + i, fl_rd(s + i));
+	}
+}
+#endif
+
 static uint32_t hdr_check(const uint32_t *h)
 {
 	uint32_t c = 0x5AFEB007u;
@@ -91,9 +100,7 @@ static int page_copy(uint32_t d, uint32_t s, int force)
 	}
 	for (int t = 0; t < 3; t++) {
 		fl_er(d);
-		for (uint32_t i = 0; i < PAGE; i += 4) {
-			fl_wr(d + i, fl_rd(s + i));
-		}
+		fl_cp(d, s);
 		if (page_equal(d, s)) {
 			return 0;
 		}
@@ -197,6 +204,11 @@ int zc_run(const struct zc_geo *g)
 		return ZC_TRIAL;
 	}
 	if (l.k <= rev) {
+		/* B may be in a chip that died: then stay with the image that works, and look again at the
+		 * next start. */
+		if (zc_crc(B, no) != h[H_CRCOLD] && zc_crc(A, nn) == h[H_CRCNEW]) {
+			return ZC_BOOT;
+		}
 		log_put(&l, rev + 1);
 	}
 	for (int force = 1; l.k < end; force = 0) {
@@ -272,13 +284,13 @@ uint32_t zc_previous(const struct zc_geo *g)
 	return p && !flag_get(p, F_DONE) ? h[H_OLD] : 0;
 }
 
-/* Uses up the remaining trial boots. */
+/* Uses up the remaining trial boots, if the previous image is there. */
 int zc_abandon(const struct zc_geo *g)
 {
 	uint32_t h[H_WORDS], p = job_find(g, h);
 	struct log l;
 
-	if (zc_state(g) != ZC_ST_TRIAL) {
+	if (zc_state(g) != ZC_ST_TRIAL || zc_crc(SLOT_B(g), h[H_OLD]) != h[H_CRCOLD]) {
 		return -1;
 	}
 	log_open(&l, p);

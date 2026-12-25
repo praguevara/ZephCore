@@ -17,7 +17,7 @@ static enum load_step load_length(struct meshfw *m, uint8_t len)
 	}
 	m->raw_len = len;
 	m->load_off = 1;
-	if (len > ZOTA_MANIFEST_MAX || len < ZOTA_FIXED + ZOTA_TAG + ZOTA_TRAILER) {
+	if (len > ZOTA_MANIFEST_MAX || len < ZOTA_FIXED + ZOTA_TAG) {
 		return LOAD_BAD;
 	}
 	m->offer_at = 0;
@@ -33,7 +33,6 @@ static enum load_step load_manifest(struct meshfw *m, char *r)
 	zota_err e = zota_parse(m->load_buf, len, &n);
 
 	e = e ? e : mfw_package_fits(m, &n);
-	e = e ? e : mfw_package_signed(m, m->load_buf, len);
 	mfw_package_load(m);
 	if (e) {
 		m->loading = 0;
@@ -69,10 +68,12 @@ static enum load_step load_piece(struct meshfw *m, uint32_t len, char *r)
 	if (++m->load_place < m->pieces) {
 		return LOAD_MORE;
 	}
+	char id[2 * ZOTA_ID + 1];
+
 	m->loading = 0;
-	mfw_reply(m, r, "loaded %s, %u pieces, for %s. Next: fw get %s on the target",
-		  mfw_ver_text(m->manifest.version), m->pieces,
-		  mfw_for_this_build(m) ? "this build" : "another build", mfw_ver_text(m->manifest.version));
+	mfw_reply(m, r, "loaded, %u pieces, for %s. Next, on the target: fw update %s %s", m->pieces,
+		  mfw_for_this_build(m) ? "this build" : "another build", mfw_ver_text(m->manifest.version),
+		  mfw_hex(id, m->id, ZOTA_ID));
 	return LOAD_REPLIED;
 }
 

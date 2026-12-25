@@ -106,7 +106,7 @@ int mdz_info(const struct mdz_io *io, uint32_t patch_len, struct mdz_info *info)
 /* Rebuild the new image. old_len and max_new_len are the caller's own limits: the patch is refused if
  * it was made for another length or would write past max_new_len.
  * The result is NOT authenticated: check the SHA-256 of the old image before, and of the new image after,
- * against a signed manifest. A valid patch on the wrong old image decodes to garbage without an error. */
+ * against the manifest. A valid patch on the wrong old image decodes to garbage without an error. */
 int mdz_apply(struct mdz_state *s, const struct mdz_io *io, uint32_t patch_len, uint32_t old_len,
 	      uint32_t max_new_len);
 

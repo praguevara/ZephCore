@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * A world of virtual nodes for the meshfw tests. Each node has its own flash (4 KB pages, word writes, 1 to 0 only, writes
  * and erases that lose power half-way, cells left marginal), the real loader (zcboot.c), and runs the real meshfw.c with the
- * real patch decoder and signatures. The radio is a shared channel with air time, half duplex, collisions and loss per link.
+ * real patch decoder. The radio is a shared channel with air time, half duplex, collisions and loss per link.
  * Stock repeaters forward direct-routed packets by path and drop what their 160-entry table has seen. */
 #ifndef WORLD_H
 #define WORLD_H
@@ -32,8 +32,8 @@ extern const char *product;		/* "SenseCAP Solar", a string that the real 1.18.x 
 
 enum { V1183, V1190, V1191, NIMG };
 #define VER(a, b, c) ((uint32_t)(a) << 24 | (b) << 16 | (c) << 8)
-struct image { uint32_t ver, len; uint8_t *d; uint8_t sha[32]; };
-struct pkg { uint8_t f[80000]; uint32_t len, mlen, n, tags; uint8_t *m; uint32_t patch, id; };
+struct image { uint32_t ver, len; uint8_t *d; uint8_t sha[32]; uint8_t settings; };
+struct pkg { uint8_t f[80000]; uint32_t len, mlen, n, tags; uint8_t *m; uint32_t patch, id; uint8_t fp[ZOTA_ID]; };
 
 enum cat { C_STORE, C_STATE, C_STAGE, C_JOB, C_SWAP, C_REVERT, C_NONE };
 enum beh { GOOD, NORELAY, DEAF, CRASH, HANG, IDLOSS };
@@ -54,6 +54,7 @@ struct node {
 	enum beh beh[NIMG];			/* how each release behaves on this node */
 	bool wdt;
 	uint8_t id[32], saved[32], orig[32];
+	uint8_t next_settings;			/* what save_critical() was told */
 	bool has_saved;
 	enum cat cut_cat;
 	long cut_n;
@@ -116,15 +117,18 @@ struct world {
 };
 
 extern struct image img[NIMG];
-extern uint8_t test_pub[2][32], test_sec[2][64], other_pub[32], other_sec[64];
 extern char fail_msg[400];
 extern int failures;
 extern bool verbose;
-extern bool world_no_keys;		/* nodes without a release key, as published builds are */
+extern bool plain_cli;			/* cli() sends lines as they are */
 extern unsigned cuts_in[C_NONE + 1];	/* power cuts by what was being written, all worlds */
 
 void world_images(const char *dir);
-void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, uint32_t floor, int key, const char *prod);
+/* flags: ZOTA_F_SECURITY makes another package out of the same patch */
+void make_pkg(struct pkg *p, int from, int to, const char *patch, uint32_t ver, uint32_t floor, uint8_t flags, const char *prod);
+void pkg_id(struct pkg *p);		/* after a change to the manifest */
+/* What cli() adds to "fw get 1.19.1" and "fw update 1.19.1": the fingerprint of p. make_pkg() does this for its package. */
+void order_means(const struct pkg *p);
 void seed(uint64_t s);
 double U(void);
 uint32_t R(uint32_t lo, uint32_t hi);	/* lo..hi-1 */

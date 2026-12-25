@@ -6,6 +6,8 @@
 #include <zephyr/dfu/mcuboot.h>
 #include <zephyr/storage/flash_map.h>
 
+#include "app.h"
+
 #define PAGE ((uint32_t)MESHFW_PAGE)
 
 /* Bytes in one write. 16 is the RRAM of the nRF54L: no erase needed, a write replaces what was there. */
@@ -27,5 +29,9 @@ extern unsigned failed;
 uint32_t rnd(uint32_t n);
 void check(bool ok, const char *what, unsigned run);
 bool run_mcuboot(unsigned run, unsigned cuts);
+#define run_loader run_mcuboot
+void flash_blank(void);
+static inline void idle(void) {}
+const struct app *app(int image);
 void lose_mcuboot(void);		/* a start that ends without power somewhere in the swap */
 #endif

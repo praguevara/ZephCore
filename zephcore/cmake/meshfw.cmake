@@ -21,6 +21,7 @@ target_sources(app PRIVATE
   ${_fw_adapter}/ZephyrMeshfw.cpp
 )
 target_include_directories(app PRIVATE ${_fw_core} ${_fw_adapter})
+set_property(SOURCE ${_fw_core}/zcboot.c APPEND PROPERTY COMPILE_DEFINITIONS ZC_COPY_EXTERN)
 
 # The core works in erase units of the flash, at least 4 KB.
 dt_chosen(_fw_chosen PROPERTY "zephyr,flash")
@@ -46,12 +47,41 @@ dt_reg_addr(_fw_base PATH ${_fw_loader_node})
 dt_nodelabel(_fw_slot_node NODELABEL meshfw_slot_a REQUIRED)
 dt_reg_size(_fw_slot_size PATH ${_fw_slot_node})
 math(EXPR _fw_pages "${_fw_slot_size} / 4096")
+
+# Slot B: behind slot A, or in the external flash, which the loader drives through the pins of the QSPI.
+dt_nodelabel(_fw_ext_store NODELABEL meshfw_store)
+if(_fw_ext_store)
+  dt_nodelabel(_fw_b_node NODELABEL meshfw_slot_b REQUIRED)
+  dt_reg_addr(_fw_b_offset PATH ${_fw_b_node})
+  math(EXPR _fw_b "0x12000000 + ${_fw_b_offset}" OUTPUT_FORMAT HEXADECIMAL)
+  set(_fw_ext_defs -DZC_EXT_BASE=0x12000000u)
+  dt_nodelabel(_fw_qspi_pins NODELABEL qspi_default REQUIRED)
+  dt_prop(_fw_psels PATH "${_fw_qspi_pins}/group1" PROPERTY psels)
+  set(_fw_functions 29 30 31 32 33 34) # NRF_FUN_QSPI_* of dt-bindings/pinctrl/nrf-pinctrl.h
+  set(_fw_names SCK CS IO0 IO1 IO2 IO3)
+  foreach(_fw_psel IN LISTS _fw_psels)
+    math(EXPR _fw_function "${_fw_psel} >> 24")
+    math(EXPR _fw_pin "${_fw_psel} & 0x1FF")
+    list(FIND _fw_functions ${_fw_function} _fw_i)
+    if(_fw_i GREATER -1)
+      list(GET _fw_names ${_fw_i} _fw_name)
+      list(APPEND _fw_ext_defs -DZC_EXT_${_fw_name}=${_fw_pin}u)
+    endif()
+  endforeach()
+  list(LENGTH _fw_ext_defs _fw_n)
+  if(NOT _fw_n EQUAL 7)
+    message(FATAL_ERROR "meshfw_ext: the six QSPI pins are not all in qspi_default/group1: ${_fw_ext_defs}")
+  endif()
+else()
+  math(EXPR _fw_b "${_fw_base} + 12288 + ${_fw_slot_size}" OUTPUT_FORMAT HEXADECIMAL)
+endif()
 set(_fw_out ${CMAKE_BINARY_DIR}/zephyr)
 add_custom_command(
   OUTPUT ${_fw_out}/meshfw-loader.elf ${_fw_out}/meshfw-loader.bin
   COMMAND ${CMAKE_C_COMPILER} -mcpu=cortex-m4 -mthumb -Os -Wall -Wextra -Werror -ffreestanding
     -ffunction-sections -fno-tree-loop-distribute-patterns -nostdlib
-    -DZC_LOADER_ONLY -DZC_BASE=${_fw_base}u -DZC_MAXP=${_fw_pages}u -I${_fw_core}
+    -DZC_LOADER_ONLY -DZC_COPY_EXTERN -DZC_BASE=${_fw_base}u -DZC_MAXP=${_fw_pages}u -DZC_SLOT_B=${_fw_b}u
+    ${_fw_ext_defs} -I${_fw_core}
     ${_fw_adapter}/loader/main_nrf.c ${_fw_core}/zcboot.c
     -Wl,--gc-sections,--defsym=ZC_BASE=${_fw_base} -T ${_fw_adapter}/loader/loader.ld
     -o ${_fw_out}/meshfw-loader.elf
@@ -63,7 +93,7 @@ add_custom_command(
 # ---- First-install images ----
 add_custom_target(meshfw_seed ALL
   COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/meshfw/mkseed.py
-    --loader ${_fw_out}/meshfw-loader.bin --app ${_fw_out}/zephyr.bin --base ${_fw_base}
+    --loader ${_fw_out}/meshfw-loader.bin --app ${_fw_out}/zephyr.bin --base ${_fw_base} --slot ${_fw_slot_size}
     --out ${_fw_out}/zephcore-seed --sd-req ${CONFIG_ZEPHCORE_SD_FWID}
   DEPENDS ${_fw_out}/meshfw-loader.bin
   COMMENT "Joining loader and application: zephcore-seed.uf2"

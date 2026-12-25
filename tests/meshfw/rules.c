@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * One test per rule of the design, by its name there. Frames are written out by hand from PROTOCOL.md, not with the core's code. */
 #include "world.h"
-#include "monocypher-ed25519.h"
 
 static struct world w;
-static struct pkg A, B, B2, BIG, FOREIGN;	/* 1.18.3 to 1.19.0; 1.19.0 to 1.19.1; ... */
+static struct pkg A, B, B2, BIG, FOREIGN;	/* 1.18.3 to 1.19.0; 1.19.0 to 1.19.1; ...; not the one ordered as 1.19.1 */
 static struct { int src; uint8_t f[200]; uint32_t n; uint64_t t; } heard[4000];
 static unsigned nheard;
 
@@ -368,16 +367,22 @@ static void F10_failed_release_is_not_served(void)
 
 static void F11_everything_is_checked_again_when_arming(void)
 {
+	static struct pkg p;
+
+	make_pkg(&p, V1190, V1191, "b.mdz", VER(1, 19, 2), 0, 0, product);
 	fresh(1, V1190);
 	ready(0, &B);
 	w.bg = 0.05;
 	IS(FW(0), "ready");
-	cli(&w, 0, true, "set fw.key1 %064d", 0);
-	cli(&w, 0, true, "set fw.key2 %064d", 0);	/* the signer is no longer trusted */
+	w.nd[0].preflight_bad = true;
+	HAS(cli(&w, 0, true, "fw install 1.19.1"), "refused");
+	w.nd[0].preflight_bad = false;
 	cli(&w, 0, true, "fw install 1.19.1");
+	RUN(10 * SEC);
+	w.nd[0].preflight_bad = true;
 	RUN(12 * MIN);
 	CHECK(w.nd[0].trials == 0);
-	HAS(FW(0), "ready: ");
+	HAS(FW(0), "loader or bootloader not fit");
 }
 
 static void F12_install_names_the_version(void)
@@ -405,7 +410,7 @@ static void unknown_patch_format(void)
 	CHECK(!load_usb(&w, 0, &x));
 }
 
-static void F18_bad_signature_drops_nothing(void)
+static void F18_only_the_package_that_was_ordered(void)
 {
 	uint8_t f[200];
 	uint32_t n;
@@ -415,29 +420,104 @@ static void F18_bad_signature_drops_nothing(void)
 	cli(&w, 0, true, "fw get 1.19.1");
 	hand_offer(0, &B, 77);
 	give(0, &B, 0, 20);
-	x = B2;
-	x.m = x.f + 1;
-	x.m[60] ^= 1;
-	n = offer(f, &x, 9);
-	deliver(&w, 0, f, n);
-	RUN(20 * SEC);
 	n = offer(f, &FOREIGN, 9);
 	deliver(&w, 0, f, n);
 	RUN(20 * SEC);
+	n = offer(f, &B2, 9);			/* a higher version that nobody ordered */
+	deliver(&w, 0, f, n);
+	RUN(20 * SEC);
 	CHECK(pieces(0) == 20);
-	/* and an unsigned one never starts anything */
+	/* and another one never starts anything */
 	fresh(1, V1190);
 	cli(&w, 0, true, "fw get 1.19.1");
 	hand_offer(0, &FOREIGN, 77);
 	IS(FW(0), "asking");
-	HAS(FW(0), "signer unknown");
+	HAS(FW(0), "had another fingerprint");
 	x = B;
 	x.m = x.f + 1;
 	x.m[x.mlen - 1] ^= 1;
-	RUN(10 * SEC);
 	hand_offer(0, &x, 77);
-	HAS(FW(0), "signature wrong");
+	HAS(FW(0), "had another fingerprint");
 	CHECK(count(0, 0xD3) == 0);
+	/* the whole fingerprint counts: one that differs in its last digit only */
+	plain_cli = true;
+	char line[100];
+	int at = sprintf(line, "fw get 1.19.1 ");
+
+	for (int i = 0; i < 16; i++) {
+		at += sprintf(line + at, "%02x", B.fp[i] ^ (i == 15));
+	}
+	HAS(cli(&w, 0, true, "%s", line), "asking: ");
+	hand_offer(0, &B, 77);
+	HAS(FW(0), "had another fingerprint");
+	line[at - 1] = 0;
+	HAS(cli(&w, 0, true, "%s", line), "use fw get");	/* cut short */
+	HAS(cli(&w, 0, true, "fw get 1.19.1"), "use fw get");	/* or missing */
+	HAS(cli(&w, 0, true, "fw update 1.19.1 via 12"), "use fw update");
+}
+
+/* The package at hand is another one of the same version: it does not pass for the one ordered. */
+static void a_loaded_package_needs_its_own_order(void)
+{
+	fresh(1, V1190);
+	CHECK(load_usb(&w, 0, &FOREIGN));
+	RUN(MIN);
+	HAS(cli(&w, 0, false, "fw update 1.19.1"), "fw drop first");
+	order_means(&FOREIGN);
+	IS(cli(&w, 0, false, "fw update 1.19.1"), "building");
+	RUN(3 * MIN);
+	evidence(0);
+	w.bg = 0.05;
+	RUN(45 * MIN);
+	IS(FW(0), "trial");
+}
+
+static void ids(void)
+{
+	char want_[80];
+	int at = 0;
+
+	fresh(1, V1190);
+	HAS(cli(&w, 0, false, "fw id"), "idle: board ");
+	at = sprintf(want_, "build %02x%02x%02x%02x", img[V1190].sha[0], img[V1190].sha[1], img[V1190].sha[2], img[V1190].sha[3]);
+	HAS(cli(&w, 0, false, "fw id"), want_);
+	CHECK(load_usb(&w, 0, &B));
+	at += sprintf(want_ + at, ", package 1.19.1 ");
+	for (int i = 0; i < 16; i++) {
+		at += sprintf(want_ + at, "%02x", B.fp[i]);
+	}
+	HAS(cli(&w, 0, false, "fw id"), want_);
+}
+
+/* 1.19.1 stores its settings in a way that 1.19.0 cannot read. */
+static void going_back_over_a_settings_change(void)
+{
+	static struct pkg p;
+
+	img[V1191].settings = 2;
+	make_pkg(&p, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 0, product);
+	fresh(2, V1190);
+	trial_on(0, &p);
+	CHECK(w.nd[0].next_settings == 2);
+	HAS(cli(&w, 0, true, "fw back"), "to 1.19.0");		/* in a trial: always */
+	RUN(3 * MIN);
+	CHECK(w.nd[0].img == V1190);
+	trial_on(0, &p);
+	cli(&w, 0, true, "fw keep 1.19.1");
+	RUN(HOUR);
+	reboot(0);
+	HAS(cli(&w, 0, true, "fw back"), "refused, 1.19.0 cannot read the settings of 1.19.1");
+	HAS(cli(&w, 0, true, "fw back now"), "use fw back");
+	HAS(cli(&w, 0, true, "fw back force"), "to 1.19.0");
+	CHECK(w.nd[0].next_settings == 1);
+	RUN(3 * MIN);
+	CHECK(w.nd[0].img == V1190);
+	HAS(cli(&w, 0, true, "fw back"), "to 1.19.1");		/* the newer one reads both */
+	CHECK(w.nd[0].next_settings == 2);
+	RUN(3 * MIN);
+	CHECK(w.nd[0].img == V1191);
+	HAS(cli(&w, 0, true, "fw back"), "refused, 1.19.0 cannot read");
+	img[V1191].settings = 1;
 }
 
 static void F19_every_piece_is_checked(void)
@@ -622,6 +702,15 @@ static void a_new_update_replaces_the_old(void)
 	give(0, &C, 0, C.n);
 	RUN(5 * MIN);
 	HAS(FW(0), "installing: 1.19.2");
+	fresh(1, V1190);			/* the same version, but another package */
+	order_means(&FOREIGN);
+	cli(&w, 0, false, "fw get 1.19.1");
+	hand_offer(0, &FOREIGN, 77);
+	give(0, &FOREIGN, 0, 20);
+	order_means(&B);
+	IS(cli(&w, 0, false, "fw get 1.19.1"), "asking");
+	hand_offer(0, &B, 77);
+	CHECK(pieces(0) == 0);
 	fresh(1, V1190);			/* in a trial: first decide about that one */
 	trial_on(0, &B);
 	HAS(cli(&w, 0, false, "fw update 1.19.2"), "refused until this is over");
@@ -654,10 +743,8 @@ static void P1_7_usb_lock(void)
 	IS(FW(0), "ready");
 	HAS(cli(&w, 0, false, "fw install 1.19.1"), "refused, fw.lock");
 	HAS(cli(&w, 0, false, "fw update 1.19.1"), "refused, fw.lock");
-	HAS(cli(&w, 0, false, "set fw.key1 default"), "refused, fw.lock");
 	HAS(cli(&w, 0, true, "set fw.lock off"), "lock off");
 	HAS(cli(&w, 0, false, "fw load 0 00"), "only over USB");
-	HAS(cli(&w, 0, false, "set fw.key1 default"), "key1 ");
 	HAS(cli(&w, 0, false, "fw install 1.19.1"), "installing: ");
 }
 
@@ -701,7 +788,7 @@ static void P2_1_back_survives_a_power_cut(void)
 		cli(&w, 0, true, "fw keep 1.19.1");
 		RUN(HOUR);
 		w.nd[0].cut_cat = k < 8 ? C_JOB : k < 16 ? C_STAGE : C_STATE;	/* the job page, the move by one page, the record */
-		w.nd[0].cut_n = k < 8 ? k : k < 16 ? (k - 8) * 8200 : 16 + (k - 16) * 3;
+		w.nd[0].cut_n = k < 8 ? k : k < 16 ? (k - 8) * 8200 : 32 + (k - 16) * 3;	/* after the first record */
 		cli(&w, 0, true, "fw back");
 		RUN(3 * HOUR);
 		CHECK(w.nd[0].cuts == 1 || k >= 16);
@@ -727,7 +814,6 @@ static void P2_4_routes(void)
 {
 	const uint8_t *f;
 	uint32_t n = 0;
-	uint8_t x[200];
 
 	fresh(1, V1190);
 	w.nd[0].duty = 100.0;
@@ -756,7 +842,8 @@ static void P2_4_routes(void)
 	HAS(cli(&w, 0, true, "fw get 1.19.0 via 01,02,03,04,05,06,07,08,09 force"), "use fw get");
 	HAS(cli(&w, 0, true, "fw get 1.19.0 via zz"), "use fw get");
 	cli(&w, 0, true, "fw get 1.19.0 via 01");
-	memcpy(x, BIG.m, BIG.mlen);
+	order_means(&BIG);
+	cli(&w, 0, true, "fw get 1.19.0 via 01");
 	hand_offer(0, &BIG, 77);
 	HAS(FW(0), "over 20 KB");
 	CHECK(count(0, 0xD3) == 0);
@@ -800,20 +887,17 @@ static void P2_5_too_big_is_refused_before_asking(void)
 	static struct pkg x;
 
 	fresh(1, V1183);
+	order_means(&BIG);
 	cli(&w, 0, true, "fw get 1.19.0");
-	x = BIG;
-	x.m = x.f + 1;
 	hand_offer(0, &BIG, 77);		/* 31 KB fits 17 pages */
 	IS(FW(0), "getting");
 	/* an image larger than the staging area */
 	fresh(1, V1183);
-	cli(&w, 0, true, "fw get 1.19.0");
 	make_pkg(&x, V1183, V1190, "a.mdz", VER(1, 19, 0), 0, 0, product);
-	x.m[45] = 5;				/* image_size, 24 bits: over 300 KB; then sign again */
-	uint8_t msg[300] = "ZephCore-OTA-v1";
-
-	memcpy(msg + 16, x.m, x.mlen - 66);
-	crypto_ed25519_sign(x.m + x.mlen - 64, test_sec[0], msg, 16 + x.mlen - 66);
+	x.m[45] = 5;				/* image_size, 24 bits: over 300 KB */
+	pkg_id(&x);
+	order_means(&x);
+	cli(&w, 0, true, "fw get 1.19.0");
 	hand_offer(0, &x, 77);
 	HAS(FW(0), "does not fit");
 	CHECK(count(0, 0xD3) == 0);
@@ -898,7 +982,7 @@ static void P2_14_wrong_vector_or_product_is_never_armed(void)
 	HAS(FW(0), "does not rebuild a bootable image");
 	HAS(cli(&w, 0, true, "fw install 1.19.1"), "refused");
 	product = "SenseCAP Solar";
-	/* properly signed and rebuilt, but the reset vector points as if linked 0x3000 higher */
+	/* ordered and rebuilt, but the reset vector points as if linked 0x3000 higher */
 	memcpy(out, keep.d, keep.len);
 	out[5] = (uint8_t)(out[5] + 0x30);
 	img[V1191].d = out;
@@ -913,29 +997,34 @@ static void P2_14_wrong_vector_or_product_is_never_armed(void)
 	img[V1191] = keep;
 }
 
-static void share_listener_stores_and_stays_silent(void)
+/* What nobody ordered is not stored, however often it passes by. */
+static void unasked_offers_are_ignored(void)
 {
 	fresh(3, V1190);
-	hand_offer(0, &B, 77);			/* node 0 only overhears */
-	give(0, &B, 0, B.n - 1);
+	hand_offer(0, &B, 77);
+	give(0, &B, 0, B.n);
 	RUN(30 * HOUR);
 	CHECK(count(0, 0xD1) + count(0, 0xD2) + count(0, 0xD3) + count(0, 0xD4) == 0);
-	IS(FW(0), "listening");
-	give(0, &B, 0, B.n);
-	RUN(MIN);
-	IS(FW(0), "holding");
-	CHECK(w.nd[0].trials == 0);
-	/* off: neither */
-	cli(&w, 1, true, "set fw.share off");
-	hand_offer(1, &B, 77);
-	IS(FW(1), "idle");
-	/* another build does not store it */
-	fresh(1, V1183);
-	hand_offer(0, &B, 77);
 	IS(FW(0), "idle");
+	CHECK(w.nd[0].trials == 0);
 }
 
-static void share_listener_never_replaces_what_the_owner_loaded(void)
+/* Two nodes wait for the same package: what one asks for, the other one hears. */
+static void one_sending_serves_all_who_ordered(void)
+{
+	fresh(3, V1190);
+	CHECK(load_usb(&w, 2, &B));
+	RUN(MIN);
+	nheard = 0;
+	cli(&w, 0, true, "fw get 1.19.1");
+	cli(&w, 1, true, "fw get 1.19.1");
+	RUN(2 * HOUR);
+	IS(FW(0), "ready");
+	IS(FW(1), "ready");
+	CHECK(count(2, 0xD4) < B.n + B.n / 4);
+}
+
+static void an_order_never_replaces_what_the_owner_loaded(void)
 {
 	fresh(1, V1190);
 	CHECK(load_usb(&w, 0, &A));		/* for others: this node runs 1.19.0 already */
@@ -945,8 +1034,9 @@ static void share_listener_never_replaces_what_the_owner_loaded(void)
 	HAS(cli(&w, 0, true, "fw get 1.19.1"), "fw drop first");
 	cli(&w, 0, true, "fw drop");
 	RUN(5 * SEC);
+	cli(&w, 0, true, "fw get 1.19.1");
 	hand_offer(0, &B, 77);
-	HAS(FW(0), "package 1.19.1");
+	IS(FW(0), "getting");
 }
 
 static void holder_union_and_once_only(void)
@@ -1161,38 +1251,6 @@ static void battery_and_force(void)
 	HAS(cli(&w, 0, true, "fw install 1.19.1"), "installing: ");
 }
 
-static void keys(void)
-{
-	char hex[65];
-
-	fresh(1, V1190);
-	HAS(cli(&w, 0, false, "fw keys"), "key1 ");
-	for (int i = 0; i < 32; i++) {
-		sprintf(hex + 2 * i, "%02x", other_pub[i]);
-	}
-	HAS(cli(&w, 0, true, "set fw.key2 %s", hex), "(set here)");
-	reboot(0);
-	HAS(cli(&w, 0, true, "fw keys"), "(set here)");
-	cli(&w, 0, true, "fw get 1.19.1");
-	hand_offer(0, &FOREIGN, 77);
-	IS(FW(0), "getting");
-	cli(&w, 0, true, "fw drop");
-	RUN(5 * SEC);
-	cli(&w, 0, true, "set fw.key2 default");
-	reboot(0);
-	cli(&w, 0, true, "fw get 1.19.1");
-	hand_offer(0, &FOREIGN, 77);
-	IS(FW(0), "asking");
-	HAS(cli(&w, 0, true, "set fw.key2 12"), "use set fw.key1");
-	/* the second compiled key signs as well */
-	static struct pkg x;
-
-	make_pkg(&x, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 1, product);
-	RUN(12 * SEC);
-	hand_offer(0, &x, 77);
-	IS(FW(0), "getting");
-}
-
 static void records_survive_torn_writes(void)
 {
 	for (int s = 0; s < 100; s++) {
@@ -1269,14 +1327,14 @@ static void malformed_frames(void)
 	}
 	RUN(20 * SEC);
 	IS(FW(0), "asking");
-	for (uint32_t k = 0; k < n * 8; k++) {		/* every single bit, one signature check per 10 s at most */
+	for (uint32_t k = 0; k < n * 8; k++) {		/* every single bit */
 		memcpy(g, f, n);
 		g[k / 8] ^= (uint8_t)(1 << (k % 8));
 		if (k / 8 == 1 || k == 16 || (k / 8 >= 3 && k / 8 < 7)) {
 			continue;			/* counter, trial flag and holder id prove nothing */
 		}
 		deliver(&w, 0, g, n);
-		RUN(11 * SEC);
+		RUN(SEC);
 		if (!is(FW(0), "asking")) {
 			bad(&w, "accepted with bit %u changed", k);
 			return;
@@ -1323,11 +1381,11 @@ static void every_reply(void)
 		"fw get 1.19.1-7", "fw get 1.19.1 force", "fw get 1.19.1 via 12,34", "fw get 1.19.1 via 1234,5678,9abc,def0 force",
 		"fw update", "fw update 1.19.1", "fw update 1.19.1 via 11,22", "fw install", "fw install 1.19.1", "fw install 1.19.1 force", "fw install 255.255.255-255", "fw back", "fw back x", "fw keep",
 		"fw keep 1.19.1", "fw keep 1.19.0", "fw pause", "fw pause 1", "fw pause 0", "fw pause 999", "fw pause -1", "fw drop", "fw drop x",
-		"fw log", "fw keys", "fw load", "fw load 0", "fw load 0 zz", "fw load 0 0", "fw load 5 00", "fw load 0 ff00", "fw load 99999999999 00",
+		"fw log", "fw id", "fw back force", "fw load", "fw load 0", "fw load 0 zz", "fw load 0 0", "fw load 5 00", "fw load 0 ff00", "fw load 99999999999 00",
 		"fw nonsense", "fw get 1.19.1 force force", "get fw.share", "get fw.duty", "get fw.lock", "get fw.x", "get fw.", "set fw.",
 		"set fw.share", "set fw.share on", "set fw.share off", "set fw.share maybe", "set fw.duty 0.1", "set fw.duty 3.0", "set fw.duty 100", "set fw.duty 100.1",
 		"set fw.duty 0", "set fw.duty 1.", "set fw.duty x", "set fw.lock usb", "set fw.lock off", "set fw.lock", "set fw.key1 00",
-		"set fw.key3 00", "set fw.key1 default", "set fw.key"};
+		"fw get 1.19.1 00", "fw get 1.19.1 00112233445566778899aabbccddeeff00", "fw update 1.19.1 00112233445566778899aabbccddeeff x"};
 	char longest[600];
 	unsigned most = 0;
 
@@ -1395,11 +1453,12 @@ static void usb_load(void)
 	CHECK(!load_usb(&w, 0, &x));		/* damaged */
 	x = B;
 	x.m = x.f + 1;
-	x.f[40] ^= 4;
-	CHECK(!load_usb(&w, 0, &x));
+	x.f[40] ^= 4;				/* in the hash of the image: a complete package, but not the one that is ordered */
+	CHECK(load_usb(&w, 0, &x));
+	RUN(MIN);
+	HAS(cli(&w, 0, true, "fw id"), "package 1.19.1 ");
 	r = FW(0);
 	CHECK(*r);
-	CHECK(!load_usb(&w, 0, &FOREIGN));
 	reboot(0);
 	CHECK(load_usb(&w, 0, &B));
 	RUN(MIN);
@@ -1409,16 +1468,11 @@ static void usb_load(void)
 }
 
 #define T(f) {#f, f}
-static void usb_load_of_a_four_page_package(void)	/* 4 tags in the manifest: 155 bytes, more than a piece */
+static void usb_load_of_a_four_page_package(void)	/* 4 tags in the manifest: the longest one */
 {
 	static struct pkg p;
 
-	for (uint32_t floor = 0; floor < 3000; floor++) {	/* one whose 153rd byte is 0 */
-		make_pkg(&p, V1183, V1190, "mid.mdz", VER(1, 19, 0), floor, 0, product);
-		if (!p.f[1 + ZOTA_CHUNK]) {
-			break;
-		}
-	}
+	make_pkg(&p, V1183, V1190, "mid.mdz", VER(1, 19, 0), 0, 0, product);
 	CHECK(p.mlen == ZOTA_MANIFEST_MAX);
 	fresh(1, V1183);
 	CHECK(load_usb(&w, 0, &p));
@@ -1563,16 +1617,16 @@ static const struct { const char *name; void (*f)(void); } tests[] = {
 	T(F5_way_back_is_given_up_before_it_is_overwritten), T(budget_counts_every_hop), T(blocked_frames_do_not_make_it_spin),
 	T(F10_failed_release_is_refused_until_higher_or_force), T(F10_failed_release_is_not_served),
 	T(unknown_patch_format),
-	T(F11_everything_is_checked_again_when_arming), T(F12_install_names_the_version), T(F18_bad_signature_drops_nothing),
+	T(F11_everything_is_checked_again_when_arming), T(F12_install_names_the_version), T(F18_only_the_package_that_was_ordered), T(a_loaded_package_needs_its_own_order), T(ids), T(going_back_over_a_settings_change),
 	T(F19_every_piece_is_checked), T(F21_package_is_kept_and_served_after_installing), T(F22_silent_holder_is_changed),
 	T(F24_no_two_frames_are_equal), T(P1_4_trial_is_announced_and_blocks_neighbours),
 	T(P1_4_neighbour_block_expires_and_yields_to_force), T(update_does_everything), T(update_waits_for_a_neighbour), T(a_new_update_replaces_the_old), T(get_installs_nothing), T(drop_cancels_until_the_restart), T(P1_7_usb_lock),
 	T(P2_1_back_works_in_and_after_a_trial), T(P2_1_back_survives_a_power_cut), T(P2_1_no_way_back_is_said), T(P2_4_routes), T(P2_4_holder_answers_over_the_way_back),
 	T(P2_5_too_big_is_refused_before_asking), T(P2_6_lost_identity_goes_back_at_once), T(P2_10_power_losses_never_blacklist),
 	T(P2_12_preflight), T(P2_13_one_page_per_call), T(P2_14_wrong_vector_or_product_is_never_armed),
-	T(share_listener_stores_and_stays_silent), T(share_listener_never_replaces_what_the_owner_loaded), T(holder_union_and_once_only),
+	T(unasked_offers_are_ignored), T(one_sending_serves_all_who_ordered), T(an_order_never_replaces_what_the_owner_loaded), T(holder_union_and_once_only),
 	T(holder_silent_if_it_hears_the_same_offer), T(there_is_a_daily_cap), T(budget_and_duty), T(pause_drop_and_resume),
-	T(baseline_waives_what_the_old_firmware_could_not_show), T(health_needs_a_day_and_fresh_evidence), T(battery_and_force), T(keys),
+	T(baseline_waives_what_the_old_firmware_could_not_show), T(health_needs_a_day_and_fresh_evidence), T(battery_and_force),
 	T(usb_load_of_a_four_page_package),
 	T(garbage_in_a_known_place_does_not_stop_the_download),
 	T(short_version_and_small_duty),
@@ -1594,12 +1648,16 @@ int main(int c, char **v)
 	make_pkg(&B, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 0, product);
 	make_pkg(&B2, V1190, V1191, "b.mdz", VER(1, 19, 2), 0, 0, product);
 	make_pkg(&BIG, V1183, V1190, "big.mdz", VER(1, 19, 0), 0, 0, product);
-	make_pkg(&FOREIGN, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 2, product);
+	make_pkg(&FOREIGN, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, ZOTA_F_SECURITY, product);
 	for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		if (c > 2 && !strstr(tests[i].name, v[2])) {
 			continue;
 		}
 		seed(i + 1);
+		order_means(&A);
+		order_means(&B);
+		order_means(&B2);
+		plain_cli = false;
 		fail_msg[0] = 0;
 		failures = 0;
 		tests[i].f();

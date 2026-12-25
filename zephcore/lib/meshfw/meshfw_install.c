@@ -39,6 +39,7 @@ int mfw_trial_confirm(struct meshfw *m)
 		mfw_hello_soon(m, FLAG_END, 1000);
 	}
 	m->cfg.back_to = m->cfg.install == INSTALL_ARMED || m->cfg.install == INSTALL_BACK ? m->cfg.from : 0;
+	m->cfg.back_settings = m->cfg.from_settings;
 	mfw_log_event(m, m->cfg.install == INSTALL_BACK ? EVENT_BACK : EVENT_CONFIRM, m->version);
 	m->cfg.install = INSTALL_NONE;
 	mfw_cfg_save(m);
@@ -200,16 +201,17 @@ void mfw_arm_prepare(struct meshfw *m)
 {
 	const char *bad = NULL;
 
-	if (mfw_package_admit(m, &m->manifest) || mfw_package_signed(m, m->raw, m->raw_len)) {
+	if (mfw_package_admit(m, &m->manifest) || !mfw_goal_here(m)) {
 		bad = "package no longer acceptable";
 	} else if (m->port.preflight(m->port.ctx)) {
 		bad = "loader or bootloader not fit";
-	} else if (m->port.save_critical(m->port.ctx)) {
+	} else if (m->port.save_critical(m->port.ctx, m->manifest.settings)) {
 		bad = "could not save the identity";
 	}
 	if (!bad) {
 		m->cfg.install = INSTALL_ARMED;
 		m->cfg.from = m->version;
+		m->cfg.from_settings = m->settings;
 		m->cfg.to = m->manifest.version;
 		if (mfw_cfg_save(m)) {
 			bad = "could not write the record";
@@ -245,6 +247,7 @@ void mfw_boot_check(struct meshfw *m, enum meshfw_boot b)
 	}
 	if (inst != INSTALL_LEAVING && m->version == m->cfg.to) { /* confirmed, but the record lost power */
 		m->cfg.back_to = m->cfg.from;
+		m->cfg.back_settings = m->cfg.from_settings;
 	} else if (b == MESHFW_BOOT_REVERTED) {
 		m->cfg.back_to = 0;
 		if (inst != INSTALL_LEAVING) {

@@ -12,7 +12,7 @@ struct sum { unsigned runs, viol, full, new_, old, reverted, listeners, cuts, bo
 enum { LOAD_NODE, COMPANION };
 struct scen {
 	const char *name;
-	int nodes, holder, from;	/* node 0 is the target; node 1 the holder for LOAD_NODE; the rest listen */
+	int nodes, holder, from;	/* node 0 is the target; node 1 the holder for LOAD_NODE; the rest want the same package, but do not install */
 	double loss;
 	int relays;
 	const char *flags;
@@ -21,13 +21,13 @@ struct scen {
 static const struct scen S[] = {
 	{"pair", 2, LOAD_NODE, V1190, 0, 0, ""},
 	{"pair small patch", 2, LOAD_NODE, V1183, 0, 0, ""},
-	{"two listeners", 4, LOAD_NODE, V1190, 0.02, 0, "listen"},
+	{"three at once", 4, LOAD_NODE, V1190, 0.02, 0, "listen"},
 	{"loss 10 %", 2, LOAD_NODE, V1190, 0.10, 0, ""},
 	{"loss 30 %", 2, LOAD_NODE, V1190, 0.30, 0, ""},
 	{"loss 50 %", 2, LOAD_NODE, V1190, 0.50, 0, ""},
-	{"listeners, loss 30 %", 4, LOAD_NODE, V1190, 0.30, 0, "listen"},
+	{"three, loss 30 %", 4, LOAD_NODE, V1190, 0.30, 0, "listen"},
 	{"power cuts", 2, LOAD_NODE, V1190, 0.05, 0, "cuts"},
-	{"power cuts, listeners", 4, LOAD_NODE, V1183, 0.10, 0, "cuts listen"},
+	{"power cuts, three", 4, LOAD_NODE, V1183, 0.10, 0, "cuts listen"},
 	{"brownouts", 2, LOAD_NODE, V1190, 0.05, 0, "brown"},
 	{"bad chunks injected", 2, LOAD_NODE, V1190, 0.05, 0, "poison"},
 	{"boots, does not relay", 2, LOAD_NODE, V1190, 0.05, 0, "norelay"},
@@ -44,7 +44,7 @@ static const struct scen S[] = {
 	{"two install at once", 3, LOAD_NODE, V1190, 0.0, 0, "together"},
 	{"same, loss 30 %", 3, LOAD_NODE, V1190, 0.3, 0, "together"},
 	{"target has other build", 2, LOAD_NODE, V1183, 0.05, 0, "otherbuild"},
-	{"foreign signer", 1, COMPANION, V1190, 0.05, 0, "foreign"},
+	{"not the one ordered", 1, COMPANION, V1190, 0.05, 0, "foreign"},
 	{"holder vanishes", 3, COMPANION, V1190, 0.05, 0, "vanish"},
 	{"2nd release in trial", 2, LOAD_NODE, V1183, 0.05, 0, "second"},
 	{"too big for a route", 1, COMPANION, V1183, 0.05, 2, "big"},
@@ -143,6 +143,9 @@ static struct result run(const struct scen *s, uint64_t sd)
 	world_run(&w, w.now + HOUR);
 	for (int i = 0; i < w.ns; i++) {
 		air0[i] = (double)w.st[i].air_fw;
+	}
+	for (int i = s->holder == LOAD_NODE ? 2 : 1; (ON("listen") || ON("byroute")) && i < s->nodes; i++) {
+		cli(&w, i, true, "fw get %s%s", ver, ON("byroute") ? "" : via);
 	}
 	t0 = w.now;
 	cuts = ON("cuts") ? (int)R(1, 5) : 0;
@@ -261,7 +264,7 @@ static struct result run(const struct scen *s, uint64_t sd)
 		}
 		if (ON("together") && s->nodes == 3) {
 			q = cli(&w, 2, true, "fw");
-			if (is(q, "idle") || is(q, "listening") || is(q, "holding")) {
+			if (is(q, "idle") || is(q, "holding")) {
 				if (w.nd[2].img != to) {
 					cli(&w, 2, true, "fw get %s", ver);
 				}
@@ -276,7 +279,7 @@ static struct result run(const struct scen *s, uint64_t sd)
 				continue;
 			}
 			q = cli(&w, i, true, "fw");
-			r.listeners += is(q, "holding");
+			r.listeners += is(q, "ready");
 			if (w.nd[i].trials) {
 				bad(&w, "a listener installed by itself");
 			}
@@ -350,7 +353,7 @@ int main(int c, char **v)
 	world_images(v[1]);
 	make_pkg(&A, V1183, V1190, "a.mdz", VER(1, 19, 0), 0, 0, product);
 	make_pkg(&B, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 0, product);
-	make_pkg(&F, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, 2, product);
+	make_pkg(&F, V1190, V1191, "b.mdz", VER(1, 19, 1), 0, ZOTA_F_SECURITY, product);
 	make_pkg(&BIG, V1183, V1190, "big.mdz", VER(1, 19, 0), 0, 0, product);
 	printf("%-25s %5s %4s %5s %5s %5s %5s %6s %6s %6s %7s %7s %7s %7s %6s %5s %5s\n", "scenario", "runs", "viol", "got", "new", "old", "back",
 	       "t_got", "t_max", "t_end", "target", "holder", "relay", "ideal", "ratio", "lstn", "cuts");
@@ -360,6 +363,8 @@ int main(int c, char **v)
 		struct sum z = {0};
 		double id = ideal(p, s->relays) / 1000;
 
+		order_means(&B);
+		order_means(strstr(s->flags, "big") ? &BIG : &A);
 		if (strcmp(v[2], "all") && !strstr(s->name, v[2])) {
 			continue;
 		}

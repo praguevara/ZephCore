@@ -843,7 +843,7 @@ Autonomous operation features:
 - **Temporary radio params**: `tempradio` command applies freq/bw/sf/cr via `LoRaRadio::setRadioOverride()` (does not mutate `_prefs`); auto-revert timer calls `clearRadioOverride()` to fall back to saved prefs
 - **WiFi+MQTT uplink** (ESP32, `CONFIG_ZEPHCORE_REPEATER_UPLINK`): `RepeaterUplink.cpp` reports packets observer-style while still repeating; configured via `set uplink.*` CLI
 
-- **Firmware over LoRa** (nRF52840 `boards/common/meshfw.conf`, all others `boards/common/meshfw_mcuboot.conf`, ADR 0022): the portable core in `lib/meshfw` is fed by `adapters/meshfw`. `RepeaterMesh` implements `MeshfwHost`: raw frames out at priority 254 (`meshfwSend()`), every direct `RAW_CUSTOM` in through `Mesh::onRawDataHeard()` before routing, and four kinds of health evidence (a packet heard, a DISCOVER_RESP, a TRACE over a neighbour back, a forwarded flood heard with another hash after ours). The worker thread runs at the lowest priority; `meshfw_loop()` runs on every pass of the server event loop
+- **Firmware over LoRa** (nRF52840 `boards/common/meshfw.conf` or, with an external flash, `meshfw_ext.conf`; all others `boards/common/meshfw_mcuboot.conf`, ADR 0022): the portable core in `lib/meshfw` is fed by `adapters/meshfw`. `RepeaterMesh` implements `MeshfwHost`: raw frames out at priority 254 (`meshfwSend()`), every direct `RAW_CUSTOM` in through `Mesh::onRawDataHeard()` before routing, and four kinds of health evidence (a packet heard, a DISCOVER_RESP, a TRACE over a neighbour back, a forwarded flood heard with another hash after ours). The worker thread runs at the lowest priority; `meshfw_loop()` runs on every pass of the server event loop
 
 ### 6.3.1 ForwarderMesh
 
@@ -1311,7 +1311,7 @@ New drivers in `patches/zephyr-new/` (LR11xx, LR20xx, the ZephCore operation lay
 
 **nRF52840 SD v6**: SoftDevice 152KB → App 680KB → NVS 16KB → LFS 128KB → UF2 48KB
 **nRF52840 SD v7**: SoftDevice 156KB → App 676KB → NVS 16KB → LFS 128KB → UF2 48KB
-**nRF52840 with `meshfw.conf`** (either SoftDevice): the App area becomes loader 4KB → job pages 8KB → slot A 332KB (v6) / 328KB (v7) → slot B 324KB @0x7C000 → core records 8KB @0xCD000 → keep page 4KB @0xCF000. In slot B the staged image starts one page in (the previous image lies at its start after an install) and the package fills it from the top page downwards; `meshfw_store_pages()` divides the rest
+**nRF52840 with `meshfw.conf`** (either SoftDevice): the App area becomes loader 4KB → job pages 8KB → slot A 332KB (v6) / 328KB (v7) → slot B 324KB @0x7C000 → core records 8KB @0xCD000 → keep page 4KB @0xCF000. In slot B the staged image starts one page in (the previous image lies at its start after an install) and the package fills it from the top page downwards; `meshfw_store_pages()` divides the rest. **With `meshfw_ext.conf`** slot A goes on to 0xCD000 (656KB / 652KB); slot B (660KB) and the package (160KB) are in the second megabyte of the QSPI flash, and `/ext` keeps the first. The loader drives that chip by hand as plain SPI
 **ESP32 (4MB)**: Boot + App → LFS 192KB + NVS 16KB
 **ESP32-S3 (8/16MB)**: Boot + App → LFS 384KB + NVS 16KB
 **With `meshfw_mcuboot.conf`**: on ESP32 the partitions are unchanged; nRF54L and MG24 get MCUboot and two slots below LFS (`partitions_meshfw.overlay`: nRF54L15 2 × 636KB, LM20A 2 × 864KB, MG24 2 × 672KB). Slot 1 from its start: staged or previous image; from its end: 256KB (boards with 8MB or less: 64KB) for MCUboot's trailer → keep page 4KB → order 4KB → core records 8KB → package 160KB (`meshfw_mcuboot.c`)
@@ -1470,8 +1470,8 @@ Codes `0x80`–`0x90` (`PUSH_CODE_*` in `app/CompanionMesh.h`). Most used:
 | `/lfs/repeater/acl` | Client ACL | 136B × N records |
 | `/lfs/repeater/regions2` | Region map | Header + 164B × N entries |
 | `/lfs/repeater/sensor` | Sensor alert rules, series, read interval | One versioned blob (`SensorRules::save()`), atomic replace; a damaged one is ignored for the defaults |
-| `meshfw_state` (raw, 0xCD000, `meshfw.conf` builds) | Records of the update core: log, settings, keys set over USB | 64B records with CRC, two pages in turn |
-| `meshfw_keep` (raw, 0xCF000, `meshfw.conf` builds) | Identity, `prefs.json` and wall clock as they were before an install, hourly clock during a trial | `struct meshfw_keep`; restored only in or after that trial, wiped by `erase` |
+| `meshfw_state` (raw, 0xCD000, `meshfw.conf` and `meshfw_ext.conf` builds) | Records of the update core: log, settings, the order | 128B records with CRC, two pages in turn |
+| `meshfw_keep` (raw, 0xCF000, `meshfw.conf` and `meshfw_ext.conf` builds) | Identity, `prefs.json` and wall clock as they were before an install, with the numbers of both settings formats, hourly clock during a trial | `struct meshfw_keep`; restored only in or after that trial, wiped by `erase` |
 | `storage_partition` (NVS, 0xD0000 nRF52) | BLE bonds + Zephyr settings | NVS settings backend (≥1.16.2; old `/lfs/settings` file detected by self-heal) |
 
 > **Roles are not interchangeable.** Each role formats the whole volume on its first boot if the

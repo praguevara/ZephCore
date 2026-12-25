@@ -13,13 +13,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIB = HERE / "../../zephcore/lib/meshfw"
-MONO = HERE / "../../zephcore/lib/monocypher"
 BUILD = HERE / "build"
 COPY = BUILD / "mutant"
 IMAGES = "build/images"
 
-# A second check makes these redundant: reported, but no failure. A trial refuses fw get; zota_put() checks place and length.
-REDUNDANT = {"rebuild allowed during a trial", "half-written frame length trusted"}
+# A second check makes these redundant: reported, but no failure. A trial refuses fw get and starts without an order; zota_put()
+# checks place and length; an order names one package, and that one was checked when it came.
+REDUNDANT = {"rebuild allowed during a trial", "offers taken during a trial", "half-written frame length trusted",
+             "package not checked again when arming"}
 
 MUTANTS = [  # name, text in the core, what replaces it
     ("old bits survive a new manifest",
@@ -38,25 +39,31 @@ MUTANTS = [  # name, text in the core, what replaces it
      "} else if (!m->trial && !m->phase && !m->cfg.install && !paused(m) && m->package == PKG_FULL",
      "} else if (!paused(m) && m->package == PKG_FULL"),
     ("offers taken during a trial",
-     "\tif (m->trial || m->phase || !m->image_sha_ok || !m->enrolled ||",
-     "\tif (m->phase || !m->image_sha_ok || !m->enrolled ||"),
+     "\tif (!m->cfg.goal || m->trial || m->phase || !m->image_sha_ok || !m->enrolled ||",
+     "\tif (!m->cfg.goal || m->phase || !m->image_sha_ok || !m->enrolled ||"),
     ("failed release not remembered",
      "\t\tm->cfg.failed = m->version > m->cfg.failed ? m->version : m->cfg.failed;\n",
      ""),
     ("any version installs",
      "!mfw_goal_here(m) || m->cfg.goal != v",
      "!mfw_goal_here(m)"),
-    ("signature not checked",
-     "\t\te = mfw_package_signed(m, raw, n);\n",
-     "\t\te = ZOTA_OK;\n"),
+    ("fingerprint of an offer not compared",
+     "\tif (memcmp(id, m->cfg.goal_id, ZOTA_ID) != 0) {",
+     "\tif (0) {"),
+    ("a loaded package passes for the one ordered",
+     "\t       !memcmp(m->id, m->cfg.goal_id, ZOTA_ID);",
+     "\t       true;"),
+    ("fw back ignores the settings number",
+     "} else if (m->cfg.back_settings < m->settings && !force) {",
+     "} else if (0) {"),
     ("counter does not change",
      "\tf[1] = ++m->frame_ctr;",
      "\tf[1] = m->frame_ctr;"),
     ("package not checked again when arming",
-     "if (mfw_package_admit(m, &m->manifest) || mfw_package_signed(m, m->raw, m->raw_len)) {",
+     "if (mfw_package_admit(m, &m->manifest) || !mfw_goal_here(m)) {",
      "if (0) {"),
     ("identity not saved before arming",
-     "m->port.save_critical(m->port.ctx)) {\n\t\tbad",
+     "m->port.save_critical(m->port.ctx, m->manifest.settings)) {\n\t\tbad",
      "0) {\n\t\tbad"),
     ("confirms without the relay proof",
      "\tif (up >= TRIAL_MIN && !(MESHFW_EV_ALL &",
@@ -101,8 +108,8 @@ MUTANTS = [  # name, text in the core, what replaces it
      "if (mfw_neighbour_busy(m)) {\n\t\treturn \"a neighbour",
      "if (0) {\n\t\treturn \"a neighbour"),
     ("half-written frame length trusted",
-     "if (m->package != PKG_PART || memcmp(f + 2, m->package_id, 4) || i >= m->pieces || len - HDR_PIECE != mfw_place_len(m, i)) {",
-     "if (m->package != PKG_PART || memcmp(f + 2, m->package_id, 4)) {"),
+     "if (m->package != PKG_PART || memcmp(f + 2, m->id, 4) || i >= m->pieces || len - HDR_PIECE != mfw_place_len(m, i)) {",
+     "if (m->package != PKG_PART || memcmp(f + 2, m->id, 4)) {"),
     ("due but blocked frames make tick spin",
      "\t\t\tif (!m->want_at) {\t/*",
      "\t\t\tif (wake_at(m, m->want_at ? m->want_at : m->deadline), 0) {\t/*"),
@@ -128,8 +135,8 @@ def plant(name, old, new):
 
 
 def build(main, out):
-    sources = [main, "world.c", *COPY.glob("*.c"), MONO / "monocypher.c", MONO / "monocypher-ed25519.c"]
-    return subprocess.run(["gcc", "-std=gnu11", "-w", "-O2", "-I.", f"-I{COPY}", "-isystem", MONO, "-DZC_CRC_EXTERN",
+    sources = [main, "world.c", *COPY.glob("*.c")]
+    return subprocess.run(["gcc", "-std=gnu11", "-w", "-O2", "-I.", f"-I{COPY}", "-DZC_CRC_EXTERN",
                            "-o", out, *sources, "-lm"], cwd=HERE, capture_output=True, text=True)
 
 
