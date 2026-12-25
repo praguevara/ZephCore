@@ -125,6 +125,8 @@ jobs:
       # The flash part of the node, its loader or MCUboot, and these builds, with power cuts at any write
       - if: matrix.group == 'nrf'
         run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28 vm.mmap_rnd_compat_bits=8 # AddressSanitizer of GCC 13
+          sudo apt-get update -q
           sudo apt-get install -y -q gcc-multilib
           pip install unicorn bsdiff4 pyelftools
           tests/meshfw/ext/builds.sh
@@ -184,7 +186,7 @@ jobs:
 
           * **Do not delete this release**, or nodes that run it cannot be updated over LoRa any more.
           * **Already runs a release from here:** \`meshfw.py update <repeater>\`. [How](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/MESHFW.md)
-          * **First time:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
+          * **First time, or from 1.19.1-ota or 1.19.1-1-ota** (their packages have another format)**:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
 
           Built and tested by a machine. Nobody has run this release on a radio yet, unless it is no longer marked as a pre-release.
 
