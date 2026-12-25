@@ -41,5 +41,5 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install bsdiff4 pyelftools cryptography
+      - run: pip install bsdiff4 pyelftools
       - run: tests/meshfw/run.sh SEEDS=5

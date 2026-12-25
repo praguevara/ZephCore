@@ -41,9 +41,10 @@ project; ZephCore follows them and does not change what goes over the air.
 > More on that [at the bottom](#who-wrote-this).
 
 > [!IMPORTANT]
-> **This fork adds firmware updates over LoRa**, for repeaters on nRF52840, ESP32, nRF54L and MG24: `meshfw.py update HILL` on a PC with a stock
-> companion. Small signed patches, also through stock repeaters, with a trial and an automatic way back:
-> [docs/MESHFW.md](docs/MESHFW.md). It is tested on a PC and in emulators and **has not run on real hardware yet**.
+> **This fork adds firmware updates over LoRa**, for repeaters: SenseCAP Solar P1 and Heltec V4.3, others as own builds. `meshfw.py update HILL` on a PC with a stock
+> companion. Small patches that the admin orders, also through stock repeaters, with a trial and an automatic way back: [docs/MESHFW.md](docs/MESHFW.md).
+> The addition was written and tested by AI, on a PC and in emulators. Unlike ZephCore itself it **has not run on real hardware yet**.
+> The web flasher and the releases linked below are ZephCore's and do not have it; [take these](https://github.com/praguevara/ZephCore/releases).
 
 ## Get it on your device
 

@@ -3,10 +3,10 @@
 """Builds what a release of firmware over LoRa consists of (docs/MESHFW.md), for .github/workflows/meshfw-release.yml.
 
     meshfw_release.py build GROUP [STEM...]     GROUP: nrf, nrf54l, mg24, esp32
-        Every published repeater of the group, with updates over LoRa. Leaves in out/install what goes on a board by cable, and in
-        out/builds the builds that patches are made from.
+        The repeaters of the group that are in RELEASED, or the ones named, with updates over LoRa. Leaves in out/install what goes
+        on a board by cable, and in out/builds the builds that patches are made from.
     meshfw_release.py packages OLD NEW OUT
-        Patches for every board that is in both folders of builds, unsigned: OUT/*.mfw. A board without a patch is reported, not an error.
+        Patches for every board that is in both folders of builds, OUT/*.mfw. A board without a patch is reported, not an error.
 """
 
 import os
@@ -19,6 +19,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 COMMON = "boards/common/"
 BLANK = 0x10000  # MCUboot's record of a swap is shorter on every board
+# Boards of the releases and their option. Others build too (docs/MESHFW.md), and join when somebody has tried one. A board never changes
+# its option afterwards: nodes keep the flash layout of their first install.
+RELEASED = {"sensecap_solar": "meshfw_ext", "heltec_wifi_lora32_v43-esp32s3-procpu": "meshfw_mcuboot"}
 
 
 def run(*args, **kw):
@@ -92,10 +95,10 @@ def build(group, only):
     extra = [f"-DCONFIG_ZEPHCORE_MESHFW_REVISION={revision}"] if revision != "0" else []
     for row in rows.splitlines():
         target, role, variant, confs, stem, *_ = row.split("|")
-        if role != "repeater" or variant or (only and stem not in only):
+        if role != "repeater" or variant or stem not in (only or RELEASED):
             continue
         nrf52 = group == "nrf"
-        confs += f";{COMMON}meshfw.conf" if nrf52 else f";{COMMON}meshfw_mcuboot.conf"
+        confs += f";{COMMON}{RELEASED.get(stem, 'meshfw' if nrf52 else 'meshfw_mcuboot')}.conf"
         print(f"::group::{stem}", flush=True)
         try:
             run("west", "build", "-b", target, "zephcore", "--pristine", *([] if nrf52 else ["--sysbuild"]), "--", f"-DEXTRA_CONF_FILE={confs}", *extra)

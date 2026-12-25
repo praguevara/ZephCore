@@ -1,6 +1,6 @@
 name: release with updates over LoRa
 
-# Once a day: if ZephCore has a new release, merge it, test, build every repeater, make the patches from our earlier releases and
+# Once a day: if ZephCore has a new release, merge it, test, build the repeaters of the releases, make the patches from our earlier releases and
 # publish (docs/MESHFW.md, "Releases"). GitHub does not tell a fork about a release of its parent, so this asks. It runs only from the
 # default branch of the repository and only once Actions are enabled there.
 # "Run workflow" releases also without news from upstream, as 1.19.2-1: a fix of this fork, or something to try an update with.
@@ -34,6 +34,7 @@ jobs:
       version: ${{ steps.follow.outputs.version }}
       revision: ${{ steps.follow.outputs.revision }}
       upstream: ${{ steps.follow.outputs.upstream }}
+      settings: ${{ steps.follow.outputs.settings }}
       sdk: ${{ steps.follow.outputs.sdk }}
       sha: ${{ steps.push.outputs.sha }}
     steps:
@@ -65,7 +66,7 @@ jobs:
           ref: ${{ needs.check.outputs.sha }}
       # ThreadSanitizer of GCC 13 does not start with more random bits than this.
       - run: sudo sysctl -w vm.mmap_rnd_bits=28
-      - run: pip install --break-system-packages cryptography bsdiff4 pyelftools
+      - run: pip install --break-system-packages bsdiff4 pyelftools
       # As in tests.yml
       - run: |
           rev=$(sed -n 's/.*littlefs fetch -q --depth 1 [^ ]* \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/tests.yml | head -1)
@@ -85,11 +86,7 @@ jobs:
       matrix:
         include:
           - { group: nrf, toolchains: arm-zephyr-eabi }
-          - { group: nrf54l, toolchains: arm-zephyr-eabi }
-          - { group: mg24, toolchains: arm-zephyr-eabi, blobs: hal_silabs }
-          - group: esp32
-            toolchains: xtensa-espressif_esp32s3_zephyr-elf:xtensa-espressif_esp32_zephyr-elf:riscv64-zephyr-elf
-            blobs: hal_espressif
+          - { group: esp32, toolchains: xtensa-espressif_esp32s3_zephyr-elf, blobs: hal_espressif }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -125,6 +122,15 @@ jobs:
       - run: zephcore/scripts/meshfw_release.py build ${{ matrix.group }}
         env:
           MESHFW_REVISION: ${{ needs.check.outputs.revision }}
+      # The flash part of the node, its loader or MCUboot, and these builds, with power cuts at any write
+      - if: matrix.group == 'nrf'
+        run: |
+          sudo apt-get install -y -q gcc-multilib
+          pip install unicorn bsdiff4 pyelftools
+          tests/meshfw/ext/builds.sh
+          tests/meshfw/run.sh ext
+      - if: matrix.group == 'esp32'
+        run: tests/meshfw/run.sh mcuboot RUNS=60
       - uses: actions/upload-artifact@v7
         with:
           name: meshfw-${{ matrix.group }}
@@ -152,7 +158,7 @@ jobs:
           pattern: meshfw-*
           merge-multiple: true
           path: out
-      - run: pip install --break-system-packages cryptography bsdiff4 pyelftools
+      - run: pip install --break-system-packages bsdiff4 pyelftools
       - name: patches from earlier releases
         run: |
           mkdir -p patches
@@ -165,8 +171,7 @@ jobs:
             unzip -q "earlier-builds/builds-$old.zip" -d "earlier-builds/$old"
             zephcore/scripts/meshfw_release.py packages "earlier-builds/$old" out/builds patches
           done <earlier
-          find patches -name '*.load.txt' -delete
-          (cd patches && touch README && echo "Unsigned patches for meshfw.py $version" >README && zip -q "../packages-$version.zip" -r .)
+          (cd patches && touch README && echo "Patches for meshfw.py $version" >README && zip -q "../packages-$version.zip" -r .)
           (cd out/builds && zip -q "../../builds-$version.zip" -r .)
           cat out/failed-*.txt >failed.txt 2>/dev/null || true
           ls -l ./*.zip
@@ -186,6 +191,9 @@ jobs:
           \`packages-$version.zip\` and \`builds-$version.zip\` are for meshfw.py and for making later patches.
           EOF
           notes="releasenotes/RELEASE_NOTES_${{ needs.check.outputs.upstream }}.md"
+          if [ -n "${{ needs.check.outputs.settings }}" ]; then
+            { echo; echo "ZephCore changed the code that reads and writes settings since the last release here. Nobody has checked yet whether \`fw back\` over this step keeps them."; } >>notes.md
+          fi
           if [ -s failed.txt ]; then { echo; echo "Did not build, so not in this release:"; cat failed.txt; } >>notes.md; fi
           if [ -f "$notes" ]; then { echo; echo "---"; echo; cat "$notes"; } >>notes.md; fi
           flags=(); [ "$prerelease" = false ] || flags+=(--prerelease)

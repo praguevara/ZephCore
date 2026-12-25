@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Brings the newest ZephCore release into this branch, as one commit on top of HEAD.
 #   follow-upstream.sh <upstream git URL> [again]
-# Prints version=, revision=, upstream= and sdk= for $GITHUB_OUTPUT. version= is empty if there is nothing to release. Exit 1: conflicts.
+# Prints version=, revision=, upstream=, settings= (changed, or empty) and sdk= for $GITHUB_OUTPUT. version= is empty if there is nothing to release. Exit 1: conflicts.
 # again: release also without news from upstream, as 1.19.2-1, 1.19.2-2 and so on. An -ota release must never be deleted or replaced:
 # nodes run it, and patches fit exactly that build.
 #
@@ -10,6 +10,7 @@
 set -euo pipefail
 
 have=$(cat .github/upstream-release)
+settings=
 tags=$(git ls-remote --tags --refs "$1" | sed -n 's|.*refs/tags/||p')
 new=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+-zephcore$' <<<"$tags" | sort -V | tail -1)
 odd=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+[a-z]-zephcore$' <<<"$tags" | sort -V | tail -1 || true)
@@ -21,6 +22,8 @@ fi
 if [[ $(printf '%s\n' "$have" "$new" | sort -V | tail -1) != "$have" ]]; then
     git fetch --quiet --no-tags "$1" "+refs/tags/$have:refs/upstream/$have" "+refs/tags/$new:refs/upstream/$new"
     old="refs/upstream/$have^{commit}" head="refs/upstream/$new^{commit}"
+    # CONFIG_ZEPHCORE_MESHFW_SETTINGS goes up when older firmware would misread what the new one writes. Only a human can tell.
+    git diff --quiet "$old" "$head" -- zephcore/helpers/{PrefsJson,NodePrefs,ClientACL,RegionMap}.* zephcore/app/RepeaterDataStore.* || settings=changed
     result=$(git merge-tree --write-tree --name-only --no-messages --merge-base="$old" HEAD "$head") || [[ $? -eq 1 ]]
     conflicts=$(tail -n +2 <<<"$result" | grep -v '^\.github/' | grep . || true)
     if [[ -n $conflicts ]]; then
@@ -50,4 +53,5 @@ fi
 echo "version=$version"
 echo "revision=$revision"
 echo "upstream=$have"
+echo "settings=$settings"
 echo "sdk=$(git show "refs/upstream/$have:.github/workflows/build.yml" | sed -nE 's/^ *zephyr_sdk: *([0-9.]+).*/\1/p' | head -1)"
