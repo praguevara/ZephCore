@@ -37,7 +37,7 @@ bytes (19 tags of 8 bytes), `ZOTA_CHUNK`.
 | 7 | from-hash[4], as in QUERY |
 | 11 | SHA-256 of the new image |
 | 43 | size of the new image[3], size of the patch[3] |
-| 49 | version[4]: revision, patch, minor, major |
+| 49 | version[4]: revision, patch, minor, major. Revision: 0 to 99 our own release after one of ZephCore, 100 + 10 N + own release for ZephtaCore `-ztc.N` |
 | 53 | floor[4]: once this release is kept, nothing older is taken |
 | 57 | settings: `CONFIG_ZEPHCORE_MESHFW_SETTINGS` of the new image |
 | 58 | 1 to 4 tags of 8 bytes: of the tag pages, or of the top pages when there are more than 4 |

@@ -227,10 +227,11 @@ void reg_wr(uint32_t a, uint32_t v)
 }
 
 /* ---- the drivers of the application ---- */
+int ext_holders;
 static uint8_t *place(const struct device *d, uint32_t off, uint32_t n)
 {
 	if (d->ext) {
-		check(!chip.asleep, "the application uses the chip while it sleeps", 0);
+		check(!chip.asleep && ext_holders == 1, "the application uses the chip without holding it awake", 0);
 		check(off <= CHIP && n <= CHIP - off, "outside the chip", 0);
 		return chip.mem + off;
 	}
@@ -255,8 +256,9 @@ int flash_erase(const struct device *d, uint32_t off, uint32_t n)
 	erase(place(d, off, n));
 	return 0;
 }
-bool zephcore_fs_ext_power_up(void) { chip.asleep = false; return !chip_dead; }
-void zephcore_fs_ext_power_down(void) { chip.asleep = true; }
+bool zephcore_fs_ext_begin(void) { chip.asleep = false; ext_holders += !chip_dead; return !chip_dead; }
+void zephcore_fs_ext_end(void) { check(--ext_holders == 0, "the lock of the external flash", 0); }
+void zephcore_fs_ext_idle(void) { check(!ext_holders, "sleep while in use", 0); chip.asleep = true; }
 void idle(void)
 {
 	if (sleep_work) {

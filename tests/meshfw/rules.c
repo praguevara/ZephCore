@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * One test per rule of the design, by its name there. Frames are written out by hand from PROTOCOL.md, not with the core's code. */
+#include "meshfw_priv.h"
 #include "world.h"
 
 static struct world w;
@@ -1378,8 +1379,8 @@ static void malformed_frames(void)
 static void every_reply(void)
 {
 	static const char *const cmd[] = {"fw", "fw ", "fw get", "fw get x", "fw get 1.19.1", "fw get 1.19.0", "fw get 1.2", "fw get 999.1.1",
-		"fw get 1.19.1-7", "fw get 1.19.1 force", "fw get 1.19.1 via 12,34", "fw get 1.19.1 via 1234,5678,9abc,def0 force",
-		"fw update", "fw update 1.19.1", "fw update 1.19.1 via 11,22", "fw install", "fw install 1.19.1", "fw install 1.19.1 force", "fw install 255.255.255-255", "fw back", "fw back x", "fw keep",
+		"fw get 1.19.1-7", "fw get 1.19.1-100", "fw get 1.19.1-ztc", "fw get 1.19.1-ztc.3.1", "fw get 1.19.1-ztc.16", "fw get 1.19.1-ztc.15.6", "fw get 1.19.1-ztc.1.10", "fw get 1.19.1 force", "fw get 1.19.1 via 12,34", "fw get 1.19.1 via 1234,5678,9abc,def0 force",
+		"fw update", "fw update 1.19.1", "fw update 1.19.1 via 11,22", "fw install", "fw install 1.19.1", "fw install 1.19.1 force", "fw install 255.255.255-ztc.15.5", "fw back", "fw back x", "fw keep",
 		"fw keep 1.19.1", "fw keep 1.19.0", "fw pause", "fw pause 1", "fw pause 0", "fw pause 999", "fw pause -1", "fw drop", "fw drop x",
 		"fw log", "fw id", "fw back force", "fw load", "fw load 0", "fw load 0 zz", "fw load 0 0", "fw load 5 00", "fw load 0 ff00", "fw load 99999999999 00",
 		"fw nonsense", "fw get 1.19.1 force force", "get fw.share", "get fw.duty", "get fw.lock", "get fw.x", "get fw.", "set fw.",
@@ -1497,6 +1498,27 @@ static void garbage_in_a_known_place_does_not_stop_the_download(void)
 		RUN(4 * MIN);
 	}
 	CHECK(count(0, 0xD3) - before > 5);
+}
+
+/* 1.19.1-ztc.3 is revision 130, the second own release after it 131 (meshfw_text.c). The node writes what it reads. */
+static void versions_as_text(void)
+{
+	static const struct { const char *text; unsigned rev; } right[] = {
+		{"1.19.1", 0}, {"1.19.1-7", 7}, {"1.19.1-99", 99}, {"1.19.1-ztc.3", 130}, {"1.19.1-ztc.3.1", 131}, {"1.19.1-ztc.15.5", 255}};
+	static const char *const wrong[] = {"1.19.1-100", "1.19.1-", "1.19.1-ztc", "1.19.1-ztc.", "1.19.1-ztc.3.", "1.19.1-ztc.3.10",
+		"1.19.1-ztc.16", "1.19.1-ztc.15.6", "1.19.1-ztc.3x", "1.19.1.1"};
+
+	for (unsigned i = 0; i < sizeof(right) / sizeof(right[0]); i++) {
+		const char *s = right[i].text;
+
+		CHECK(mfw_take_version(&s) == (VER(1, 19, 1) | right[i].rev) && !*s);
+		CHECK(!strcmp(mfw_ver_text(VER(1, 19, 1) | right[i].rev), right[i].text));
+	}
+	for (unsigned i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++) {
+		const char *s = wrong[i];
+
+		CHECK(!mfw_take_version(&s));
+	}
 }
 
 static void short_version_and_small_duty(void)
@@ -1629,6 +1651,7 @@ static const struct { const char *name; void (*f)(void); } tests[] = {
 	T(baseline_waives_what_the_old_firmware_could_not_show), T(health_needs_a_day_and_fresh_evidence), T(battery_and_force),
 	T(usb_load_of_a_four_page_package),
 	T(garbage_in_a_known_place_does_not_stop_the_download),
+	T(versions_as_text),
 	T(short_version_and_small_duty),
 	T(floor_survives_a_power_cut_while_confirming),
 	T(low_battery_does_not_waive_the_relay_proof),

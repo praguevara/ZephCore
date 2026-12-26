@@ -45,6 +45,7 @@ project; ZephCore follows them and does not change what goes over the air.
 > companion. Small patches that the admin orders, also through stock repeaters, with a trial and an automatic way back: [docs/MESHFW.md](docs/MESHFW.md).
 > The addition was written and tested by AI, on a PC and in emulators. Unlike ZephCore itself it **has not run on real hardware yet**.
 > The web flasher and the releases linked below are ZephCore's and do not have it; [take these](https://github.com/praguevara/ZephCore/releases).
+> The same for [ZephtaCore](https://github.com/xejarque/ZephtaCore), which repeats MeshCore **and Meshtastic** on one radio: releases with `ztc` in the name, branch `mesh-ota-zephtacore`.
 
 ## Get it on your device
 

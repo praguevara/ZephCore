@@ -1,24 +1,30 @@
 name: release with updates over LoRa
 
-# Once a day: if ZephCore has a new release, merge it, test, build the repeaters of the releases, make the patches from our earlier releases and
-# publish (docs/MESHFW.md, "Releases"). GitHub does not tell a fork about a release of its parent, so this asks. It runs only from the
+# Once a day for ZephCore and once for ZephtaCore (MeshCore and Meshtastic), each on its own branch: if there is a new release, merge it, test,
+# build the repeaters of the releases, make the patches from our earlier releases and publish (docs/MESHFW.md, "Releases"). GitHub does not tell a fork about a release of its parent, so this asks. It runs only from the
 # default branch of the repository and only once Actions are enabled there.
-# "Run workflow" releases also without news from upstream, as 1.19.2-1: a fix of this fork, or something to try an update with.
+# "Run workflow" releases also without news from upstream, as 1.19.2-1 or 1.19.2-ztc.1.1: a fix of this fork, or something to try an update with.
 
 on:
   schedule:
     - cron: "23 5 * * *"
+    - cron: "23 7 * * *" # ZephtaCore
   workflow_dispatch:
+    inputs:
+      firmware:
+        description: "ZephtaCore speaks MeshCore and Meshtastic"
+        type: choice
+        options: [ZephCore, ZephtaCore]
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ inputs.firmware || github.event.schedule }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  upstream: https://github.com/liquidraver/ZephCore.git
+  firmware: ${{ inputs.firmware || (github.event.schedule == '23 7 * * *' && 'ZephtaCore' || 'ZephCore') }}
   # "false" once an update and a way back have worked on real boards. meshfw.py asks before it installs a pre-release.
   prerelease: "true"
   # Patches are made from this many earlier releases.
@@ -31,6 +37,7 @@ jobs:
     permissions:
       contents: write
     outputs:
+      branch: ${{ steps.line.outputs.branch }}
       version: ${{ steps.follow.outputs.version }}
       revision: ${{ steps.follow.outputs.revision }}
       upstream: ${{ steps.follow.outputs.upstream }}
@@ -38,21 +45,28 @@ jobs:
       sdk: ${{ steps.follow.outputs.sdk }}
       sha: ${{ steps.push.outputs.sha }}
     steps:
+      - id: line
+        run: |
+          case $firmware in
+            ZephCore) echo "branch=mesh-ota"; echo "url=https://github.com/liquidraver/ZephCore.git" ;;
+            ZephtaCore) echo "branch=mesh-ota-zephtacore"; echo "url=https://github.com/xejarque/ZephtaCore.git" ;;
+          esac >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
+          ref: ${{ steps.line.outputs.branch }}
           fetch-depth: 0
       - run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - id: follow
         run: |
-          .github/follow-upstream.sh "$upstream" ${{ github.event_name == 'workflow_dispatch' && 'again' || '' }} >"$RUNNER_TEMP/found"
+          .github/follow-upstream.sh "${{ steps.line.outputs.url }}" ${{ github.event_name == 'workflow_dispatch' && 'again' || '' }} >"$RUNNER_TEMP/found"
           tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/found"
       # Not on the branch yet: only after tests and builds.
       - id: push
         if: steps.follow.outputs.version != ''
         run: |
-          git push --force origin HEAD:refs/heads/meshfw-next
+          git push --force origin "HEAD:refs/heads/meshfw-next-$firmware"
           echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
   test:
@@ -150,6 +164,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       version: ${{ needs.check.outputs.version }}
       sha: ${{ needs.check.outputs.sha }}
+      branch: ${{ needs.check.outputs.branch }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -164,7 +179,8 @@ jobs:
       - name: patches from earlier releases
         run: |
           mkdir -p patches
-          gh release list --limit 50 --json tagName --jq '.[].tagName' | grep -E '^[0-9.]+(-[0-9]+)?-ota$' | sort -rV | head -n "$keep" >earlier || true
+          [ "$firmware" = ZephtaCore ] && ours='^[0-9.]+-ztc\.[0-9.]+-ota$' || ours='^[0-9.]+(-[0-9]+)?-ota$'
+          gh release list --limit 50 --json tagName --jq '.[].tagName' | grep -E "$ours" | sort -rV | head -n "$keep" >earlier || true
           while read -r tag; do
             old=${tag%-ota}
             [ "$old" != "$version" ] || continue
@@ -178,14 +194,18 @@ jobs:
           cat out/failed-*.txt >failed.txt 2>/dev/null || true
           ls -l ./*.zip
       # The branch first: if somebody pushed to it meanwhile this fails, and the next run starts from there.
-      - run: git push origin "$sha:refs/heads/$GITHUB_REF_NAME"
+      - run: git push origin "$sha:refs/heads/$branch"
       - name: release
         run: |
+          case $firmware in
+            ZephCore) about="ZephCore ${{ needs.check.outputs.upstream }} for repeaters, with updates over LoRa." ;;
+            ZephtaCore) about="[ZephtaCore](https://github.com/xejarque/ZephtaCore) ${{ needs.check.outputs.upstream }} for repeaters, with updates over LoRa. It repeats **MeshCore and Meshtastic** on one radio, if both networks use the same frequency, bandwidth and spreading factor. A repeater with ZephCore changes over by cable only. Not made or checked by the ZephtaCore project, and not affiliated with Meshtastic." ;;
+          esac
           cat >notes.md <<EOF
-          ZephCore ${{ needs.check.outputs.upstream }} for repeaters, with updates over LoRa.
+          $about
 
           * **Do not delete this release**, or nodes that run it cannot be updated over LoRa any more.
-          * **Already runs a release from here:** \`meshfw.py update <repeater>\`. [How](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/MESHFW.md)
+          * **Already runs a release from here:** \`meshfw.py update <repeater>\`. [How](https://github.com/$GH_REPO/blob/$branch/docs/MESHFW.md)
           * **First time:** the file with the name of your board, once by cable. Name, identity and settings stay, unless the guide says otherwise for your board.
 
           Built and tested by a machine. Nobody has run this release on a radio yet, unless it is no longer marked as a pre-release.
@@ -194,11 +214,11 @@ jobs:
           EOF
           notes="releasenotes/RELEASE_NOTES_${{ needs.check.outputs.upstream }}.md"
           if [ -n "${{ needs.check.outputs.settings }}" ]; then
-            { echo; echo "ZephCore changed the code that reads and writes settings since the last release here. Nobody has checked yet whether \`fw back\` over this step keeps them."; } >>notes.md
+            { echo; echo "$firmware changed the code that reads and writes settings since the last release here. Nobody has checked yet whether \`fw back\` over this step keeps them."; } >>notes.md
           fi
           if [ -s failed.txt ]; then { echo; echo "Did not build, so not in this release:"; cat failed.txt; } >>notes.md; fi
           if [ -f "$notes" ]; then { echo; echo "---"; echo; cat "$notes"; } >>notes.md; fi
           flags=(); [ "$prerelease" = false ] || flags+=(--prerelease)
           gh release create "$version-ota" --target "$sha" --title "$version with updates over LoRa" --notes-file notes.md "${flags[@]}" \
             out/install/* "packages-$version.zip" "builds-$version.zip" zephcore/tools/meshfw/meshfw.py
-          git push origin --delete meshfw-next || true
+          git push origin --delete "meshfw-next-$firmware" || true

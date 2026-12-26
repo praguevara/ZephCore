@@ -66,44 +66,30 @@ const struct meshfw_image_tag meshfw_image_tag = {
 	.store = SIZE(meshfw_store) / PAGE,
 #endif
 	.settings = CONFIG_ZEPHCORE_MESHFW_SETTINGS,
-	.product = "zephcore/" CONFIG_BOARD "/repeater",
+	.product = ZEPHCORE_MESHFW_PRODUCT "/" CONFIG_BOARD "/repeater",
 };
 
 /* ---- memory by address: internal, or external from EXT_BASE on ---- */
 #if EXT
 static const struct device *const ext_dev = PARTITION_DEVICE(meshfw_slot_b);
-static K_MUTEX_DEFINE(ext_lock);
-
 static void ext_sleep(struct k_work *work)
 {
 	ARG_UNUSED(work);
-	k_mutex_lock(&ext_lock, K_FOREVER);
-	zephcore_fs_ext_power_down();
-	k_mutex_unlock(&ext_lock);
+	zephcore_fs_ext_idle();
 }
 static K_WORK_DELAYABLE_DEFINE(ext_sleep_work, ext_sleep);
 
 /* The part sleeps when nobody has used it for a while. */
-static bool ext_begin(void)
-{
-	k_mutex_lock(&ext_lock, K_FOREVER);
-	if (zephcore_fs_ext_power_up()) {
-		return true;
-	}
-	k_mutex_unlock(&ext_lock);
-	return false;
-}
-
 static int ext_end(int rc)
 {
 	k_work_reschedule(&ext_sleep_work, K_SECONDS(2));
-	k_mutex_unlock(&ext_lock);
+	zephcore_fs_ext_end();
 	return rc;
 }
 
-static bool ext_works(void) { return ext_begin() && ext_end(0) == 0; }
+static bool ext_works(void) { return zephcore_fs_ext_begin() && ext_end(0) == 0; }
 #define IS_EXT(addr) ((addr) >= EXT_BASE)
-#define EXT_DO(call) (ext_begin() ? ext_end(call) : -EIO)
+#define EXT_DO(call) (zephcore_fs_ext_begin() ? ext_end(call) : -EIO)
 #else
 static bool ext_works(void) { return true; }
 #define IS_EXT(addr) false

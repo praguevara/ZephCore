@@ -38,6 +38,9 @@ static void flatten(uint8_t id, const char *tag)
 	flash_area_close(fap);
 }
 
+/* Who uses the /ext flash or switches it on or off. The flash has partitions of others too (meshfw), on another thread. */
+static K_MUTEX_DEFINE(ext_lock);
+
 #if PARTITION_EXISTS(qspi_storage_partition)
 /* Bring up the deferred-init flash under /ext on first use (a boot-time probe
  * can beat a cold rail). Idempotent: -EALREADY means an earlier call ran the
@@ -61,17 +64,34 @@ static void ext_flash_init(void)
 }
 #endif
 
-bool zephcore_fs_ext_power_up(void)
+bool zephcore_fs_ext_begin(void)
 {
 #if PARTITION_EXISTS(qspi_storage_partition)
+	k_mutex_lock(&ext_lock, K_FOREVER);
 	ext_flash_init();
-	return device_is_ready(PARTITION_DEVICE(qspi_storage_partition));
-#else
-	return false;
+	if (device_is_ready(PARTITION_DEVICE(qspi_storage_partition))) {
+		return true;
+	}
+	k_mutex_unlock(&ext_lock);
 #endif
+	return false;
 }
 
-void zephcore_fs_ext_power_down(void)
+void zephcore_fs_ext_end(void)
+{
+	k_mutex_unlock(&ext_lock);
+}
+
+void zephcore_fs_ext_idle(void)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	if (!zephcore_fs_is_mounted(EXT_MNT_POINT)) {
+		zephcore_fs_ext_power_down();
+	}
+	k_mutex_unlock(&ext_lock);
+}
+
+static void ext_power_down(void)
 {
 #if PARTITION_EXISTS(qspi_storage_partition)
 	const struct device *dev = PARTITION_DEVICE(qspi_storage_partition);
@@ -111,7 +131,14 @@ void zephcore_fs_ext_power_down(void)
 #endif
 }
 
-bool zephcore_fs_mount_ext(void)
+void zephcore_fs_ext_power_down(void)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	ext_power_down();
+	k_mutex_unlock(&ext_lock);
+}
+
+static bool mount_ext(void)
 {
 #if DT_NODE_EXISTS(DT_NODELABEL(qspi_lfs))
 	if (zephcore_fs_is_mounted(EXT_MNT_POINT)) {
@@ -135,7 +162,16 @@ bool zephcore_fs_mount_ext(void)
 #endif
 }
 
-bool zephcore_fs_format_all(bool *out_ext_mounted)
+bool zephcore_fs_mount_ext(void)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	bool mounted = mount_ext();
+
+	k_mutex_unlock(&ext_lock);
+	return mounted;
+}
+
+static bool format_all(bool *out_ext_mounted)
 {
 	LOG_INF("zephcore_fs_format_all: starting...");
 
@@ -196,5 +232,14 @@ bool zephcore_fs_format_all(bool *out_ext_mounted)
 	}
 #endif
 
+	return mounted;
+}
+
+bool zephcore_fs_format_all(bool *out_ext_mounted)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	bool mounted = format_all(out_ext_mounted);
+
+	k_mutex_unlock(&ext_lock);
 	return mounted;
 }

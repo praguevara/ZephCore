@@ -32,10 +32,20 @@ if(_fw_erase GREATER 4096)
   target_compile_definitions(app PRIVATE MESHFW_PAGE=${_fw_erase})
 endif()
 
+# x.y.z-zephcore, or x.y.z-ztc.N of ZephtaCore: another product, and N goes into the revision (lib/meshfw/meshfw_text.c).
+set(_fw_product zephcore)
+set(_fw_revision ${CONFIG_ZEPHCORE_MESHFW_REVISION})
+if(ZEPHCORE_FIRMWARE_VERSION MATCHES "-ztc\\.([0-9]+)$")
+  set(_fw_product zephtacore)
+  math(EXPR _fw_revision "100 + 10 * ${CMAKE_MATCH_1} + ${_fw_revision}")
+  if(CONFIG_ZEPHCORE_MESHFW_REVISION GREATER 9 OR _fw_revision GREATER 255)
+    message(FATAL_ERROR "${ZEPHCORE_FIRMWARE_VERSION}, own release ${CONFIG_ZEPHCORE_MESHFW_REVISION}: no number for this version")
+  endif()
+endif()
 string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ "${ZEPHCORE_FIRMWARE_VERSION}")
-math(EXPR _fw_version "(${CMAKE_MATCH_1} << 24) | (${CMAKE_MATCH_2} << 16) | (${CMAKE_MATCH_3} << 8) | ${CONFIG_ZEPHCORE_MESHFW_REVISION}" OUTPUT_FORMAT HEXADECIMAL)
+math(EXPR _fw_version "(${CMAKE_MATCH_1} << 24) | (${CMAKE_MATCH_2} << 16) | (${CMAKE_MATCH_3} << 8) | ${_fw_revision}" OUTPUT_FORMAT HEXADECIMAL)
 set_property(SOURCE ${_fw_flash} APPEND PROPERTY COMPILE_DEFINITIONS
-  ZEPHCORE_MESHFW_VERSION=${_fw_version}u)
+  ZEPHCORE_MESHFW_VERSION=${_fw_version}u ZEPHCORE_MESHFW_PRODUCT="${_fw_product}")
 
 if(CONFIG_ZEPHCORE_MESHFW_MCUBOOT)
   return()  # MCUboot is the loader, sysbuild makes the first-install images

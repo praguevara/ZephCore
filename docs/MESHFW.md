@@ -14,11 +14,21 @@ What you need: a SenseCAP Solar P1 or a Heltec V4.3 ([others](#boards): own buil
 
 ## 1. First time: with a cable
 
-Take the file for your board from the newest `-ota` [release](../../../releases) of this repository.
+There are two firmwares, for the same boards:
+
+| | Speaks | Releases | Branch |
+|---|---|---|---|
+| ZephCore | MeshCore | `1.19.1-2-ota` | `mesh-ota` |
+| [ZephtaCore](https://github.com/xejarque/ZephtaCore), a fork of it in public beta | MeshCore and Meshtastic, repeating both | `1.19.1-ztc.3-ota` | `mesh-ota-zephtacore` |
+
+One radio listens to one setting. So ZephtaCore repeats Meshtastic only if both networks use the same frequency, bandwidth and spreading factor.
+Updates go over MeshCore in both. Changing from one firmware to the other takes the cable; `meshfw.py` sees which one a repeater runs and stays with it.
+
+Take the file for your board from the newest `-ota` [release](../../../releases) of the firmware you want.
 
 | Chip | File | How |
 |---|---|---|
-| SenseCAP Solar P1 | `sensecap_solar-repeater-ota.uf2` | Double-press reset, copy it to the USB drive. Or send the `.zip` with a DFU app |
+| SenseCAP Solar P1 | `sensecap_solar-...repeater-ota.uf2` | Double-press reset, copy it to the USB drive. Or send the `.zip` with a DFU app |
 | Heltec V4.3 | `heltec_wifi_lora32_v43-...-ota-merged.bin` | `python3 -m esptool write-flash 0x0 FILE`, or a web flasher at address 0. **Do not erase first** |
 
 Name, identity, settings and regions stay. On the P1, whatever a companion firmware kept in the external flash is lost. The V4.3 needs this file even if its firmware is up to date: it holds another bootloader, one that can
@@ -49,7 +59,7 @@ at a time. Messages that arrive meanwhile are printed, because the app will not 
 |---|---|
 | `meshfw.py list` | Repeaters that your companion knows, and the way to them |
 | `meshfw.py status HILL ROOF` | What they are doing |
-| `meshfw.py update HILL ROOF` | Newest release. `update HILL 1.19.2`: this one |
+| `meshfw.py update HILL ROOF` | Downloads and sends the newest release of the firmware that they run. `update HILL 1.19.2`: this one |
 | `meshfw.py cmd HILL fw back` | Any repeater command |
 
 It asks for the admin password if needed. **Being admin is all it takes**, and all that protects the node: the order names the one package that
@@ -165,14 +175,15 @@ A repeater on USB can take a patch by cable and then serve it to its neighbours:
 
 ## Releases
 
-`.github/workflows/meshfw-release.yml` looks once a day for a new ZephCore release. It merges it, runs the tests, builds the P1 and the V4.3 (`RELEASED` in `zephcore/scripts/meshfw_release.py`),
-makes patches from the last three releases and publishes `<version>-ota`. If the merge conflicts or a test fails, it publishes nothing and
+`.github/workflows/meshfw-release.yml` looks once a day for a new release of ZephCore and of ZephtaCore. It merges it into the branch of that firmware, runs the tests, builds the P1 and the V4.3 (`RELEASED` in `zephcore/scripts/meshfw_release.py`),
+makes patches from the last three releases and publishes `<version>-ota`.
+What we change on `mesh-ota` comes to `mesh-ota-zephtacore` by a merge by hand. If the merge conflicts or a test fails, it publishes nothing and
 the run is red. A board that does not build is left out, and the release says so.
 
 **When ZephCore changes its settings:** the release notes say if the code that reads or writes them changed. If an older release would misread what the
 new one writes, raise the default of `ZEPHCORE_MESHFW_SETTINGS` in `zephcore/Kconfig` by one. Then `fw back` returns to the settings from before the update.
 
-*Run workflow* publishes also without news from ZephCore, as 1.19.2-1, 1.19.2-2 and so on: for a fix of this fork, or to have something to try an
+*Run workflow* publishes also without news from ZephCore, as 1.19.2-1, 1.19.2-2 and so on (1.19.2-ztc.1.1 for ZephtaCore; choose the firmware there): for a fix of this fork, or to have something to try an
 update with. **Never delete an `-ota` release that nodes run**: its builds are what patches are made from.
 
 To switch it on in a fork: make the branch with this workflow the default branch (Settings, General), and enable workflows on the Actions tab. The

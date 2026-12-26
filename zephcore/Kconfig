@@ -1352,7 +1352,7 @@ config ZEPHCORE_MESHFW_MCUBOOT
 
 config ZEPHCORE_MESHFW_REVISION
 	int "Own release after the ZephCore release"
-	range 0 255
+	range 0 99
 	default 0
 	help
 	  Makes 1.19.2 a 1.19.2-1 for updates over LoRa, which need a higher

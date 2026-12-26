@@ -2,7 +2,7 @@
  * pkgtool - host half of release.py, built from the code that runs on the node (lib/meshfw), so a package
  * is made and checked with the node's own parser, tags and patch decoder.
  *
- *   pkgtool make  <product> <old.bin> <new.bin> <patch> <x.y.z> <floor x.y.z> <settings> <out.pkg>
+ *   pkgtool make  <product> <old.bin> <new.bin> <patch> <version> <floor> <settings> <out.pkg>     versions as numbers
  *   pkgtool check <pkg> <product> <old.bin> <new.bin>
  */
 #include "mdz.h"
@@ -35,18 +35,6 @@ static void sha(const uint8_t *b, size_t n, uint8_t out[32])
 	zota_sha256_final(&c, out);
 }
 
-static uint32_t version(const char *s)
-{
-	unsigned a, b, c, r = 0;
-	char end;
-	int n = sscanf(s, "%u.%u.%u-%u%c", &a, &b, &c, &r, &end);
-
-	if ((n != 4 && (n != 3 || strchr(s, '-'))) || a > 255 || b > 255 || c > 255 || r > 255) {
-		die("bad version");
-	}
-	return a << 24 | b << 16 | c << 8 | r;
-}
-
 static uint32_t count(uint32_t n, uint32_t unit) { return (n + unit - 1) / unit; }
 
 /* Length, manifest, tag pages of every level, highest first, patch. The tags of the highest level are in the manifest. */
@@ -70,8 +58,8 @@ static int cmd_make(char **v)
 	m.image_size = n;
 	level[0] = slurp(v[3], &len[0]);
 	m.patch_size = len[0];
-	m.version = version(v[4]);
-	m.floor = version(v[5]);
+	m.version = (uint32_t)strtoul(v[4], NULL, 10);
+	m.floor = (uint32_t)strtoul(v[5], NULL, 10);
 	m.settings = (uint8_t)atoi(v[6]);
 	if (len[0] < 3 || memcmp(level[0], "MZ", 2)) {
 		die("not a patch");

@@ -65,7 +65,7 @@ const struct meshfw_image_tag meshfw_image_tag = {
 	.room = STORE_OFF,
 	.store = STORE_SIZE / PAGE,
 	.settings = CONFIG_ZEPHCORE_MESHFW_SETTINGS,
-	.product = "zephcore/" CONFIG_BOARD "/repeater",
+	.product = ZEPHCORE_MESHFW_PRODUCT "/" CONFIG_BOARD "/repeater",
 };
 
 /* The last swap that was asked for. MCUboot's own record does not always tell a finished install from a way back that

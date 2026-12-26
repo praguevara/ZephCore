@@ -12,7 +12,7 @@ while read -r name size page unit; do
 	gcc -std=gnu11 -g -O2 -w ${SAN--fsanitize=address,undefined -fno-sanitize-recover=all} -o "$1/$(basename $prog)-$name" \
 		-D__BOOTSIM__ -DMCUBOOT_USE_FLASH_AREA_GET_SECTORS -DMCUBOOT_HAVE_ASSERT_H -DMCUBOOT_HAVE_LOGGING -DMCUBOOT_IMAGE_NUMBER=1 \
 		-DMCUBOOT_MAX_IMG_SECTORS=$((size / page)) -DMCUBOOT_SWAP_USING_MOVE=1 -DMCUBOOT_USE_TINYCRYPT \
-		-DMCUBOOT_VALIDATE_PRIMARY_SLOT -DCONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE=1 -DCONFIG_BOARD='"simulated"' \
+		-DMCUBOOT_VALIDATE_PRIMARY_SLOT -DCONFIG_MCUBOOT_BOOTLOADER_MODE_SWAP_USING_MOVE=1 -DZEPHCORE_MESHFW_PRODUCT='"zephcore"' -DCONFIG_BOARD='"simulated"' \
 		-DZEPHCORE_MESHFW_VERSION=0 -DCONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL=0 -DCONFIG_FLASH_BASE_ADDRESS=0 -DCONFIG_ZEPHCORE_MESHFW_SETTINGS=1 \
 		-DSLOT_BYTES=$((size))u -DMESHFW_PAGE=$page $([ "$unit" = 16 ] && echo $RRAM) \
 		-Ishim -I. -I.. -I$root/zephcore/adapters/meshfw -I$root/zephcore/lib/meshfw -I$mcu/sim/mcuboot-sys/csupport \

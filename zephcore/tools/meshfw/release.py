@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 import mdz
-from meshfw import Package, version_text
+from meshfw import Package, version_text, version_word
 
 HERE = Path(__file__).resolve().parent
 CORE = HERE.parents[1] / "lib" / "meshfw"
@@ -217,7 +217,7 @@ def main():
         exe = pkgtool(tmp)
         for f, data in (("old", old.data), ("new", new.data), ("patch", patch)):
             (t / f).write_bytes(data)
-        run(exe, "make", new.product, t / "old", t / "new", t / "patch", new.version, a.floor, new.settings, t / "pkg")
+        run(exe, "make", new.product, t / "old", t / "new", t / "patch", new.version_word, version_word(a.floor), new.settings, t / "pkg")
         package = Package((t / "pkg").read_bytes())
         pieces = len(package.pieces)
         need = 1 + -(-pieces // PIECES_PER_PAGE)

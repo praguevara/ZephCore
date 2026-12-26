@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 root=../../.. L=../../../zephcore/lib/meshfw
 F="-m32 -std=gnu11 -g -O2 -Wall -Wextra -Wno-unused-function -Wno-int-to-pointer-cast ${SAN--fsanitize=address,undefined -fno-sanitize-recover=all} -no-pie -fno-pie"
 I="-Ishim -I../mcuboot/shim -I. -I.. -I$root/zephcore/adapters/meshfw -I$L -I$root/zephcore"
-D='-DCONFIG_BOARD="sensecap_solar" -DCONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL=0'
+D='-DZEPHCORE_MESHFW_PRODUCT="zephcore" -DCONFIG_BOARD="sensecap_solar" -DCONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL=0'
 word() { python3 - "$1" "$2" <<'P'
 import struct, sys
 d = open(sys.argv[1], "rb").read()

@@ -63,6 +63,9 @@ interrupted swap did not boot in 438 of 891 simulated cases unless the image als
   values and written with older releases in mind, so it should rarely change. When it does, the older image gets the copy of `prefs.json` from before the update, once: by itself after a
   trial, with `fw back force` later. ACL, regions and other files are not covered.
 - **D11.** The fork follows upstream by itself: a daily workflow merges a new release, tests, builds and publishes (docs/MESHFW.md). Only boards that somebody can try: the P1 and the V4.3.
+- **D15.** The same for ZephtaCore (MeshCore and Meshtastic) on a branch of its own, with the same core, tools and workflow. Its images are another product
+  (`zephtacore/<board>/repeater`), so no node takes a patch of the other firmware: that would be over 100 KB, and settings of the other firmware have no way back. Its releases count
+  in the revision byte: 1.19.1-ztc.3 is 130. The P1 shares the external flash with its BBS: /ext keeps the first megabyte, and who uses the chip holds it awake.
 
 ## Consequences
 

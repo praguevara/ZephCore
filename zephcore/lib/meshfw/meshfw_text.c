@@ -48,16 +48,26 @@ void mfw_reply(struct meshfw *m, char *r, const char *fmt, ...)
 }
 
 /* main thread only; four results stay valid */
+/* The last byte of a version is the revision. 0 to 99: our own release after one of ZephCore, 1.19.1-2 is 2.
+ * From 100 on a release of ZephtaCore: 1.19.1-ztc.3 is 130, our second one after it is 1.19.1-ztc.3.1, 131. */
+#define ZTC     100u
+#define ZTC_OWN 10u
+
 const char *mfw_ver_text(uint32_t v)
 {
-	static char b[4][20];
+	static char b[4][24];
 	static uint8_t at;
 	char *s = b[at++ & 3];
+	unsigned rev = v & 255, own = rev;
 	int n = snprintf(s, sizeof(b[0]), "%u.%u.%u", (unsigned)(v >> 24), (unsigned)(v >> 16 & 255),
 			 (unsigned)(v >> 8 & 255));
 
-	if (v & 255) {
-		snprintf(s + n, sizeof(b[0]) - (size_t)n, "-%u", (unsigned)(v & 255));
+	if (rev >= ZTC) {
+		n += snprintf(s + n, sizeof(b[0]) - (size_t)n, "-ztc.%u", (rev - ZTC) / ZTC_OWN);
+		own = (rev - ZTC) % ZTC_OWN;
+	}
+	if (own) {
+		snprintf(s + n, sizeof(b[0]) - (size_t)n, "%c%u", rev >= ZTC ? '.' : '-', own);
 	}
 	return s;
 }
@@ -79,7 +89,29 @@ bool mfw_take_number(const char **s, uint32_t max, uint32_t *v)
 	return true;
 }
 
-/* "1.19.1" or "1.19.1-2", then a space or the end */
+/* What follows the "-" of a version: "2", "ztc.3" or "ztc.3.1" */
+static bool take_revision(const char **s, uint32_t *rev)
+{
+	uint32_t own = 0;
+
+	if (strncmp(*s, "ztc.", 4) != 0) {
+		return mfw_take_number(s, ZTC - 1, rev);
+	}
+	*s += 4;
+	if (!mfw_take_number(s, (255 - ZTC) / ZTC_OWN, rev)) {
+		return false;
+	}
+	if (**s == '.') {
+		(*s)++;
+		if (!mfw_take_number(s, ZTC_OWN - 1, &own)) {
+			return false;
+		}
+	}
+	*rev = ZTC + *rev * ZTC_OWN + own;
+	return *rev <= 255;
+}
+
+/* "1.19.1", "1.19.1-2" or "1.19.1-ztc.3", then a space or the end */
 uint32_t mfw_take_version(const char **s)
 {
 	uint32_t v = 0, x;
@@ -93,7 +125,7 @@ uint32_t mfw_take_version(const char **s)
 	x = 0;
 	if (**s == '-') {
 		(*s)++;
-		if (!mfw_take_number(s, 255, &x)) {
+		if (!take_revision(s, &x)) {
 			return 0;
 		}
 	}

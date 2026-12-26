@@ -64,6 +64,11 @@ static int boot(unsigned run, unsigned cuts)
 #define STORE_BYTES (160 * 1024)
 static uint8_t kept[STORE_BYTES + 3 * PAGE];	/* package, records, keep page */
 
+/* ZephtaCore keeps its BBS in slot 0, above the image and below the record of the swap (bbs_internal_16.overlay). */
+#define BBS_AT (512 * 1024)
+#define BBS_BYTES (SLOT_BYTES > 0x180000 ? SLOT_BYTES - 0x10000 - BBS_AT : 0)
+static uint8_t bbs[SLOT_BYTES];
+
 /* What the core stores must survive whatever MCUboot does. */
 static void keep_fill(void)
 {
@@ -82,6 +87,10 @@ static void keep_fill(void)
 		}
 		meshfw_flash_write(NULL, MESHFW_STATE, off, kept + STORE_BYTES + off, 64);
 	}
+	for (uint32_t i = 0; i < BBS_BYTES; i += 64) {
+		bbs[i] = flash[BBS_AT + i] = (uint8_t)rnd(256);
+	}
+	memcpy(bbs, flash + BBS_AT, BBS_BYTES);
 	meshfw_keep_erase();
 	meshfw_keep_write(4, kept + STORE_BYTES + 2 * PAGE + 4, PAGE - 4);
 	meshfw_keep_write(0, kept + STORE_BYTES + 2 * PAGE, 4);
@@ -92,7 +101,7 @@ static bool keep_same(void)
 
 	return !meshfw_flash_read(NULL, MESHFW_STORE, 0, b, STORE_BYTES) &&
 	       !meshfw_flash_read(NULL, MESHFW_STATE, 0, b + STORE_BYTES, 2 * PAGE) && !memcmp(b, kept, sizeof(b)) &&
-	       !memcmp(meshfw_keep_page(), kept + sizeof(b), PAGE);
+	       !memcmp(meshfw_keep_page(), kept + sizeof(b), PAGE) && !memcmp(flash + BBS_AT, bbs, BBS_BYTES);
 }
 
 static void stage(int k)

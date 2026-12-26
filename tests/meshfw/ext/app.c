@@ -45,7 +45,7 @@
 #include "../../../zephcore/adapters/meshfw/meshfw_keep.c"
 #include "app.h"
 
-static void flash_start(void) { line_at = UINT32_MAX; ext_lock.taken = 0; meshfw_flash_init(); }
+static void flash_start(void) { line_at = UINT32_MAX; ext_holders = 0; meshfw_flash_init(); }
 
 const struct app OWN(app) = {
 	flash_start, meshfw_flash_read, meshfw_flash_write, meshfw_flash_erase, meshfw_flash_size, meshfw_flash_running_len,

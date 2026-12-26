@@ -6,11 +6,16 @@ file plays the stock companion between them, as zephcore/app/CompanionMesh.cpp b
     test_pc.py BENCH IMAGES"""
 
 import collections
+import io
+import json
+import os
 from pathlib import Path
 import re
 import struct
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "zephcore/tools/meshfw"))
@@ -235,7 +240,7 @@ def refusals():
     s = shelf(link)
     s.untried.add("1.19.1")
     p = program(link, prompt=lambda _: "n")
-    assert not p.update(p.pick(names(link)), s) and not link.said
+    assert not p.update(p.pick(names(link)), s) and set(link.said) == {"fw"}, link.said
     p = program(link)
     p.cmd(p.pick(["Hill 0"])[0], "set fw.lock usb")
     assert not p.update(p.pick(names(link)), s)
@@ -295,7 +300,40 @@ def once():
     return link
 
 
+def newest():
+    """Without a version: the newest release of the firmware that a node runs, downloaded once"""
+    names = ("1.19.1-2-ota", "1.19.1-ztc.2-ota", "1.19.1-ztc.3.1-ota", "1.19.1-ztc.3-ota", "1.19.2-ota", "1.19.3-zephcore")
+    empty, asked = io.BytesIO(), []
+    zipfile.ZipFile(empty, "w").close()
+
+    def get(url):
+        asked.append(url)
+        if "api.github.com" in url:
+            return json.dumps([{"tag_name": n, "draft": False, "prerelease": True} for n in names]).encode()
+        return empty.getvalue()
+
+    with tempfile.TemporaryDirectory() as cache:
+        os.environ["XDG_CACHE_HOME"] = cache
+        s = meshfw.Shelf(say=log.append)
+        s._get = get
+        for _ in range(2):
+            assert s.fetch(None, "ZephCore") == "1.19.2" and s.fetch(None, "ZephtaCore") == "1.19.1-ztc.3.1"
+        assert len(asked) == 4 and asked[-1].endswith("/1.19.1-ztc.3.1-ota/packages-1.19.1-ztc.3.1.zip"), asked
+        assert s.untried == {"1.19.1-2", "1.19.2", "1.19.1-ztc.2", "1.19.1-ztc.3", "1.19.1-ztc.3.1"}
+        try:
+            s.fetch("1.19.2", "ZephtaCore")
+            raise AssertionError("the other firmware")
+        except meshfw.Failure as e:
+            assert "takes the cable" in str(e)
+
+
 def versions():
+    for text, rev in (("1.19.1", 0), ("1.19.1-2", 2), ("1.19.1-ztc.3", 130), ("1.19.1-ztc.3.1", 131), ("1.19.1-ztc.12.9", 229)):
+        word = bytes([rev, 1, 19, 1])
+        assert meshfw.version_text(word) == text and meshfw.version_word(text).to_bytes(4, "little") == word
+        assert re.fullmatch(meshfw.VERSION, text)
+    order = ["1.19.1-ztc.2", "1.19.1-ztc.2.1", "1.19.1-ztc.3", "1.19.1-ztc.10", "1.19.2-ztc.1"]
+    assert sorted(reversed(order), key=meshfw.version_key) == order == sorted(reversed(order), key=meshfw.version_word)
     assert meshfw.version_text(bytes([0, 1, 19, 1])) == "1.19.1" and meshfw.version_text(bytes([2, 1, 19, 1])) == "1.19.1-2"
     order = ["1.9.0", "1.19.1", "1.19.1-2", "1.19.1-10", "1.19.2"]
     assert sorted(reversed(order), key=meshfw.version_key) == order
@@ -333,7 +371,7 @@ def framing():
     assert got == [b"ab", b"c"], got
 
 
-TESTS = (direct, through_repeaters, short_hashes, four_at_once, stop_and_go_on, passwords, refusals, no_patch, in_a_trial, once, other_messages, versions, framing)
+TESTS = (direct, through_repeaters, short_hashes, four_at_once, stop_and_go_on, passwords, refusals, no_patch, in_a_trial, once, other_messages, newest, versions, framing)
 
 if __name__ == "__main__":
     bad = 0

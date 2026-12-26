@@ -95,7 +95,7 @@ def build(group, only):
     extra = [f"-DCONFIG_ZEPHCORE_MESHFW_REVISION={revision}"] if revision != "0" else []
     for row in rows.splitlines():
         target, role, variant, confs, stem, *_ = row.split("|")
-        if role != "repeater" or variant or stem not in (only or RELEASED):
+        if role != "repeater" or variant not in ("", "zephtacore") or stem not in (only or RELEASED):
             continue
         nrf52 = group == "nrf"
         confs += f";{COMMON}{RELEASED.get(stem, 'meshfw' if nrf52 else 'meshfw_mcuboot')}.conf"

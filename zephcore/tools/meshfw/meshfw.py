@@ -78,15 +78,32 @@ def minutes(seconds):
 
 # ---- packages ----
 
-VERSION = r"\d+\.\d+\.\d+(?:-\d+)?"  # 1.19.2, or 1.19.2-1 for the first own release after it
+# 1.19.2, or 1.19.2-1 for our first own release after it. The same for ZephtaCore: 1.19.2-ztc.1 and 1.19.2-ztc.1.1
+VERSION = r"\d+\.\d+\.\d+(?:-ztc\.\d+(?:\.\d+)?|-\d+)?"
 
 
 def version_text(word):
-    return ".".join(str(b) for b in word[:0:-1]) + (f"-{word[0]}" if word[0] else "")
+    """As the node writes it (meshfw_text.c)"""
+    rev, text = word[0], ".".join(str(b) for b in word[:0:-1])
+    if rev >= 100:
+        n, own = divmod(rev - 100, 10)
+        return f"{text}-ztc.{n}" + (f".{own}" if own else "")
+    return text + (f"-{rev}" if rev else "")
+
+
+def version_word(text):
+    """The number in manifests and images"""
+    a, b, c, *rest = version_key(text)
+    rev = 100 + 10 * rest[0] + sum(rest[1:]) if firmware_of(text) == "ZephtaCore" else sum(rest)
+    return a << 24 | b << 16 | c << 8 | rev
 
 
 def version_key(text):
-    return tuple(int(x) for x in re.split("[.-]", text))
+    return tuple(int(x) for x in re.findall(r"\d+", text))
+
+
+def firmware_of(version):
+    return "ZephtaCore" if "-ztc." in version else "ZephCore"
 
 
 class Package:
@@ -140,6 +157,7 @@ class Shelf:
         self.say = say
         self.packages = []
         self.untried = set()  # releases that nobody has marked as proven on real boards
+        self.newest, self.fetched = {}, set()  # newest: of each firmware
         for f in files:
             p = Path(f)
             for x in sorted(p.glob("*.mfw")) if p.is_dir() else [p]:
@@ -173,24 +191,29 @@ class Shelf:
         except OSError as e:
             raise Failure(f"cannot download {url}: {e}") from None
 
-    def fetch(self, version):
-        """Makes the packages that lead to `version` available (None: the newest); returns the version."""
+    def fetch(self, version, firmware):
+        """Makes the packages that lead to `version` available (None: the newest of this firmware); returns the version."""
+        if version and firmware_of(version) != firmware:
+            raise Failure(f"it runs {firmware}, and {version} is {firmware_of(version)}. Changing over takes the cable")
         if self.local:
-            have = sorted({p.version for p in self.packages}, key=version_key)
+            have = sorted({p.version for p in self.packages if firmware_of(p.version) == firmware}, key=version_key)
             if not have or (version and version not in have):
-                raise Failure(f"no package for {version or 'any version'} in these files")
+                raise Failure(f"no package for {version or firmware} in these files")
             return version or have[-1]
+        version = version or self.newest.get(firmware)
         if not version:
             found = []
-            for r in json.loads(self._get(f"https://api.github.com/repos/{REPO}/releases?per_page=30") or b"[]"):
+            for r in json.loads(self._get(f"https://api.github.com/repos/{REPO}/releases?per_page=100") or b"[]"):
                 m = re.fullmatch(f"({VERSION})-ota", r["tag_name"])
-                if m and not r["draft"]:
+                if m and not r["draft"] and firmware_of(m[1]) == firmware:
                     found.append(m[1])
                     if r["prerelease"]:
                         self.untried.add(m[1])
             if not found:
-                raise Failure(f"{REPO} has no release with updates yet; give package files with --package")
-            version = max(found, key=version_key)
+                raise Failure(f"{REPO} has no release of {firmware} with updates yet; give package files with --package")
+            version = self.newest[firmware] = max(found, key=version_key)
+        if version in self.fetched:
+            return version
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "meshfw" / f"packages-{version}.zip"
         if not cache.exists():
             url = f"https://github.com/{REPO}/releases/download/{version}-ota/{cache.name}"
@@ -203,6 +226,7 @@ class Shelf:
             part.write_bytes(data)
             part.replace(cache)
         self._zip(cache.read_bytes())
+        self.fetched.add(version)
         return version
 
     def find(self, product, base, version_word):
@@ -638,6 +662,7 @@ def state_of(reply):
 class Program:
     def __init__(self, companion, yes=False, password=None, say=print, prompt=input, secret=getpass.getpass):
         self.co, self.yes, self.password, self.say, self.prompt, self.secret = companion, yes, password, say, prompt, secret
+        self.agreed = {}  # pre-releases: what the user said
 
     def confirm(self, question):
         return self.yes or self.prompt(f"{question} [Y/n] ").strip().lower() in ("", "y", "yes")
@@ -719,17 +744,36 @@ class Program:
         # Once: a second `reboot` would not be the same as one.
         self.say(self.co.command(node, text, tries=1) or "sent, but no answer came")
 
+    def _release(self, shelf, version, firmware):
+        """The version to install, None if the user does not want it"""
+        version = shelf.fetch(version, firmware)
+        if version not in self.agreed:
+            question = f"{version} is a pre-release: built and tested by a machine only. Go on?"
+            self.agreed[version] = version not in shelf.untried or self.confirm(question)
+            if self.agreed[version]:
+                self.say(f"release {version}")
+        return version if self.agreed[version] else None
+
     def _start(self, node, shelf, version, force, install):
-        """Tells one node to ask for its patch. True: we have to send."""
+        """Tells one node to ask for its patch. Returns the version if we have to send, else None."""
         reply = self.open(node)
+        said = re.search(VERSION, reply)
+        if not said:  # only while it restarts
+            raise Failure(f"{node.name} is still busy with the last update: {reply}")
+        try:
+            version = self._release(shelf, version, firmware_of(said[0]))
+        except Failure as e:
+            raise Failure(f"{node.name}: {e}") from None
+        if not version:
+            raise Failure(f"{node.name}: left as it is")
         running = re.search(f"running ({VERSION})", reply)
         if running and version_key(running[1]) >= version_key(version):
             self.say(f"{node.name}: already runs {running[1]}")
-            return False
+            return None
         if version in reply and state_of(reply) in HAS_ALL[:4]:
             self.say(f"{node.name}: {reply}")
-            return False
-        if state_of(reply) in ("trial", "installing", "restarting", "going back"):
+            return None
+        if state_of(reply) in ("trial", "installing", "going back"):
             raise Failure(f"{node.name} is still busy with the last update: {reply}")
         package = self.package_for(node, shelf, version)
         node = self.co.refresh(node)
@@ -740,20 +784,16 @@ class Program:
         if state_of(reply) not in ("asking", "getting", "building", "ready"):
             raise Failure(f"{node.name}: {reply}")
         self.say(f"{node.name}: {reply}")
-        return True
+        return version
 
     def update(self, nodes, shelf, version=None, duty=5.0, force=False, install=True):
-        version = shelf.fetch(version)
-        if version in shelf.untried and not self.confirm(f"{version} is a pre-release: built and tested by a machine only. Go on?"):
-            return False
-        self.say(f"release {version}")
         now = self.co.link.now
         sender = Sender(shelf.find, self.co.radio, now(), duty, force, say=self.say)
         todo, failed = {}, False
         for n in nodes:
             try:
-                if self._start(n, shelf, version, force, install):
-                    todo[n.key] = n
+                if target := self._start(n, shelf, version, force, install):
+                    todo[n.key] = n, target
             except Failure as e:
                 failed = True
                 self.say(str(e))
@@ -776,9 +816,9 @@ class Program:
             elif f and f[0] == ERR:
                 self.say("the companion could not send a packet; the repeater will ask for it again")
             if now() >= look and not sender.rounds and not sender.offers:
-                for key, n in list(todo.items()):
+                for key, (n, target) in list(todo.items()):
                     reply = self.co.command(n, "fw", tries=2)
-                    if reply and (state_of(reply) in HAS_ALL or f"running {version}" in reply):
+                    if reply and (state_of(reply) in HAS_ALL or f"running {target}" in reply):
                         del todo[key]
                         self.say(f"{n.name}: has everything. {reply}")
                     elif reply:

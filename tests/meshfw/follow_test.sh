@@ -45,4 +45,21 @@ run; [[ $(sed -n 5p code) == four ]] || fail "a second merge"
 before=$(git rev-parse HEAD)
 if run 2>/dev/null; then fail "a conflict must stop it"; fi
 [[ -z $(git status --porcelain) && $(git rev-parse HEAD) == "$before" ]] || fail "a conflict must change nothing"
+
+# The branch of ZephtaCore: its tags are 1.0.1-ztc.2, our own releases 1.0.1-ztc.2.1. Releases of ZephCore are not for it.
+git init -qb master "$t/ztc"; cd "$t/ztc"; mkdir -p zephcore .github/workflows
+beta() {
+    echo "set(ZEPHCORE_FIRMWARE_VERSION \"$1\")" >zephcore/CMakeLists.txt; echo "$1" >code; echo "zephyr_sdk: 1.0.1" >.github/workflows/build.yml
+    git add -A; git commit -qm "$1"; git tag "$1"
+}
+beta 1.0.1-ztc.9
+git clone -q "$t/ztc" "$t/ztcfork"; cd "$t/ztcfork"; git remote set-url origin "$t/origin.git"
+echo 1.0.1-ztc.9 >.github/upstream-release; git add -A; git commit -qm fork
+follow() { "$here/.github/follow-upstream.sh" "$t/ztc" "$@" >"$t/out"; }
+follow; grep -qx version=1.0.1-ztc.9 "$t/out" && grep -qx revision=0 "$t/out" || fail "ZephtaCore, first: $(cat "$t/out")"
+git push -q origin HEAD:refs/tags/1.0.1-ztc.9-ota
+follow; grep -qx version= "$t/out" || fail "ZephtaCore, nothing new"
+follow again; grep -qx version=1.0.1-ztc.9.1 "$t/out" && grep -qx revision=1 "$t/out" || fail "ZephtaCore, our own: $(cat "$t/out")"
+(cd "$t/ztc"; beta 1.0.1-ztc.10; git tag 1.0.9-zephcore)
+follow; grep -qx version=1.0.1-ztc.10 "$t/out" && [[ $(cat code) == 1.0.1-ztc.10 ]] || fail "ZephtaCore, a new one: $(cat "$t/out")"
 echo "follow-upstream: ok"

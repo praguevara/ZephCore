@@ -13,7 +13,7 @@
  *   keep     0xCF000         0xCF000          4 KB, identity, preferences and clock across an install
  *
  * With MESHFW_EXT (meshfw_ext.overlay) slot A goes on up to 0xCD000 (656 / 652 KB). Slot B and the package are
- * in the external flash, in the second megabyte; the first one stays with /ext, which a repeater does not use.
+ * in the external flash, in the second megabyte; the first one stays with /ext, which only a BBS (ZephtaCore) uses.
  *
  * None of this can change over the air: the loader is never written again. Another layout means a cable.
  */

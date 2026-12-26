@@ -51,13 +51,16 @@ bool zephcore_fs_mount_ext(void);
 void zephcore_fs_ext_power_down(void);
 
 /**
- * @brief Bring the /ext flash up for a user of its own partition (meshfw).
+ * @brief For a user of another partition of the /ext flash (meshfw): wake it, and
+ * nobody mounts, formats or powers it down until zephcore_fs_ext_end().
  *
- * Initialises the deferred flash, or wakes it. Idempotent.
- *
- * @return true if the flash is ready; always false on boards with no QSPI.
+ * @return true if the flash is ready. If false (always on boards with no QSPI) do not call _end().
  */
-bool zephcore_fs_ext_power_up(void);
+bool zephcore_fs_ext_begin(void);
+void zephcore_fs_ext_end(void);
+
+/** @brief That user is done for now: power the flash down, unless /ext is mounted. */
+void zephcore_fs_ext_idle(void);
 
 #ifdef __cplusplus
 }
