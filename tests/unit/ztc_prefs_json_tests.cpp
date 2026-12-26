@@ -251,3 +251,21 @@ TEST(pjson_vroom, "ZTC-PJSON-009", "Virtual room prefs survive server prefs.json
     CHECK(serverPrefsFromJson(d, legacy));
     CHECK(d.vroom.enabled == 0 && d.vroom.access == vroom::ACCESS_OPEN && d.vroom.password[0] == '\0');
 }
+
+TEST(pjson_keep, "ZTC-PJSON-MESHFW", "A repeater's prefs.json with every text at its longest fits the copy that an update over LoRa keeps") {
+    NodePrefs p = defaults();
+    auto fill = [](auto &text) { std::memset(text, 'W', sizeof(text) - 1); text[sizeof(text) - 1] = 0; };
+    fill(p.node_name); fill(p.password); fill(p.guest_password); fill(p.ro_password); fill(p.owner_info);
+    fill(p.wifi_ssid); fill(p.wifi_pwd); fill(p.vroom.password); fill(p.ping.mc.trigger); fill(p.ping.mt.trigger);
+    fill(p.mt.channel); p.mt.psk_len = mt::kAes256KeyLen;
+    for (auto &c : p.mt.channels) { fill(c.name); c.psk_len = mt::kAes256KeyLen; }
+    for (auto &n : p.mt.zerohop_nodes) n = 0xffffffffu;
+#ifdef CONFIG_ZEPHCORE_REPEATER_BBS
+    fill(p.bbs.publication); fill(p.bbs.password); fill(p.bbs.motd);
+    for (auto &l : p.bbs.sync_links) fill(l);
+#endif
+    MemStream s, d;
+    CHECK(serverPrefsToJson(p, s) && serverPrefsToJson(defaults(), d));
+    printf("prefs.json: %zu bytes by default, %zu at most\n", d.data.size(), s.data.size());
+    CHECK(s.data.size() < 3424);  /* MESHFW_KEEP_PREFS_MAX */
+}
