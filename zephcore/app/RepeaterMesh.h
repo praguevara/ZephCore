@@ -44,6 +44,9 @@
 #include "../helpers/bbs/BbsSync.h"
 #include <helpers/meshtastic/MtNodeInfo.h>  // mt::ChannelUtil
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE: firmware over LoRa (ADR 0022)
+#include <adapters/meshfw/ZephyrMeshfw.h>
+#endif
 
 struct RepeaterStats {
   uint16_t batt_milli_volts;
@@ -155,7 +158,11 @@ struct RepeaterShared {
   }
 };
 
-class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks {
+class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
+  , public MeshfwHost
+#endif
+{
   // ZEPHCORE: our board handle and datastore instead of FILESYSTEM* _fs.
   mesh::MainBoard& _board;
   // ZEPHCORE: the node state, before _cli (which is built from it).
@@ -491,6 +498,16 @@ private:
   static constexpr int FILTER_DUMP_LINES = 8;
   static constexpr uint32_t FILTER_DUMP_GAP_MS = 100;
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+  // ZEPHCORE: health evidence for a firmware trial.
+  uint32_t _fw_floods[8] = {};      // hashes of the last floods we forwarded
+  uint8_t _fw_floods_next = 0;
+  uint32_t _fw_trace_tag = 0;       // probe in flight, 0 = none
+  uint8_t _fw_probe_next = 0;       // which neighbour the next trace goes over
+  void fwNoteFloodSent(const mesh::Packet* pkt);
+  void fwNoteFloodHeard(const mesh::Packet* pkt);
+  void fwSendTrace();
+#endif
   void timeSyncTick();  // ZEPHCORE
   void handleRegionLoadLine(uint32_t sender_timestamp, char* command, char* reply);  // ZEPHCORE
 
@@ -606,6 +623,11 @@ protected:
   bool onSecondaryPeerPathRecv(int slot, mesh::Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
   void onSecondaryAnonDataRecv(int slot, mesh::Packet* packet, const uint8_t* secret, const mesh::Identity& sender, uint8_t* data, size_t len) override;
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
+  void onRawDataHeard(const mesh::Packet* packet) override;
+  void onTraceRecv(mesh::Packet* packet, uint32_t tag, uint32_t auth_code, uint8_t flags, const uint8_t* path_snrs,
+                   const uint8_t* path_hashes, uint8_t path_len) override;
+#endif
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
 
@@ -631,6 +653,14 @@ public:
                RepeaterShared& shared, mesh::PacketManager& mgr);  // ZEPHCORE: node state and packet manager from the role
 
   void begin(RepeaterDataStore* store);  // ZEPHCORE: was begin(FILESYSTEM* fs)
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
+  bool meshfwSend(const struct meshfw_path* path, const uint8_t* frame, uint32_t len) override;
+  uint32_t meshfwAirtime(uint32_t len) override { return _radio->getEstAirtimeFor(len + 2); }  // header, path length
+  bool meshfwIdle() override;
+  void meshfwProbe(uint32_t what) override;
+  const mesh::LocalIdentity& meshfwIdentity() override { return self_id; }
+  void meshfwWake() override { notifyWake(); }
+#endif
   void sendNodeDiscoverReq();
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }

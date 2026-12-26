@@ -59,6 +59,7 @@ add_executable(zephcore_unit
   unit/companion_serial_tests.cpp
   unit/route_hold_tests.cpp
   unit/chat_contacts_tests.cpp
+  unit/raw_forward_tests.cpp
   unit/client_acl_tests.cpp
   unit/env_sensor_tests.cpp
   unit/radiacode_tests.cpp
@@ -115,6 +116,30 @@ function(zephcore_test_options target)
   endif()
 endfunction()
 zephcore_test_options(zephcore_unit)
+
+# Mesh.cpp as a firmware-over-LoRa build compiles it (the raw data hook), and the parts of
+# the adapter that need no Zephyr. raw_forward_tests.cpp runs in both executables.
+add_executable(zephcore_meshfw_unit
+  unit/main.cpp
+  unit/raw_forward_tests.cpp
+  unit/meshfw_adapter_tests.cpp
+  support/hash_capture.cpp
+  support/identity_utils_boundary.cpp
+  ${PRODUCTION}/src/Dispatcher.cpp
+  ${PRODUCTION}/src/Identity.cpp
+  ${PRODUCTION}/src/Packet.cpp
+  ${PRODUCTION}/src/StaticPoolPacketManager.cpp
+  ${PRODUCTION}/src/Mesh.cpp
+  ${PRODUCTION}/src/ContentionTracker.cpp
+  ${PRODUCTION}/lib/monocypher/monocypher.c
+  ${PRODUCTION}/lib/monocypher/monocypher-ed25519.c
+)
+target_compile_features(zephcore_meshfw_unit PRIVATE cxx_std_17)
+target_compile_definitions(zephcore_meshfw_unit PRIVATE CONFIG_ZEPHCORE_PACKET_LOGGING=0 CONFIG_ZEPHCORE_MESHFW=1)
+target_include_directories(zephcore_meshfw_unit PRIVATE
+  support unit ${PRODUCTION} ${PRODUCTION}/include ${PRODUCTION}/helpers ${PRODUCTION}/helpers/compat
+  ${PRODUCTION}/lib/monocypher ${PRODUCTION}/adapters/meshfw)
+zephcore_test_options(zephcore_meshfw_unit)
 
 # Storage code on the pinned LittleFS (the west module; CI fetches it at the same revision).
 set(LITTLEFS_DIR "${CMAKE_CURRENT_LIST_DIR}/../modules/fs/littlefs" CACHE PATH "littlefs source")

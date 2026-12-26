@@ -31,9 +31,23 @@ include("${APP_DIR}/cmake/zephcore_board.cmake")
 #
 # Feeding the same partitions.overlay to MCUboot keeps both flash maps identical.
 zephcore_board_file(_board_partitions_file partitions.overlay)
+if("${EXTRA_CONF_FILE}" MATCHES "meshfw_mcuboot\\.conf")
+    # Two slots on boards whose usual build has one
+    zephcore_board_file(_fw_partitions partitions_meshfw.overlay)
+    if(_fw_partitions)
+        set(_board_partitions_file "${_fw_partitions}")
+    endif()
+endif()
 if(_board_partitions_file)
     set(mcuboot_EXTRA_DTC_OVERLAY_FILE "${_board_partitions_file}"
         CACHE INTERNAL "MCUboot partitions overlay: shared with the app image")
+endif()
+
+# Firmware over LoRa needs a bootloader that can go back to the previous image.
+if("${EXTRA_CONF_FILE}" MATCHES "meshfw_mcuboot\\.conf")
+    list(APPEND SB_EXTRA_CONF_FILE "${CMAKE_CURRENT_LIST_DIR}/meshfw.conf")
+    set(mcuboot_EXTRA_CONF_FILE "${CMAKE_CURRENT_LIST_DIR}/mcuboot.conf;${CMAKE_CURRENT_LIST_DIR}/mcuboot_meshfw.conf"
+        CACHE INTERNAL "mcuboot.conf is only the default, so it is named too")
 endif()
 
 find_package(Sysbuild REQUIRED HINTS $ENV{ZEPHYR_BASE})

@@ -38,6 +38,9 @@
 	};
 };
 
+/* First byte after the SoftDevice, for overlays that re-divide the application area (meshfw.overlay). */
+#define ZEPHCORE_APP_BASE 0x26000
+
 &flash0 {
 	partitions {
 		compatible = "fixed-partitions";

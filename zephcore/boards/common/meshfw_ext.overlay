@@ -1,0 +1,7 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * meshfw flash layout with the second image in the external flash (paired with
+ * meshfw_ext.conf): see meshfw.overlay.
+ */
+#define MESHFW_EXT
+#include "meshfw.overlay"

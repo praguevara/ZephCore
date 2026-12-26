@@ -41,6 +41,9 @@ void zephcore_fs_erase_settings(void);
  */
 bool zephcore_fs_mount_ext(void);
 
+/** @brief Mount /lfs if boot could not, on a volume formatted for it if need be. @return true if mounted */
+bool zephcore_fs_mount_or_format_lfs(void);
+
 /**
  * @brief Put the /ext flash into deep power-down, for a role that keeps
  * nothing on it (repeater, room server, observer).
@@ -51,6 +54,18 @@ bool zephcore_fs_mount_ext(void);
  * zephcore_fs_format_all() and zephcore_fs_mount_ext() resume the part.
  */
 void zephcore_fs_ext_power_down(void);
+
+/**
+ * @brief For a user of another partition of the /ext flash (meshfw): wake it, and
+ * nobody mounts, formats or powers it down until zephcore_fs_ext_end().
+ *
+ * @return true if the flash is ready. If false (always on boards with no QSPI) do not call _end().
+ */
+bool zephcore_fs_ext_begin(void);
+void zephcore_fs_ext_end(void);
+
+/** @brief That user is done for now: power the flash down, unless /ext is mounted. */
+void zephcore_fs_ext_idle(void);
 
 #ifdef __cplusplus
 }

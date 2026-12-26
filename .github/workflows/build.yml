@@ -126,6 +126,8 @@ jobs:
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/bbs_modem.conf"
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/radiacode.conf"
         west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/sensor.conf"
+        west build -b rak4631 zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw.conf"
+        west build -b sensecap_solar zephcore --pristine -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_ext.conf"
 
     # ZTC: explicit opt-in download for recoverable bench units.
     - run: |
@@ -184,6 +186,15 @@ jobs:
     - name: build firmwares
       run: bash build.sh esp32 repeaters
 
+    # Firmware over LoRa: compiled, not packaged; and its flash layer with the real MCUboot.
+    - name: compile-only roles
+      run: |
+        west build -b heltec_wifi_lora32_v43/esp32s3/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b lilygo_t3s3/esp32s3/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b xiao_esp32c6/esp32c6/hpcore zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b ttgo_tbeam/esp32/procpu zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        tests/meshfw/run.sh mcuboot
+
     - name: ccache stats
       if: always()
       run: ccache -s -vv
@@ -232,6 +243,13 @@ jobs:
         bash build.sh nrf54l
         bash build.sh mg24
         bash build.sh stm32wl
+
+    # Firmware over LoRa: compiled, not packaged.
+    - name: compile-only roles
+      run: |
+        west build -b xiao_nrf54l15/nrf54l15/cpuapp zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b seeed_lr2021_evk_lm20a/nrf54lm20a/cpuapp zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
+        west build -b xiao_mg24 zephcore --pristine --sysbuild -- -DEXTRA_CONF_FILE="boards/common/repeater.conf;boards/common/meshfw_mcuboot.conf"
 
     - name: ccache stats
       if: always()

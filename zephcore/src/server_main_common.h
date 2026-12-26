@@ -18,6 +18,10 @@
 /* Radio + mesh includes (shared header selects LR1110 or SX126x) */
 #include <src/RadioIncludes.h>
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+#include <adapters/meshfw/ZephyrMeshfw.h>
+#endif
+
 /* What the shared code needs from a role. The function pointers exist because
  * loop(), begin() and handleCommand() are not virtual on the mesh classes. */
 struct ServerRole {
@@ -36,6 +40,9 @@ struct ServerRole {
 	mesh::Mesh *mesh_b;
 	CommonCLICallbacks *callbacks_b;
 	NodePrefs *prefs_b;
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	MeshfwHost *fw_host;
+#endif
 #endif
 };
 

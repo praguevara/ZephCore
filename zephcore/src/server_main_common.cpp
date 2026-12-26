@@ -57,6 +57,7 @@ extern "C" void bt_ctlr_assert_handle(char *file, uint32_t line)
 #include <ZephyrRadiacode.h>
 #endif
 #include <zephyr_poweroff.h>
+#include <adapters/datastore/ZephyrFsFormat.h>
 #if IS_ENABLED(CONFIG_ZEPHCORE_ROLE_FORWARDER)
 #include <helpers/ForwarderPolicy.h>
 #endif
@@ -357,6 +358,10 @@ static void arm_maintenance_wake(void)
 			delay = next;
 		}
 	}
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	next = meshfw_loop();
+	delay = MIN(delay, next);
 #endif
 
 	if (delay < MAINTENANCE_MIN_MS) {
@@ -739,6 +744,13 @@ int server_main(const ServerRole &role)
 	}
 #endif
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	meshfw_early_init();
+	/* /lfs is no-format in these builds. A trial must not format either: the volume belongs to the image that may come back. */
+	if (!meshfw_trial()) {
+		zephcore_fs_mount_or_format_lfs();
+	}
+#endif
 	/* ZTC: Open NVS rescue copy before role check / first-boot format. */
 	data_store.openRescueCopy();
 
@@ -769,6 +781,10 @@ int server_main(const ServerRole &role)
 			rtc_clock.seedCurrentTime(rtc_epoch);
 		}
 	}
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	/* The RAM that keeps the time over a reset moves from build to build. */
+	meshfw_restore_clock(rtc_clock);
+#endif
 
 	/* GPS callbacks only.  Duty interval and repeater mode are applied by
 	 * apply_boot_prefs() after loadPrefs() below. */
@@ -821,7 +837,20 @@ int server_main(const ServerRole &role)
 	 * the layered entropy mixer + Ed25519 derive + reserved-prefix
 	 * guard inside ZephyrRNG::generateFirstBootIdentity. */
 	mesh::LocalIdentity self_identity;
-	if (!data_store.loadIdentity(self_identity)) {
+	bool have_identity = data_store.loadIdentity(self_identity);
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	bool restored = !have_identity && meshfw_restore_identity(self_identity);
+
+	if (restored) {
+		have_identity = true;
+		if (!meshfw_trial()) {	/* the old image is back: make it whole again */
+			data_store.saveIdentity(self_identity);
+		}
+	} else if (!have_identity && meshfw_trial()) {
+		meshfw_give_up_trial();
+	}
+#endif
+	if (!have_identity) {
 		LOG_INF("No identity found, generating new keypair...");
 		mesh::ZephyrRNG::generateFirstBootIdentity(self_identity);
 		data_store.saveIdentity(self_identity);
@@ -845,6 +874,17 @@ int server_main(const ServerRole &role)
 	 * configure on NodePrefs defaults (869.618 MHz) regardless of saved
 	 * settings: CLI readback looked correct but the hardware stayed on EU.
 	 * Every role binds this way; begin() refuses to start without it. */
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	/* Written out before loadPrefs(): without a file it would prefer an old binary one. */
+	if (restored || !meshfw_prefs_readable()) {
+		if (meshfw_restore_prefs(*role.prefs)) {
+			data_store.savePrefs(*role.prefs);
+			meshfw_prefs_restored();
+		} else {
+			LOG_WRN("no copy of the preferences: defaults");
+		}
+	}
+#endif
 	data_store.loadPrefs(*role.prefs);
 	lora_radio.setPrefs(role.prefs);
 #if IS_ENABLED(CONFIG_ZEPHCORE_ROLE_FORWARDER)
@@ -927,6 +967,10 @@ int server_main(const ServerRole &role)
 	 * Advert payload (including coords) is built when the work fires. */
 	LOG_INF("Initial advertisement scheduled in 10s");
 	k_work_schedule(&initial_advert_work, K_SECONDS(10));
+#endif
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+	meshfw_start(role.fw_host);
 #endif
 
 	/* USB CDC was initialized earlier (right after clearBootloaderMagic).

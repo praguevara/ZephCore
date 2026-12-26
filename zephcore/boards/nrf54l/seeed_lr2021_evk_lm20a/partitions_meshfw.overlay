@@ -1,0 +1,24 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * MCUboot and two slots, for meshfw_mcuboot.conf. The file system stays where the plain build has it.
+ *
+ *   0x000000    62 KB   MCUboot
+ *   0x010000   864 KB   slot 0, every image is linked here
+ *   0x0E8000   864 KB   slot 1
+ *   0x1C0000   128 KB   LittleFS
+ */
+
+&cpuapp_rram {
+	partitions {
+		slot0_partition: partition@10000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-0";
+			reg = <0x10000 0xD8000>;
+		};
+		slot1_partition: partition@e8000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-1";
+			reg = <0xE8000 0xD8000>;
+		};
+	};
+};

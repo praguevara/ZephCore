@@ -318,6 +318,12 @@ endforeach()
 # MCUboot looks for the OTA image at a different address than the app writes it
 # to and OTA silently reverts on reboot.
 zephcore_board_file(ZEPHCORE_BOARD_PARTITIONS partitions.overlay)
+if("meshfw_mcuboot" IN_LIST _user_conf_names)
+    zephcore_board_file(_fw_partitions partitions_meshfw.overlay)
+    if(_fw_partitions)
+        set(ZEPHCORE_BOARD_PARTITIONS "${_fw_partitions}")
+    endif()
+endif()
 zephcore_add_overlay("${ZEPHCORE_BOARD_PARTITIONS}")
 
 set(EXTRA_CONF_FILE "${ZEPHCORE_CONFS}" CACHE STRING "" FORCE)
@@ -375,6 +381,13 @@ add_definitions(-DFIRMWARE_BUILD_EPOCH=${ZEPHCORE_BUILD_EPOCH}u)
 set(_zc_fw_version "${ZEPHCORE_FIRMWARE_VERSION}")
 if(CONFIG_ZEPHCORE_LBT_LOGGING)
     string(APPEND _zc_fw_version "+lbtlog")   # diagnostic build, visible in `ver`
+endif()
+if(CONFIG_ZEPHCORE_MESHFW)
+    # Tells an OTA build from the stock one: a stock UF2 dropped on it replaces the loader.
+    string(APPEND _zc_fw_version "-ota")
+    if(CONFIG_ZEPHCORE_MESHFW_REVISION GREATER 0)
+        string(APPEND _zc_fw_version ".${CONFIG_ZEPHCORE_MESHFW_REVISION}")
+    endif()
 endif()
 add_definitions(-DFIRMWARE_VERSION="${_zc_fw_version}")
 # Advert tag (CONFIG_ZEPHCORE_ADVERT_TAG) carries minor/patch of a 1.x version.
@@ -904,7 +917,7 @@ endif()
 # This runs after ALL build steps (linking, objcopy) via a custom target
 # Only applicable on nRF52 boards with Adafruit bootloader
 find_program(ADAFRUIT_NRFUTIL adafruit-nrfutil)
-if(ADAFRUIT_NRFUTIL AND ZEPHCORE_PLATFORM STREQUAL "nrf52")
+if(ADAFRUIT_NRFUTIL AND ZEPHCORE_PLATFORM STREQUAL "nrf52" AND NOT CONFIG_ZEPHCORE_MESHFW)
   set(DFU_ZIP "${CMAKE_BINARY_DIR}/zephyr/zephyr.zip")
   set(DFU_HEX "${CMAKE_BINARY_DIR}/zephyr/zephyr.hex")
   add_custom_target(dfu_zip ALL
@@ -926,3 +939,8 @@ endif()
 
 # ZTC: fork build additions
 include(${CMAKE_CURRENT_SOURCE_DIR}/zephtacore.cmake)
+
+# ========== Firmware over LoRa (meshfw): core, adapter, loader, seed image ==========
+if(CONFIG_ZEPHCORE_MESHFW)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/meshfw.cmake)
+endif()

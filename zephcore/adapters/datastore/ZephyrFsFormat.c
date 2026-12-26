@@ -38,6 +38,9 @@ static void flatten(uint8_t id, const char *tag)
 	flash_area_close(fap);
 }
 
+/* Who uses the /ext flash or switches it on or off. The flash has partitions of others too (meshfw), on another thread. */
+static K_MUTEX_DEFINE(ext_lock);
+
 #if PARTITION_EXISTS(qspi_storage_partition)
 /* Bring up the deferred-init flash under /ext on first use (a boot-time probe
  * can beat a cold rail). Idempotent: -EALREADY means an earlier call ran the
@@ -61,7 +64,34 @@ static void ext_flash_init(void)
 }
 #endif
 
-void zephcore_fs_ext_power_down(void)
+bool zephcore_fs_ext_begin(void)
+{
+#if PARTITION_EXISTS(qspi_storage_partition)
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	ext_flash_init();
+	if (device_is_ready(PARTITION_DEVICE(qspi_storage_partition))) {
+		return true;
+	}
+	k_mutex_unlock(&ext_lock);
+#endif
+	return false;
+}
+
+void zephcore_fs_ext_end(void)
+{
+	k_mutex_unlock(&ext_lock);
+}
+
+void zephcore_fs_ext_idle(void)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	if (!zephcore_fs_is_mounted(EXT_MNT_POINT)) {
+		zephcore_fs_ext_power_down();
+	}
+	k_mutex_unlock(&ext_lock);
+}
+
+static void ext_power_down(void)
 {
 #if PARTITION_EXISTS(qspi_storage_partition)
 	const struct device *dev = PARTITION_DEVICE(qspi_storage_partition);
@@ -101,7 +131,14 @@ void zephcore_fs_ext_power_down(void)
 #endif
 }
 
-bool zephcore_fs_mount_ext(void)
+void zephcore_fs_ext_power_down(void)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	ext_power_down();
+	k_mutex_unlock(&ext_lock);
+}
+
+static bool mount_ext(void)
 {
 #if DT_NODE_EXISTS(DT_NODELABEL(qspi_lfs))
 	if (zephcore_fs_is_mounted(EXT_MNT_POINT)) {
@@ -132,7 +169,39 @@ void zephcore_fs_erase_settings(void)  /* ZTC */
 #endif
 }
 
-bool zephcore_fs_format_all(bool *out_ext_mounted)
+bool zephcore_fs_mount_ext(void)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	bool mounted = mount_ext();
+
+	k_mutex_unlock(&ext_lock);
+	return mounted;
+}
+
+bool zephcore_fs_mount_or_format_lfs(void)
+{
+	if (zephcore_fs_is_mounted(LFS_MNT_POINT)) {
+		return true;
+	}
+	FS_FSTAB_DECLARE_ENTRY(DT_NODELABEL(lfs));
+#if DT_PROP(DT_NODELABEL(lfs), no_format)
+	/* Not by itself at boot (meshfw.overlay), but here it is what was asked for. */
+	FS_FSTAB_ENTRY(DT_NODELABEL(lfs)).flags &= ~FS_MOUNT_FLAG_NO_FORMAT;
+#endif
+
+	/* littlefs_mount() formats blank flash, then mounts. */
+	int rc = fs_mount(&FS_FSTAB_ENTRY(DT_NODELABEL(lfs)));
+	bool mounted = zephcore_fs_is_mounted(LFS_MNT_POINT);
+
+	if (mounted) {
+		LOG_INF("%s mounted (rc=%d)", LFS_MNT_POINT, rc);
+	} else {
+		LOG_ERR("%s mount FAILED (rc=%d)", LFS_MNT_POINT, rc);
+	}
+	return mounted;
+}
+
+static bool format_all(bool *out_ext_mounted)
 {
 	LOG_INF("format: starting...");
 
@@ -166,15 +235,7 @@ bool zephcore_fs_format_all(bool *out_ext_mounted)
 	flatten(PARTITION_ID(qspi_storage_partition), "qspi_storage_partition");
 #endif
 
-	/* Remount: littlefs_mount() auto-formats blank flash, then mounts. */
-	int rc = fs_mount(&FS_FSTAB_ENTRY(DT_NODELABEL(lfs)));
-	bool mounted = zephcore_fs_is_mounted(LFS_MNT_POINT);
-
-	if (mounted) {
-		LOG_INF("format: %s remounted (rc=%d)", LFS_MNT_POINT, rc);
-	} else {
-		LOG_ERR("format: %s remount FAILED (rc=%d)", LFS_MNT_POINT, rc);
-	}
+	bool mounted = zephcore_fs_mount_or_format_lfs();
 
 #if DT_NODE_EXISTS(DT_NODELABEL(qspi_lfs))
 	/* Remount /ext too, or a runtime format leaves it down for the session and
@@ -188,5 +249,14 @@ bool zephcore_fs_format_all(bool *out_ext_mounted)
 	}
 #endif
 
+	return mounted;
+}
+
+bool zephcore_fs_format_all(bool *out_ext_mounted)
+{
+	k_mutex_lock(&ext_lock, K_FOREVER);
+	bool mounted = format_all(out_ext_mounted);
+
+	k_mutex_unlock(&ext_lock);
 	return mounted;
 }

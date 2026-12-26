@@ -144,7 +144,8 @@ zephcore/
 │   └── zephyr-new/         # New files (LR11xx/LR20xx drivers, native Linux SPI/GPIO, DTS bindings)
 │
 ├── lib/monocypher/         # Vendored crypto library (Ed25519/X25519)
-├── tools/                  # Formatter (flash erase) + LR1110 firmware updater
+├── lib/meshfw/             # Firmware over LoRa: portable core, patch decoder, loader (PROTOCOL.md)
+├── tools/                  # Formatter (flash erase), LR1110 firmware updater, meshfw/ (seed image, packages, the PC program)
 ├── CMakeLists.txt          # Build orchestration
 ├── Kconfig                 # All ZephCore configuration options
 ├── Kconfig.psram           # ESP32 PSRAM auto-enable from devicetree
@@ -1337,8 +1338,10 @@ New drivers in `patches/zephyr-new/` (LR11xx, LR20xx, the ZephCore operation lay
 
 **nRF52840 SD v6**: SoftDevice 152KB → App 680KB → NVS 16KB → LFS 128KB → UF2 48KB
 **nRF52840 SD v7**: SoftDevice 156KB → App 676KB → NVS 16KB → LFS 128KB → UF2 48KB
+**nRF52840 with `meshfw.conf`** (either SoftDevice): the App area becomes loader 4KB → job pages 8KB → slot A 332KB (v6) / 328KB (v7) → slot B 324KB @0x7C000 → core records 8KB @0xCD000 → keep page 4KB @0xCF000. In slot B the staged image starts one page in (the previous image lies at its start after an install) and the package fills it from the top page downwards; `meshfw_store_pages()` divides the rest. **With `meshfw_ext.conf`** slot A goes on to 0xCD000 (656KB / 652KB); slot B (660KB) and the package (160KB) are in the second megabyte of the QSPI flash, and `/ext` keeps the first. The loader drives that chip by hand as plain SPI
 **ESP32 (4MB)**: Boot + App → LFS 192KB + NVS 16KB
 **ESP32-S3 (8/16MB)**: Boot + App → LFS 384KB + NVS 16KB
+**With `meshfw_mcuboot.conf`**: on ESP32 the partitions are unchanged; nRF54L and MG24 get MCUboot and two slots below LFS (`partitions_meshfw.overlay`: nRF54L15 2 × 636KB, LM20A 2 × 864KB, MG24 2 × 672KB). Slot 1 from its start: staged or previous image; from its end: 256KB (boards with 8MB or less: 64KB) for MCUboot's trailer → keep page 4KB → order 4KB → core records 8KB → package 160KB (`meshfw_mcuboot.c`)
 **ESP32-S31 (16MB)**: MCUboot @0x2000 → App slots @0x10000 (2 × 7.75MB) → LFS 384KB → NVS 16KB
 **nRF54L15**: MCUboot 64KB → App 1272KB → LFS 92KB
 **EFR32MG24**: MCUboot 48KB (reserved) → App 1344KB → LFS 144KB
@@ -1494,6 +1497,8 @@ Codes `0x80`–`0x90` (`PUSH_CODE_*` in `app/CompanionMesh.h`). Most used:
 | `/lfs/repeater/acl` | Client ACL | 136B × N records |
 | `/lfs/repeater/regions2` | Region map | Header + 164B × N entries |
 | `/lfs/repeater/sensor` | Sensor alert rules, series, read interval | One versioned blob (`SensorRules::save()`), atomic replace; a damaged one is ignored for the defaults |
+| `meshfw_state` (raw, 0xCD000, `meshfw.conf` and `meshfw_ext.conf` builds) | Records of the update core: log, settings, the order | 128B records with CRC, two pages in turn |
+| `meshfw_keep` (raw, 0xCF000, `meshfw.conf` and `meshfw_ext.conf` builds) | Identity, `prefs.json` and wall clock as they were before an install, with the numbers of both settings formats, hourly clock during a trial | `struct meshfw_keep`; restored only in or after that trial, wiped by `erase` |
 | `storage_partition` (NVS, 0xD0000 nRF52) | BLE bonds + Zephyr settings | NVS settings backend (≥1.16.2; old `/lfs/settings` file detected by self-heal) |
 
 > **Roles are not interchangeable, but ZephtaCore preserves volumes on switch.** In upstream
@@ -1623,6 +1628,8 @@ deliberately diagnostic-only and recover nothing.
 | BLE TX timeout | `ZephyrBLE.cpp` (`BLE_TX_TIMEOUT_MS`) | 2 s | `ble_tx_in_progress` set with no completion callback → clear the flag and proceed to the next TX. Sits 3 s inside the 5 s supervision timeout. |
 | USB partial-input | `ZephyrCompanionUSB.cpp` (`USB_FRAME_TIMEOUT_MS`) | byte-driven | Mid-frame or mid-text-line too long → reset parser to `USB_RX_IDLE`. **Not a timer** — it only runs when bytes arrive, so it never wakes a sleeping node. |
 | Buzzer safety | `helpers/ui/buzzer.c` (`BUZZER_TONE_MAX_MS`) | 2 s | Note handler stalls → silence PWM + amp off. The PWM block is autonomous and would otherwise drive the pin forever after a crash or work-queue stall. |
+
+| Firmware trial | `lib/meshfw` (`trial_tick`), loader `lib/meshfw/zcboot.c` | 24 to 72 h of up time; 3 starts | No proof of relaying by 72 h, a changed identity, or three starts without a verdict → the previous image comes back. `meshfw.conf` builds only (ADR 0022); with `meshfw_mcuboot.conf` MCUboot allows one start. |
 
 ### 15.2 Unnamed, same job
 

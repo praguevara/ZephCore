@@ -1,0 +1,29 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * MCUboot and two slots, for meshfw_mcuboot.conf. The file system stays where the plain build has it.
+ *
+ *   0x000000    48 KB   MCUboot
+ *   0x00C000   672 KB   slot 0, every image is linked here
+ *   0x0B4000   672 KB   slot 1
+ *   0x15C000   144 KB   LittleFS
+ */
+
+&flash0 {
+	partitions {
+		/* By name: MCUboot does not see board.overlay, so it still has the partitions of Zephyr. */
+		/delete-node/ partition@c000;
+		/delete-node/ partition@c4000;
+		/delete-node/ partition@17c000;
+
+		slot0_partition: partition@c000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-0";
+			reg = <0xC000 0xA8000>;
+		};
+		slot1_partition: partition@b4000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-1";
+			reg = <0xB4000 0xA8000>;
+		};
+	};
+};

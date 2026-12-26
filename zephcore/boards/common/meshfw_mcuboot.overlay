@@ -1,0 +1,18 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Paired with meshfw_mcuboot.conf. A board whose usual build has no second slot brings its layout in
+ * partitions_meshfw.overlay, else the partitions stay as they are (meshfw_mcuboot.c).
+ */
+
+/ {
+	chosen {
+		zephyr,code-partition = &slot0_partition;
+	};
+};
+
+/* As in meshfw.overlay: a trial must never format, and a newer image must not raise the
+ * on-disk version under the older one it may give way to. */
+&lfs {
+	no-format;
+	disk-version = <0x00020001>;
+};

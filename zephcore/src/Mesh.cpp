@@ -159,6 +159,11 @@ DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
     return ACTION_RELEASE;
   }
 
+#ifdef CONFIG_ZEPHCORE_MESHFW
+  // ZEPHCORE: a firmware piece on its way through is useful to every node of that build.
+  if (pkt->isRouteDirect() && pkt->getPayloadType() == PAYLOAD_TYPE_RAW_CUSTOM) onRawDataHeard(pkt);
+#endif
+
   if (pkt->isRouteDirect() && pkt->getPathHashCount() > 0) {
     // check for 'early received' ACK
     if (pkt->getPayloadType() == PAYLOAD_TYPE_ACK) {

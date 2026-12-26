@@ -1,0 +1,109 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * meshfw flash layout (paired with meshfw.conf): the application area is divided
+ * into a 4 KB loader, two job pages, the running image (slot A) and slot B. The
+ * settings store, LittleFS and the UF2 bootloader keep their addresses.
+ *
+ *            SoftDevice v6   SoftDevice v7
+ *   loader   0x26000         0x27000          4 KB, never written by the application
+ *   jobs     0x27000         0x28000          8 KB
+ *   slot A   0x29000         0x2A000          332 / 328 KB, every image is linked here
+ *   slot B   0x7C000         0x7C000          324 KB: staged or previous image, packages from the top down
+ *   state    0xCD000         0xCD000          8 KB, records of the portable core
+ *   keep     0xCF000         0xCF000          4 KB, identity, preferences and clock across an install
+ *
+ * With MESHFW_EXT (meshfw_ext.overlay) slot A goes on up to 0xCD000 (656 / 652 KB). Slot B and the package are
+ * in the external flash, in the second megabyte; the first one stays with /ext, which only a BBS (ZephtaCore) uses.
+ *
+ * None of this can change over the air: the loader is never written again. Another layout means a cable.
+ */
+#ifdef MESHFW_EXT
+#define SLOT_A_END 0xcd000
+#else
+#define SLOT_A_END 0x7c000
+#endif
+
+/delete-node/ &code_partition;
+
+/ {
+	chosen {
+		zephyr,code-partition = &meshfw_slot_a;
+	};
+};
+
+&flash0 {
+	partitions {
+#if ZEPHCORE_APP_BASE == 0x26000
+		meshfw_loader: partition@26000 {
+			label = "meshfw-loader";
+			read-only;
+			reg = <0x00026000 0x00001000>;
+		};
+		meshfw_jobs: partition@27000 {
+			label = "meshfw-jobs";
+			reg = <0x00027000 0x00002000>;
+		};
+		meshfw_slot_a: partition@29000 {
+			label = "image-a";
+			reg = <0x00029000 (SLOT_A_END - 0x29000)>;
+		};
+#elif ZEPHCORE_APP_BASE == 0x27000
+		meshfw_loader: partition@27000 {
+			label = "meshfw-loader";
+			read-only;
+			reg = <0x00027000 0x00001000>;
+		};
+		meshfw_jobs: partition@28000 {
+			label = "meshfw-jobs";
+			reg = <0x00028000 0x00002000>;
+		};
+		meshfw_slot_a: partition@2a000 {
+			label = "image-a";
+			reg = <0x0002A000 (SLOT_A_END - 0x2A000)>;
+		};
+#else
+#error "meshfw needs nrf52_partitions_sdv6.dtsi or nrf52_partitions_sdv7.dtsi"
+#endif
+#ifndef MESHFW_EXT
+		meshfw_slot_b: partition@7c000 {
+			label = "image-b";
+			reg = <0x0007C000 0x00051000>;
+		};
+#endif
+		meshfw_state: partition@cd000 {
+			label = "meshfw-state";
+			reg = <0x000CD000 0x00002000>;
+		};
+		meshfw_keep: partition@cf000 {
+			label = "meshfw-keep";
+			reg = <0x000CF000 0x00001000>;
+		};
+	};
+};
+
+#ifdef MESHFW_EXT
+&qspi_storage_partition {
+	reg = <0x00000000 0x00100000>;
+};
+
+&qspi_flash {
+	partitions {
+		meshfw_slot_b: partition@100000 {
+			label = "image-b";
+			reg = <0x00100000 0x000A5000>;	/* a page more than the larger slot A */
+		};
+		meshfw_store: partition@1a5000 {
+			label = "meshfw-store";
+			reg = <0x001A5000 0x00028000>;	/* 40 pages: one for the manifest, and the 960 pieces the core takes */
+		};
+	};
+};
+#endif
+
+/* A volume that does not mount is not formatted behind the application's back (a
+ * trial must never format), and a newer image does not raise the on-disk version
+ * under the older one it may give way to. */
+&lfs {
+	no-format;
+	disk-version = <0x00020001>;
+};

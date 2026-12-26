@@ -721,6 +721,9 @@ bool RepeaterMesh::filterRecvFloodPacket(mesh::Packet* packet) {
   if (_prefs.twin_guard) {
     _shared.twins.noteReception(packet, pathHasSelf(packet), (uint32_t)_ms->getMillis());
   }
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+  fwNoteFloodHeard(packet);
+#endif
   // ZTC: mc.fw.* receive limits (off by default), never on a packet addressed to an identity of this node.
   if (FwdFilter::isAddressedTo(packet, self_id.pub_key[0]) || addressedToVirtual(packet)) return false;
   const uint32_t hash = fw::verdictKey(*packet);
@@ -942,6 +945,9 @@ void RepeaterMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len)
 
 // ZEPHCORE: ours. Packet logging through helpers/PacketLog.h.
 void RepeaterMesh::logRx(mesh::Packet* pkt, int len, float score) {
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
+  meshfw_note_evidence(MESHFW_EV_HEARD);
+#endif
   packet_log_rx(getLogDateTime(), pkt, _radio->getLastRSSI(), score, _radio->getEstAirtimeFor(len));
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
   _mtport.noteAirtime((uint32_t)_ms->getMillis());  // ZTC
@@ -962,6 +968,9 @@ void RepeaterMesh::logTx(mesh::Packet* pkt, int len) {
 // ZTC: charge originated BBS sync at TX time.
 #if IS_ENABLED(CONFIG_ZEPHCORE_REPEATER_BBS)
   bbsSyncOnTx(pkt);
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
+  fwNoteFloodSent(pkt);
 #endif
   packet_log_tx(getLogDateTime(), pkt);
 #if IS_ENABLED(CONFIG_ZEPHTACORE_MESHTASTIC)
@@ -1392,8 +1401,98 @@ void RepeaterMesh::onControlDataRecv(mesh::Packet* packet) {
       return;
     }
     putNeighbour(id, rtc_clock.getCurrentTime(), packet->getSNR());
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
+    meshfw_note_evidence(MESHFW_EV_ANSWERED);
+#endif
   }
 }
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+// ZEPHCORE: firmware over LoRa (ADR 0022): the mesh side of adapters/meshfw.
+#define MESHFW_TX_PRIORITY  0xFE   // the least important one the queue still sends (0xFF never leaves it)
+
+void RepeaterMesh::onRawDataHeard(const mesh::Packet* packet) {
+  meshfw_note_frame(packet->payload, packet->payload_len);
+}
+
+bool RepeaterMesh::meshfwSend(const struct meshfw_path* path, const uint8_t* frame, uint32_t len) {
+  auto pkt = createRawData(frame, len);
+  if (!pkt) return false;
+  // Not sendDirect() or sendZeroHop(): they queue at priority 0, before user traffic, and
+  // take a place in the relays' duplicate table. The relays on the path do send it first.
+  pkt->header |= ROUTE_TYPE_DIRECT;
+  pkt->path_len = 0;
+  if (path && path->count > 0) {
+    pkt->setPathHashSizeAndCount(path->hash_size, path->count);
+    memcpy(pkt->path, path->hash, path->count * path->hash_size);
+  }
+  sendPacket(pkt, MESHFW_TX_PRIORITY);
+  return true;
+}
+
+bool RepeaterMesh::meshfwIdle() {
+  return !_radio->isTxActive() && !_radio->isReceiving() && _mgr->getOutboundTotal() == 0;
+}
+
+void RepeaterMesh::meshfwProbe(uint32_t what) {
+  if (what & MESHFW_EV_ANSWERED) sendNodeDiscoverReq();
+  if (what & MESHFW_EV_TRACE) fwSendTrace();
+  // a packet heard and a flood relayed on cannot be asked for: they come with traffic
+}
+
+// TRACE me > n > me > n, which I hear n send: receiving, sending and the direct relay path.
+void RepeaterMesh::fwSendTrace() {
+#if MAX_NEIGHBOURS
+  for (int k = 0; k < MAX_NEIGHBOURS; k++) {
+    const NeighbourInfo& n = neighbours[(_fw_probe_next + k) % MAX_NEIGHBOURS];
+    if (n.heard_timestamp == 0) continue;
+    _fw_probe_next = (_fw_probe_next + k + 1) % MAX_NEIGHBOURS;
+
+    const uint8_t flags = 2;   // 4-byte hashes
+    uint8_t path[12];
+    n.id.copyHashTo(&path[0], 4);
+    self_id.copyHashTo(&path[4], 4);
+    n.id.copyHashTo(&path[8], 4);
+    getRNG()->random((uint8_t*)&_fw_trace_tag, 4);
+    if (_fw_trace_tag == 0) _fw_trace_tag = 1;
+    auto pkt = createTrace(_fw_trace_tag, 0, flags);
+    if (pkt) sendDirect(pkt, path, sizeof(path), (uint32_t)0);
+    return;
+  }
+#endif
+}
+
+void RepeaterMesh::onTraceRecv(mesh::Packet* packet, uint32_t tag, uint32_t auth_code, uint8_t flags,
+                               const uint8_t* path_snrs, const uint8_t* path_hashes, uint8_t path_len) {
+  if (_fw_trace_tag != 0 && tag == _fw_trace_tag && packet->path_len >= 3) {
+    _fw_trace_tag = 0;
+    meshfw_note_evidence(MESHFW_EV_TRACE);
+  }
+}
+
+void RepeaterMesh::fwNoteFloodSent(const mesh::Packet* pkt) {
+  uint8_t n = pkt->getPathHashCount(), sz = pkt->getPathHashSize();
+  if (!pkt->isRouteFlood() || n == 0 || !self_id.isHashMatch(&pkt->path[(n - 1) * sz], sz)) return;
+  _fw_floods[_fw_floods_next] = mesh::ContentionTracker::computePacketHash32(pkt);
+  _fw_floods_next = (_fw_floods_next + 1) % ARRAY_SIZE(_fw_floods);
+}
+
+// One we forwarded, now with another node's hash after ours: it was relayed on.
+void RepeaterMesh::fwNoteFloodHeard(const mesh::Packet* pkt) {
+  uint8_t n = pkt->getPathHashCount(), sz = pkt->getPathHashSize();
+  for (int i = 0; i + 1 < n; i++) {
+    if (!self_id.isHashMatch(&pkt->path[i * sz], sz)) continue;
+    uint32_t h = mesh::ContentionTracker::computePacketHash32(pkt);
+    for (uint32_t f : _fw_floods) {
+      if (f == h) {
+        meshfw_note_evidence(MESHFW_EV_FLOOD);
+        return;
+      }
+    }
+    return;
+  }
+}
+#endif
 
 void RepeaterMesh::sendNodeDiscoverReq() {
   uint8_t data[10];
@@ -1628,6 +1727,9 @@ void RepeaterMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_
 
 // ZEPHCORE: ours. Zephyr storage.
 bool RepeaterMesh::formatFileSystem() {
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE: the copies made before an install go too
+  meshfw_forget_copies();
+#endif
   if (_store) {
     return _store->formatFileSystem();
   }
@@ -1888,6 +1990,11 @@ void RepeaterMesh::handleCommand(uint32_t sender_timestamp, char* command, char*
   if (handleUplinkCommand(command, reply, _cli.replyCap(sender_timestamp))) {  // ZTC: cap
     return;
   }
+#endif
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
+  // ZEPHCORE: `fw`, `set fw.*`, `get fw.*`, and the commands a trial refuses.
+  if (meshfw_command(command, sender_timestamp == 0, reply, CLI_REMOTE_REPLY_SIZE - hdr_used)) return;
 #endif
 
   // ZEPHCORE: `filter ...` (dead-pair filter). The switch is a pref; the
