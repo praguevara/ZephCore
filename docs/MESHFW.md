@@ -1,6 +1,6 @@
 # Updating repeaters over LoRa
 
-> **Not yet run on real hardware or on a radio.** Everything here was tested on a PC and in emulators. Try it on a node on your desk, cable at
+> **Hardly run on real hardware.** A P1 has started it (26 Dec 2026); no update has gone over a radio yet. Everything else was tested on a PC and in emulators. Try it on a node on your desk, cable at
 > hand, before any node that you cannot reach.
 
 You run one program on your PC, with your companion radio attached. It fetches a small patch, tells your repeater as its admin
@@ -23,7 +23,7 @@ There are two firmwares, for the same boards:
 
 One radio listens to one setting. So ZephtaCore repeats Meshtastic only if both networks use the same frequency, bandwidth and spreading factor.
 MeshCore's EU/UK Narrow (869.618 MHz, 62.5 kHz, SF8) and Meshtastic's SFNarrow (the same with SF7) do not fit together. A node that ran ZephCore keeps its radio settings;
-a blank one starts with ZephtaCore's preset, which is SF7: check `get radio` before it goes on a roof.
+a new one starts with SF7 in both firmwares: check `get radio` before it goes on a roof.
 Updates go over MeshCore in both. `meshfw.py` sees which one a repeater runs and stays with it; changing from one to the other takes the cable.
 
 ZephtaCore's BBS is off by default, and its storage starts empty after the first install: on the V4.3 `mc.bbs.reset confirm`, then `mc.bbs.enable on`. On the P1 it gets one megabyte, the other one is for updates.
@@ -33,10 +33,13 @@ Take the file for your board from the newest `-ota` [release](../../../releases)
 
 | Chip | File | How |
 |---|---|---|
-| SenseCAP Solar P1 | `sensecap_solar-...repeater-ota.uf2` | Double-press reset, copy it to the USB drive. Or send the `.zip` with a DFU app |
+| SenseCAP Solar P1 | `sensecap_solar-...repeater-ota.uf2` | Double-press reset, copy it to the USB drive. Without buttons, over USB: `uvx adafruit-nrfutil dfu serial --package FILE.zip -p PORT -b 115200 --singlebank --touch 1200`. Or send the `.zip` with a Bluetooth DFU app |
 | Heltec V4.3 | `heltec_wifi_lora32_v43-...-ota-merged.bin` | `python3 -m esptool write-flash 0x0 FILE`, or a web flasher at address 0. **Do not erase first** |
 
-Name, identity, settings and regions stay. On the P1, whatever a companion firmware kept in the external flash is lost. The V4.3 needs this file even if its firmware is up to date: it holds another bootloader, one that can
+**From stock MeshCore everything is wiped:** name, password, settings and the identity. ZephCore stores them in another way, in the same place. So note them first, over USB: `get prv.key` (keep it
+secret), `get name`, `get radio`, `get lat`, `get lon`, `get tx`. Afterwards, also over USB: the same with `set`, then `password NEW` and `reboot`. With the old key it is the same repeater for everybody.
+
+From ZephCore, name, identity, settings and regions stay. On the P1, whatever a companion firmware kept in the external flash is lost. The V4.3 needs this file even if its firmware is up to date: it holds another bootloader, one that can
 go back. WiFi updates cannot replace that.
 
 The same file also rescues a node that does not start, whatever it was doing. If a V4.3 then still shows an older update on trial, restart it once.
