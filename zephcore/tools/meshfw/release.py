@@ -31,7 +31,7 @@ CHUNK = 152  # ZOTA_CHUNK
 PIECES_PER_PAGE = PAGE // CHUNK
 
 MCUBOOT_MAGIC = struct.pack("<I", 0x96F3B83D)
-MAX_PIECES = 960  # MAXP in meshfw_priv.h
+MAX_PIECES = 1536  # MAXP in meshfw_priv.h
 ESP_LOAD_MAGIC = struct.pack("<I", 0xACE637D3)  # the table that tells MCUboot where an ESP32 image wants its parts
 
 TAG_MAGIC = b"meshfw-image-v2\0"
@@ -163,17 +163,16 @@ def make_patch(old, new):
     return mdz.make(*(mdz.Image(b.data, 0, 0, 0, 0x20000000, 0x40000) for b in (old, new)))[0]
 
 
-def compiled(tmp, name, *more):
+def compiled(tmp, name, *more, core=CORE):
     """one of the C programs next to this file"""
     exe = os.path.join(tmp, name)
     cc = os.environ.get("CC", "cc")
-    subprocess.run([cc, "-O2", "-o", exe, HERE / f"{name}.c", "-I", CORE, *more], check=True)
+    subprocess.run([cc, "-O2", "-o", exe, core.parents[1] / "tools" / "meshfw" / f"{name}.c", "-I", core, *more], check=True)
     return exe
 
 
-def pkgtool(tmp):
-    core = [CORE / f"{n}.c" for n in ("zota", "zota_sha256", "mdz", "mdz2")]
-    return compiled(tmp, "pkgtool", *core)
+def pkgtool(tmp, core=CORE):
+    return compiled(tmp, "pkgtool", *(core / f"{n}.c" for n in ("zota", "zota_sha256", "mdz", "mdz2")), core=core)
 
 
 def run(exe, *args):
@@ -189,6 +188,7 @@ def main():
     p.add_argument("new")
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--floor", default="0.0.0", help="lowest version nodes accept once this one is confirmed")
+    p.add_argument("--node-source", type=Path, help="checkout that OLD was built from: its own code has to accept the package too")
     a = p.parse_args()
 
     old, new = Build(a.old), Build(a.new)
@@ -230,6 +230,9 @@ def main():
             )
 
         run(exe, "check", t / "pkg", new.product, t / "old", t / "new")
+        if a.node_source:
+            exe = pkgtool(tmp, a.node_source.resolve() / "zephcore/lib/meshfw")
+            run(exe, "check", t / "pkg", new.product, t / "old", t / "new")
 
     (a.out / f"{name}.mfw").write_bytes(package.blob)
     print(

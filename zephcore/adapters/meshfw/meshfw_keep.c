@@ -12,10 +12,10 @@
 #include <zephyr/sys/util.h>
 
 #define KEEP_MAGIC	0x504B465Au
-#define CLOCK_LOG	3072u
+#define CLOCK_LOG	3584u	/* 128 words: a trial ends after 72 hours */
 #define CLOCK_WORDS	((MESHFW_PAGE - CLOCK_LOG) / 4)
 
-BUILD_ASSERT(sizeof(struct meshfw_keep) <= 3072 && sizeof(struct meshfw_keep) % 4 == 0);
+BUILD_ASSERT(sizeof(struct meshfw_keep) <= CLOCK_LOG && sizeof(struct meshfw_keep) % 4 == 0);
 
 static uint32_t clock_at(const uint8_t *page, uint32_t i)
 {

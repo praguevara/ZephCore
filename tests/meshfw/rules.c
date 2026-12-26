@@ -479,7 +479,7 @@ static void ids(void)
 	int at = 0;
 
 	fresh(1, V1190);
-	HAS(cli(&w, 0, false, "fw id"), "idle: board ");
+	HAS(cli(&w, 0, false, "fw id"), "idle: runs 1.19.0, board ");
 	at = sprintf(want_, "build %02x%02x%02x%02x", img[V1190].sha[0], img[V1190].sha[1], img[V1190].sha[2], img[V1190].sha[3]);
 	HAS(cli(&w, 0, false, "fw id"), want_);
 	CHECK(load_usb(&w, 0, &B));

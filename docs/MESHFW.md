@@ -22,7 +22,12 @@ There are two firmwares, for the same boards:
 | [ZephtaCore](https://github.com/xejarque/ZephtaCore), a fork of it in public beta | MeshCore and Meshtastic, repeating both | `1.19.1-ztc.3-ota` | `mesh-ota-zephtacore` |
 
 One radio listens to one setting. So ZephtaCore repeats Meshtastic only if both networks use the same frequency, bandwidth and spreading factor.
-Updates go over MeshCore in both. Changing from one firmware to the other takes the cable; `meshfw.py` sees which one a repeater runs and stays with it.
+MeshCore's EU/UK Narrow (869.618 MHz, 62.5 kHz, SF8) and Meshtastic's SFNarrow (the same with SF7) do not fit together. A node that ran ZephCore keeps its radio settings;
+a blank one starts with ZephtaCore's preset, which is SF7: check `get radio` before it goes on a roof.
+Updates go over MeshCore in both. `meshfw.py` sees which one a repeater runs and stays with it; changing from one to the other takes the cable.
+
+ZephtaCore's BBS is off by default, and its storage starts empty after the first install: on the V4.3 `mc.bbs.reset confirm`, then `mc.bbs.enable on`. On the P1 it gets one megabyte, the other one is for updates.
+If it does not start there, the volume is still an old one of 2 MB, and only `erase` over the cable, which wipes the whole node, makes a new one.
 
 Take the file for your board from the newest `-ota` [release](../../../releases) of the firmware you want.
 
@@ -121,7 +126,7 @@ refused until `fw keep` or `fw back`. All commands: [CLI_commands.md](CLI_comman
 
 | | |
 |---|---|
-| `there is no patch from the build it runs` | Patches fit one exact build. This node runs another one, such as your own build ([own builds](#own-builds)) or one more than three releases old: then go in steps, `update HILL <older version>` |
+| `there is no patch from the build it runs` | Patches fit one exact build. This node runs another one, such as your own build ([own builds](#own-builds)) or it is so old that not even a release in between has a patch for it (each has patches from the three before it; the program looks for the steps by itself). Then the cable |
 | `Wrong admin password, or out of reach` | A repeater does not answer a wrong password, so the program cannot tell |
 | `had another fingerprint than the one ordered` | Somebody else sends a package for this board and version. The node goes on looking for yours |
 | `fw.lock is usb` | The owner allowed updates over the cable only |

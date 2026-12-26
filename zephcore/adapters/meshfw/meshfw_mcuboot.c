@@ -35,7 +35,7 @@ LOG_MODULE_REGISTER(zephcore_meshfw_flash, CONFIG_ZEPHCORE_DATASTORE_LOG_LEVEL);
 #define PAGE		MESHFW_PAGE
 #define SLOT_SIZE	PARTITION_SIZE(slot1_partition)
 #define TRAILER_ROOM	(SLOT_SIZE >= MB(4) ? KB(256) : KB(64))
-#define STORE_SIZE	KB(160)	/* a page for the manifest and room for the 960 pieces the core allows */
+#define STORE_SIZE	(SLOT_SIZE >= MB(4) ? KB(240) : KB(160))	/* a page for the manifest, and the largest patch if there is room */
 #define STATE_SIZE	(2 * PAGE)
 
 #define KEEP_OFF	(SLOT_SIZE - TRAILER_ROOM - PAGE)
@@ -65,7 +65,7 @@ const struct meshfw_image_tag meshfw_image_tag = {
 	.room = STORE_OFF,
 	.store = STORE_SIZE / PAGE,
 	.settings = CONFIG_ZEPHCORE_MESHFW_SETTINGS,
-	.product = ZEPHCORE_MESHFW_PRODUCT "/" CONFIG_BOARD "/repeater",
+	.product = "zephcore/" CONFIG_BOARD "/repeater",
 };
 
 /* The last swap that was asked for. MCUboot's own record does not always tell a finished install from a way back that

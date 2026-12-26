@@ -214,7 +214,7 @@ Step by step, and what each reply means: [MESHFW.md](MESHFW.md). Every reply sta
 | `fw pause [hours]` | Send and rebuild nothing for that long (24), `0` to go on |
 | `fw drop` | Forget the package and the download, and cancel an installation that has not restarted the node yet |
 | `fw log` | The last events |
-| `fw id` | What a patch has to fit: board and build. And version and fingerprint of the package at hand |
+| `fw id` | What it runs, and what a patch has to fit: board and build. And version and fingerprint of the package at hand |
 | `fw load <offset> <hex>` | *(USB only)* A part of a package file; use `tools/meshfw/meshfw.py load` |
 | `set fw.share on\|off` | Send the package at hand to other nodes that ask for it. Default on |
 | `set fw.duty <0.1-100>` | Air time for firmware, percent of any hour. Default 5.0. `set dutycycle` limits the total of the node |

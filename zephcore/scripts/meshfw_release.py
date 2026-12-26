@@ -5,8 +5,9 @@
     meshfw_release.py build GROUP [STEM...]     GROUP: nrf, nrf54l, mg24, esp32
         The repeaters of the group that are in RELEASED, or the ones named, with updates over LoRa. Leaves in out/install what goes
         on a board by cable, and in out/builds the builds that patches are made from.
-    meshfw_release.py packages OLD NEW OUT
+    meshfw_release.py packages OLD NEW OUT [SOURCE]
         Patches for every board that is in both folders of builds, OUT/*.mfw. A board without a patch is reported, not an error.
+        SOURCE: a checkout of the older release. Each patch is then unpacked with that code too, which is what the nodes run.
 """
 
 import os
@@ -36,6 +37,20 @@ def partition(dts, label):
     return int(m[1], 16), int(m[2], 16)
 
 
+def layout(dts, out):
+    """Where everything lies in the flash. A node keeps the loader and the layout of its first install."""
+    found = re.findall(r"(\w+): partition@[^{]*\{[^}]*?\breg = < (0x[0-9a-f]+) (0x[0-9a-f]+) >", re.sub(r"/\*.*?\*/", "", dts, flags=re.S))
+    out.write_text("".join(f"{name} {start} {size}\n" for name, start, size in sorted(found)))
+
+
+def moved(old, new):
+    """Partitions that the older release has and the newer one has elsewhere"""
+    if not old.exists():
+        return []
+    a, b = (dict(x.split(" ", 1) for x in f.read_text().splitlines()) for f in (old, new))
+    return [name for name in a if b.get(name) != a[name]]
+
+
 def strip(elf, out):
     """The symbols stay, the patch tool may use them; debug information goes: 200 KB instead of 10 MB."""
     config = (elf.parent / ".config").read_text(), (ROOT / "build/CMakeCache.txt").read_text()
@@ -43,19 +58,21 @@ def strip(elf, out):
     run(objcopy, "--strip-debug", elf, out)
 
 
-def package(target, stem, install, builds):
+def package(target, stem, variant, install, builds):
     build = ROOT / "build"
-    name = f"{stem}-repeater-ota"
+    name = "-".join(filter(None, (stem, variant, "repeater-ota")))
     if (build / "zephyr/zephcore-seed.uf2").exists():
         shutil.copy(build / "zephyr/zephcore-seed.uf2", install / f"{name}.uf2")
         if (build / "zephyr/zephcore-seed.zip").exists():
             shutil.copy(build / "zephyr/zephcore-seed.zip", install / f"{name}.zip")
         strip(build / "zephyr/zephyr.elf", builds / f"{stem}.elf")
+        layout((build / "zephyr/zephyr.dts").read_text(), builds / f"{stem}.layout")
         return
     app, boot = build / "zephcore/zephyr", build / "mcuboot/zephyr"
     shutil.copy(app / "zephyr.signed.bin", builds / f"{stem}.signed.bin")
     chip = re.search(r"/(esp32[^/]*)|^xiao_(esp32[^/]*)", target)
     dts = (app / "zephyr.dts").read_text()
+    layout(dts, builds / f"{stem}.layout")
     # The end of slot 0 has to be blank too: a swap that was going on there would else be finished over the new image.
     start, size0 = partition(dts, "slot0_partition")
     end = start + size0
@@ -102,7 +119,7 @@ def build(group, only):
         print(f"::group::{stem}", flush=True)
         try:
             run("west", "build", "-b", target, "zephcore", "--pristine", *([] if nrf52 else ["--sysbuild"]), "--", f"-DEXTRA_CONF_FILE={confs}", *extra)
-            package(target, stem, install, builds)
+            package(target, stem, variant, install, builds)
             done += 1
         except (subprocess.CalledProcessError, SystemExit, OSError) as e:
             failed.append(stem)
@@ -114,15 +131,21 @@ def build(group, only):
         sys.exit("nothing was built")
 
 
-def packages(old, new, out):
+def packages(old, new, out, source=None):
     out.mkdir(parents=True, exist_ok=True)
     made, missing = 0, 0
-    for b in sorted(new.iterdir()):
+    for b in sorted(x for x in new.iterdir() if x.suffix != ".layout"):
         if not (old / b.name).exists():
             print(f"{b.name}: not in the older release")
             continue
+        layouts = [d / f"{b.name.split('.')[0]}.layout" for d in (old, new)]
+        if gone := moved(*layouts):
+            missing += 1
+            print(f"::warning::{b.name}: no patch: {', '.join(gone)} moved in the flash, so this step needs the cable")
+            continue
+        node = ["--node-source", str(source)] if source else []
         p = subprocess.run(
-            [sys.executable, str(ROOT / "zephcore/tools/meshfw/release.py"), str(old / b.name), str(b), "--out", str(out)],
+            [sys.executable, str(ROOT / "zephcore/tools/meshfw/release.py"), str(old / b.name), str(b), "--out", str(out), *node],
             capture_output=True,
             text=True,
         )
@@ -138,7 +161,7 @@ def packages(old, new, out):
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "build":
         build(sys.argv[2], sys.argv[3:])
-    elif len(sys.argv) == 5 and sys.argv[1] == "packages":
+    elif len(sys.argv) in (5, 6) and sys.argv[1] == "packages":
         packages(*map(Path, sys.argv[2:]))
     else:
         sys.exit(__doc__)

@@ -1361,11 +1361,13 @@ config ZEPHCORE_MESHFW_REVISION
 config ZEPHCORE_MESHFW_SETTINGS
 	int "How this firmware stores its settings"
 	range 1 255
+	default 101 if ZEPHTACORE_MESHTASTIC
 	default 1
 	help
 	  Goes up by one when an older release would misread the preferences that
 	  this one writes. Going back over such a step returns to the
-	  preferences from before the update.
+	  preferences from before the update. ZephtaCore counts from 101, so a
+	  node that tried it and goes back to ZephCore has its old ones too.
 
 config ZEPHCORE_MESHFW_WORKER_STACK_SIZE
 	int "Stack of the low-priority worker thread"

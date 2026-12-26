@@ -419,6 +419,8 @@ static double copy_cost(struct aligner *x, uint32_t i, uint32_t j, int *form)
 		if (u->k == K_BRANCH) {
 			y = aim(x->a->s, y, v->w, K_BRANCH, pc, t);
 		}
+	} else if (u->k <= K_LAST_INSN && length(x->a->s, v->v) != u->w) {
+		return 1e9; /* filler in front of a function: no instruction, and a node takes only one for another */
 	} else {
 		y = placed(x->a->s, u, pc, t);
 	}
