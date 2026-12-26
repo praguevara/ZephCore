@@ -264,8 +264,7 @@ TEST(pjson_keep, "ZTC-PJSON-MESHFW", "A repeater's prefs.json with every text at
     fill(p.bbs.publication); fill(p.bbs.password); fill(p.bbs.motd);
     for (auto &l : p.bbs.sync_links) fill(l);
 #endif
-    MemStream s, d;
-    CHECK(serverPrefsToJson(p, s) && serverPrefsToJson(defaults(), d));
-    printf("prefs.json: %zu bytes by default, %zu at most\n", d.data.size(), s.data.size());
+    MemStream s;
+    CHECK(serverPrefsToJson(p, s));
     CHECK(s.data.size() < 3424);  /* MESHFW_KEEP_PREFS_MAX */
 }
