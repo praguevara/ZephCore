@@ -66,7 +66,7 @@ const struct meshfw_image_tag meshfw_image_tag = {
 	.store = SIZE(meshfw_store) / PAGE,
 #endif
 	.settings = CONFIG_ZEPHCORE_MESHFW_SETTINGS,
-	.product = ZEPHCORE_MESHFW_PRODUCT "/" CONFIG_BOARD "/repeater",
+	.product = "zephcore/" CONFIG_BOARD "/repeater",
 };
 
 /* ---- memory by address: internal, or external from EXT_BASE on ---- */

@@ -81,3 +81,14 @@ Nobody is authenticated. What counts is the fingerprint, which comes in an encry
 image. Whoever is in range can ask a holder to transmit (bounded by the
 limits), claim a trial (blocks installing for 3 h each time, or until `force`) and jam. A packet routed over other nodes looks the same as a zero-hop one at its last
 hop; the core cannot tell. Nobody can make a node store or install anything that its admin did not order.
+
+## What must not change
+
+Nodes in the field speak what their release spoke, and the next release reaches them only through it:
+
+* the four frames, the manifest and the two patch formats. Something new gets a new type or a new first byte, and nodes that do not know it get the old one;
+* `fw update`, `fw get` and their arguments, and in the replies the word before the colon, `running <version>` and `runs <version>, board <8 hex>, build <8 hex>`: the PC program reads them;
+* the image tag `meshfw-image-v2`, the product `zephcore/<board>/repeater`, and how a version becomes a number;
+* the loader, the job pages, the keep page and all partitions of a board that has a release.
+
+CI checks a part of this: each patch is unpacked with the source of the release that it starts from, and partitions are compared.

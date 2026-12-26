@@ -355,9 +355,9 @@ static void cmd_id(struct meshfw *m, char *r)
 	mfw_hex(board, m->product4, 4);
 	mfw_hex(build, m->image_sha, 4);
 	if (m->package == PKG_NONE) {
-		mfw_reply(m, r, "board %s, build %s", board, build);
+		mfw_reply(m, r, "runs %s, board %s, build %s", mfw_ver_text(m->version), board, build);
 	} else {
-		mfw_reply(m, r, "board %s, build %s, package %s %s", board, build,
+		mfw_reply(m, r, "runs %s, board %s, build %s, package %s %s", mfw_ver_text(m->version), board, build,
 			  mfw_ver_text(m->manifest.version), mfw_hex(id, m->id, ZOTA_ID));
 	}
 }

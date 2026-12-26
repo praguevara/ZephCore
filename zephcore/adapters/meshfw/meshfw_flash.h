@@ -45,7 +45,7 @@ extern const struct meshfw_image_tag meshfw_image_tag;
 /* Keep page: what an install must not lose. The clock is appended to while a
  * trial runs, so a revert does not take the wall clock back to the install. */
 #define MESHFW_KEEP_ID_MAX	128
-#define MESHFW_KEEP_PREFS_MAX	2784
+#define MESHFW_KEEP_PREFS_MAX	3424	/* ZephtaCore with every text at its longest: 2931 */
 
 struct meshfw_keep {
 	uint32_t magic;

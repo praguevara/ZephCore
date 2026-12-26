@@ -17,7 +17,7 @@
 
 #define PAGE     MESHFW_PAGE
 #define PER_PAGE (PAGE / ZOTA_CHUNK) /* pieces in one flash page: 26 in 4 KB */
-#define MAXP     960u                /* pieces in one package */
+#define MAXP     1536u               /* pieces in one package: the largest patch of zota.h has 1524 */
 #define MIN_MS   60000ull
 #define HOUR     3600000ull
 

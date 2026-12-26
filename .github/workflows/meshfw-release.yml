@@ -187,7 +187,8 @@ jobs:
             echo "== from $old"
             gh release download "$tag" --pattern "builds-$old.zip" --dir earlier-builds
             unzip -q "earlier-builds/builds-$old.zip" -d "earlier-builds/$old"
-            zephcore/scripts/meshfw_release.py packages "earlier-builds/$old" out/builds patches
+            git worktree add --detach "earlier-source/$old" "refs/tags/$tag"
+            zephcore/scripts/meshfw_release.py packages "earlier-builds/$old" out/builds patches "earlier-source/$old"
           done <earlier
           (cd patches && touch README && echo "Patches for meshfw.py $version" >README && zip -q "../packages-$version.zip" -r .)
           (cd out/builds && zip -q "../../builds-$version.zip" -r .)

@@ -94,7 +94,7 @@
 		};
 		meshfw_store: partition@1a5000 {
 			label = "meshfw-store";
-			reg = <0x001A5000 0x00028000>;	/* 40 pages: one for the manifest, and the 960 pieces the core takes */
+			reg = <0x001A5000 0x0003C000>;	/* 60 pages: one for the manifest, and the largest patch */
 		};
 	};
 };

@@ -15,4 +15,4 @@
 #define meshfw_slot_b_AT 0x100000u
 #define meshfw_slot_b_SIZE 0xA5000u
 #define meshfw_store_AT 0x1A5000u
-#define meshfw_store_SIZE 0x28000u
+#define meshfw_store_SIZE 0x3C000u

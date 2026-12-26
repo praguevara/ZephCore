@@ -61,7 +61,7 @@ static int boot(unsigned run, unsigned cuts)
 	return -1;
 }
 
-#define STORE_BYTES (160 * 1024)
+#define STORE_BYTES (SLOT_BYTES >= 0x400000 ? 240 * 1024 : 160 * 1024)
 static uint8_t kept[STORE_BYTES + 3 * PAGE];	/* package, records, keep page */
 
 /* ZephtaCore keeps its BBS in slot 0, above the image and below the record of the swap (bbs_internal_16.overlay). */

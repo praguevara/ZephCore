@@ -88,11 +88,14 @@ static int port_save_critical(void *, uint8_t next)
 	size_t n = 0;
 
 	if (!meshfw_keep_start(&keep_buf, CONFIG_ZEPHCORE_MESHFW_SETTINGS, next)) {
-		if (!zephcore_fs_read_file(PREFS_PATH, keep_buf.prefs, sizeof(keep_buf.prefs), &n) || n == 0 ||
-		    n == sizeof(keep_buf.prefs)) {	/* full: the file may be longer */
-			return -1;
+		/* A full buffer: the file may be longer. */
+		bool whole = zephcore_fs_read_file(PREFS_PATH, keep_buf.prefs, sizeof(keep_buf.prefs), &n) && n &&
+			     n < sizeof(keep_buf.prefs);
+
+		if (!whole && next > CONFIG_ZEPHCORE_MESHFW_SETTINGS) {
+			return -1;	/* the way back would need the copy; else it is only for a damaged file */
 		}
-		keep_buf.prefs_len = (uint16_t)n;
+		keep_buf.prefs_len = whole ? (uint16_t)n : 0;
 	}
 	keep_buf.clock = rtc_clock.getCurrentTime();
 	keep_buf.id_len = (uint16_t)host->meshfwIdentity().writeToStorage(keep_buf.id, sizeof(keep_buf.id));
@@ -203,7 +206,7 @@ bool meshfw_restore_prefs(NodePrefs &prefs)
 {
 	const struct meshfw_keep *k = meshfw_keep_get();
 
-	if (!k) {
+	if (!k || !k->prefs_len) {
 		return false;
 	}
 	KeepReadStream in(k->prefs, k->prefs_len);

@@ -92,14 +92,10 @@ def version_text(word):
 
 
 def version_word(text):
-    """The number in manifests and images"""
-    a, b, c, *rest = version_key(text)
+    """The number in manifests and images. A node takes only higher ones."""
+    a, b, c, *rest = map(int, re.findall(r"\d+", text))
     rev = 100 + 10 * rest[0] + sum(rest[1:]) if firmware_of(text) == "ZephtaCore" else sum(rest)
     return a << 24 | b << 16 | c << 8 | rev
-
-
-def version_key(text):
-    return tuple(int(x) for x in re.findall(r"\d+", text))
 
 
 def firmware_of(version):
@@ -112,6 +108,8 @@ class Package:
     def __init__(self, blob):
         m = blob[1 : 1 + blob[0]] if blob else b""
         if not m or len(m) != blob[0] or m[0] != 0xA2 or not FIXED + TAG <= len(m) <= FIXED + INLINE_MAX * TAG:
+            if m and len(m) == blob[0] and 0xA2 < m[0] < 0xB0:
+                raise ValueError("made for a newer meshfw.py; take that from the same release")
             raise ValueError("not a firmware package")
         self.blob, self.manifest, self.rest = blob, m, blob[1 + len(m) :]
         self.product, self.base = m[3:7], m[7:11]
@@ -157,7 +155,7 @@ class Shelf:
         self.say = say
         self.packages = []
         self.untried = set()  # releases that nobody has marked as proven on real boards
-        self.newest, self.fetched = {}, set()  # newest: of each firmware
+        self.releases, self.fetched = None, set()
         for f in files:
             p = Path(f)
             for x in sorted(p.glob("*.mfw")) if p.is_dir() else [p]:
@@ -191,29 +189,30 @@ class Shelf:
         except OSError as e:
             raise Failure(f"cannot download {url}: {e}") from None
 
-    def fetch(self, version, firmware):
-        """Makes the packages that lead to `version` available (None: the newest of this firmware); returns the version."""
-        if version and firmware_of(version) != firmware:
-            raise Failure(f"it runs {firmware}, and {version} is {firmware_of(version)}. Changing over takes the cable")
+    def versions(self, firmware):
+        """Every release of this firmware, newest first"""
         if self.local:
-            have = sorted({p.version for p in self.packages if firmware_of(p.version) == firmware}, key=version_key)
-            if not have or (version and version not in have):
-                raise Failure(f"no package for {version or firmware} in these files")
-            return version or have[-1]
-        version = version or self.newest.get(firmware)
-        if not version:
-            found = []
-            for r in json.loads(self._get(f"https://api.github.com/repos/{REPO}/releases?per_page=100") or b"[]"):
-                m = re.fullmatch(f"({VERSION})-ota", r["tag_name"])
-                if m and not r["draft"] and firmware_of(m[1]) == firmware:
-                    found.append(m[1])
-                    if r["prerelease"]:
-                        self.untried.add(m[1])
-            if not found:
-                raise Failure(f"{REPO} has no release of {firmware} with updates yet; give package files with --package")
-            version = self.newest[firmware] = max(found, key=version_key)
-        if version in self.fetched:
-            return version
+            found = {p.version for p in self.packages}
+        else:
+            if self.releases is None:
+                self.releases = []
+                for r in json.loads(self._get(f"https://api.github.com/repos/{REPO}/releases?per_page=100") or b"[]"):
+                    m = re.fullmatch(f"({VERSION})-ota", r["tag_name"])
+                    if m and not r["draft"]:
+                        self.releases.append(m[1])
+                        if r["prerelease"]:
+                            self.untried.add(m[1])
+            found = self.releases
+        found = sorted((v for v in found if firmware_of(v) == firmware), key=version_word, reverse=True)
+        if not found:
+            where = "these files have" if self.local else f"{REPO} has"
+            raise Failure(f"{where} no release of {firmware} with updates")
+        return found
+
+    def fetch(self, version):
+        """Makes the packages that lead to this version available."""
+        if self.local or version in self.fetched:
+            return
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "meshfw" / f"packages-{version}.zip"
         if not cache.exists():
             url = f"https://github.com/{REPO}/releases/download/{version}-ota/{cache.name}"
@@ -227,7 +226,6 @@ class Shelf:
             part.replace(cache)
         self._zip(cache.read_bytes())
         self.fetched.add(version)
-        return version
 
     def find(self, product, base, version_word):
         for p in self.packages:
@@ -704,25 +702,46 @@ class Program:
             raise Failure(f"{node.name} has no firmware with updates over LoRa yet; the first one goes on by cable ({reply})")
         return reply
 
-    def package_for(self, node, shelf, version):
-        """The patch from the exact build that the node runs"""
+    def build_of(self, node):
+        """What it runs: version, product, build"""
         for _ in range(4):  # it hashes itself first after a start
             reply = self.co.command(node, "fw id") or ""
-            m = re.search(r"board (\w{8}), build (\w{8})", reply)
-            if m or "try again" not in reply:
+            m = re.search(f"runs ({VERSION}), board (\\w{{8}}), build (\\w{{8}})", reply)
+            if m:
+                return m[1], bytes.fromhex(m[2]), bytes.fromhex(m[3])
+            if "try again" not in reply:
                 break
             self.co.receive(20, ())
-        if not m:
-            raise Failure(f"{node.name}: no answer about its build ({reply or 'nothing'})")
-        product, base = (bytes.fromhex(x) for x in m.groups())
-        found = [p for p in shelf.packages if (p.product, p.base, p.version) == (product, base, version)]
-        if found:
-            return found[0]
-        if any(p.product == product for p in shelf.packages):
-            why = f"An older version may be a step on the way (meshfw.py update {quoted(node)} VERSION); else the cable"
-        else:
-            why = "There are no patches for this board"
-        raise Failure(f"{node.name}: there is no patch from the build it runs to {version}. {why}")
+        raise Failure(f"{node.name}: no answer about its build ({reply or 'nothing'})")
+
+    def package_for(self, node, shelf, wanted):
+        """The patch from the exact build that the node runs: to `wanted`, else to the newest release that has one for it.
+        None if it needs none."""
+        running, product, base = self.build_of(node)
+        try:
+            targets = [wanted] if wanted else shelf.versions(firmware_of(running))
+            targets = [v for v in targets if version_word(v) > version_word(running)]
+        except Failure as e:
+            raise Failure(f"{node.name}: {e}") from None
+        if not targets:
+            self.say(f"{node.name}: already runs {running}")
+            return None
+        for v in targets:
+            shelf.fetch(v)
+            for p in shelf.packages:
+                if (p.product, p.base, p.version) == (product, base, v):
+                    if v != targets[0]:
+                        self.say(
+                            f"{node.name}: no patch leads straight from {running} to {targets[0]}, so {v} first. "
+                            "Give the same command again when it has kept that, after a day"
+                        )
+                    return p
+        why = ""
+        if not any(p.product == product for p in shelf.packages):
+            why = " There are none for this board"
+        elif firmware_of(targets[0]) != firmware_of(running):
+            why = f" It runs {firmware_of(running)}, that is {firmware_of(targets[0])}"
+        raise Failure(f"{node.name}: there is no patch from the build it runs ({running}) to {targets[0]}: this takes the cable.{why}")
 
     def list(self):
         nodes = self.co.load_contacts()
@@ -744,38 +763,30 @@ class Program:
         # Once: a second `reboot` would not be the same as one.
         self.say(self.co.command(node, text, tries=1) or "sent, but no answer came")
 
-    def _release(self, shelf, version, firmware):
-        """The version to install, None if the user does not want it"""
-        version = shelf.fetch(version, firmware)
+    def _agreed(self, shelf, version):
+        """Asks once about each release that nobody has marked as proven on real boards"""
         if version not in self.agreed:
             question = f"{version} is a pre-release: built and tested by a machine only. Go on?"
             self.agreed[version] = version not in shelf.untried or self.confirm(question)
-            if self.agreed[version]:
-                self.say(f"release {version}")
-        return version if self.agreed[version] else None
+        return self.agreed[version]
 
-    def _start(self, node, shelf, version, force, install):
+    def _start(self, node, shelf, wanted, force, install):
         """Tells one node to ask for its patch. Returns the version if we have to send, else None."""
         reply = self.open(node)
-        said = re.search(VERSION, reply)
-        if not said:  # only while it restarts
+        if state_of(reply) in ("trial", "installing", "restarting", "going back"):
+            if wanted and wanted in reply:
+                self.say(f"{node.name}: {reply}")
+                return None
             raise Failure(f"{node.name} is still busy with the last update: {reply}")
-        try:
-            version = self._release(shelf, version, firmware_of(said[0]))
-        except Failure as e:
-            raise Failure(f"{node.name}: {e}") from None
-        if not version:
-            raise Failure(f"{node.name}: left as it is")
-        running = re.search(f"running ({VERSION})", reply)
-        if running and version_key(running[1]) >= version_key(version):
-            self.say(f"{node.name}: already runs {running[1]}")
+        package = self.package_for(node, shelf, wanted)
+        if not package:
             return None
-        if version in reply and state_of(reply) in HAS_ALL[:4]:
+        version = package.version
+        if version in reply and state_of(reply) in HAS_ALL[:2]:
             self.say(f"{node.name}: {reply}")
             return None
-        if state_of(reply) in ("trial", "installing", "going back"):
-            raise Failure(f"{node.name} is still busy with the last update: {reply}")
-        package = self.package_for(node, shelf, version)
+        if not self._agreed(shelf, version):
+            raise Failure(f"{node.name}: left as it is")
         node = self.co.refresh(node)
         if node.hops is not None and node.hops > MAX_REPEATERS:
             raise Failure(f"{node.name} is {node.hops} repeaters away; {MAX_REPEATERS} are the limit. Go nearer")
