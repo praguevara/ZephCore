@@ -9,6 +9,7 @@
 #include "zota.h"
 
 #include <meshfw.h>
+#include <meshfw_priv.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -177,14 +178,10 @@ static void bring(void)
 {
 	char line[100], version[24];
 	uint8_t id[ZOTA_ID];
-	uint32_t v = ver[1];
-	int at = snprintf(version, sizeof(version), "%u.%u.%u", (unsigned)(v >> 24), (unsigned)(v >> 16 & 255), (unsigned)(v >> 8 & 255));
 
-	if (v & 255) {
-		snprintf(version + at, sizeof(version) - (size_t)at, "-%u", (unsigned)(v & 255));
-	}
+	snprintf(version, sizeof(version), "%s", mfw_ver_text(ver[1]));
 	zota_id(package + 1, package[0], id);
-	at = snprintf(line, sizeof(line), "fw get %s ", version);
+	int at = snprintf(line, sizeof(line), "fw get %s ", version);
 	for (uint32_t i = 0; i < ZOTA_ID; i++) {
 		at += snprintf(line + at, sizeof(line) - (size_t)at, "%02x", id[i]);
 	}
