@@ -107,7 +107,7 @@ static const struct device *first_ready(const struct device *a, const struct dev
 /* Standard atmosphere, as upstream's BME280/BMP280/BME680 queries. */
 static float pressure_altitude_m(float hpa)
 {
-	return 44330.0f * (1.0f - powf(hpa / 1013.25f, 0.1903f));
+	return 44330.0f * (1.0f - expf(0.1903f * logf(hpa / 1013.25f)));
 }
 
 static bool channel_float(const struct device *dev, enum sensor_channel chan, float *out)

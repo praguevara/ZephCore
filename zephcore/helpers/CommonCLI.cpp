@@ -610,8 +610,8 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, const char* command, ch
 		snprintf(tmp, sizeof(tmp), "%.*s", (int)(sizeof(tmp) - 1), &command[10]);
 		const char* parts[5];
 		int num = mesh::Utils::parseTextParts(tmp, parts, 5);
-		float freq = num > 0 ? strtof(parts[0], nullptr) : 0.0f;
-		float bw = num > 1 ? strtof(parts[1], nullptr) : 0.0f;
+		float freq = num > 0 ? (float)strtod(parts[0], nullptr) : 0.0f;
+		float bw = num > 1 ? (float)strtod(parts[1], nullptr) : 0.0f;
 		uint8_t sf = num > 2 ? atoi(parts[2]) : 0;
 		uint8_t cr = num > 3 ? atoi(parts[3]) : 0;
 		int temp_timeout_mins = num > 4 ? atoi(parts[4]) : 0;
@@ -1133,8 +1133,8 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 			 * interop-critical set and resetting them piecemeal can leave a
 			 * node on a combination no other node uses. */
 			bool want_def = (num == 1 && cliIsDefault(parts[0]));
-			float freq = want_def ? cliDefaults()->freq : (num > 0 ? strtof(parts[0], nullptr) : 0.0f);
-			float bw = want_def ? cliDefaults()->bw : (num > 1 ? strtof(parts[1], nullptr) : 0.0f);
+			float freq = want_def ? cliDefaults()->freq : (num > 0 ? (float)strtod(parts[0], nullptr) : 0.0f);
+			float bw = want_def ? cliDefaults()->bw : (num > 1 ? (float)strtod(parts[1], nullptr) : 0.0f);
 			uint8_t sf = want_def ? cliDefaults()->sf : (num > 2 ? (uint8_t)atoi(parts[2]) : 0);
 			uint8_t cr = want_def ? cliDefaults()->cr : (num > 3 ? (uint8_t)atoi(parts[3]) : 0);
 			if (freq >= ZC_RADIO_FREQ_MIN_MHZ && freq <= ZC_RADIO_FREQ_MAX_MHZ && sf >= 5 && sf <= 12 &&

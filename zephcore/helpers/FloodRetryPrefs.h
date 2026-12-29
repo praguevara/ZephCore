@@ -20,7 +20,7 @@
 #define FLOOD_RETRY_PATH_OFF   63   /* the longest path: no limit */
 #define FLOOD_RETRY_AUTO       "auto"
 
-static inline int floodRetryHexDigit(char c)
+inline int floodRetryHexDigit(char c)
 {
 	if (c >= '0' && c <= '9') return c - '0';
 	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
@@ -29,7 +29,7 @@ static inline int floodRetryHexDigit(char c)
 }
 
 /* Well-formed, or empty. */
-static inline bool floodRetryListValid(const char* list)
+inline bool floodRetryListValid(const char* list)
 {
 	size_t n = strnlen(list, FLOOD_RETRY_LIST_SIZE);
 	if (n == 0) return true;
@@ -41,7 +41,7 @@ static inline bool floodRetryListValid(const char* list)
 }
 
 /* Is a repeater with this path hash (its key's first 1-3 bytes) in a valid list? */
-static inline bool floodRetryListHas(const char* list, const uint8_t* hash, uint8_t len)
+inline bool floodRetryListHas(const char* list, const uint8_t* hash, uint8_t len)
 {
 	if (len == 0 || len > 3) return false;
 	for (; *list; list += 7) {

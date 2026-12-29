@@ -54,7 +54,7 @@
  * 7.8 and 7.81 are 7, 62.5 is 62. A value in range but outside the set (42,
  * 100), or one the radio lacks, is refused by every setter and loader,
  * never run as 125 kHz. */
-static inline bool zcRadioBwValid(float khz)
+inline bool zcRadioBwValid(float khz)
 {
 	if (!(khz >= ZC_RADIO_BW_MIN_KHZ && khz <= ZC_RADIO_BW_MAX_KHZ)) {
 		return false;
@@ -299,12 +299,12 @@ struct NodePrefs {
  * Called by both prefs decoders. Fields whose whole range is legal are left
  * alone. */
 template <typename T>
-static inline T clampPref(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
+inline T clampPref(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 /* Floats need the NaN test spelled out: every comparison against NaN is false,
  * so a plain clamp passes it straight through. */
 template <typename T>
-static inline T sanePrefFloat(T v, T lo, T hi, T fallback) {
+inline T sanePrefFloat(T v, T lo, T hi, T fallback) {
 	if (v != v || v < lo || v > hi) return fallback;
 	return v;
 }
@@ -314,7 +314,7 @@ static inline T sanePrefFloat(T v, T lo, T hi, T fallback) {
 
 /* Duty cycle in whole percent for an airtime factor: 100 / (af + 1), rounded
  * to nearest and never under 1, since 0 means "no limit" to the Dispatcher. */
-static inline uint8_t zcDutyCyclePercent(float af) {
+inline uint8_t zcDutyCyclePercent(float af) {
 	float pct = 100.0f / (af + 1.0f) + 0.5f;
 	if (!(pct >= 1.0f)) return 1;
 	return pct >= 100.0f ? (uint8_t)100 : (uint8_t)pct;
@@ -323,19 +323,19 @@ static inline uint8_t zcDutyCyclePercent(float af) {
 /* A byte that is neither 0 nor 1 carries no user intent — take the default
  * rather than clamping, which would round every garbage value up to "on". */
 template <typename T>
-static inline T saneBool(T v, T fallback) { return (v == 0 || v == 1) ? v : fallback; }
+inline T saneBool(T v, T fallback) { return (v == 0 || v == 1) ? v : fallback; }
 
 /* Same idea as saneBool for a small enum: anything outside 0..max carries no
  * user intent, so fall back to 0 — which every LEDS_* enum defines as the
  * behaviour the firmware had before the setting existed. */
-static inline uint8_t saneEnum(uint8_t v, uint8_t max) { return (v <= max) ? v : 0; }
+inline uint8_t saneEnum(uint8_t v, uint8_t max) { return (v <= max) ? v : 0; }
 
 /* The GPS duty interval, in the one range every setter and the GPS manager
  * share: 0 = always on, else 10 s to 1 week (safely below the ms overflow). */
 /* The auto-shutdown default before 2026-09-25 (now 3200 mV): a stored
  * 3300 without auto_shutdown_set is migrated (auto_shutdown_upgrade). */
 #define AUTO_SHUTDOWN_OLD_DEFAULT_MV 3300
-static inline void auto_shutdown_upgrade(NodePrefs *p) {
+inline void auto_shutdown_upgrade(NodePrefs *p) {
 #if defined(CONFIG_ZEPHCORE_AUTO_SHUTDOWN_MILLIVOLTS) && CONFIG_ZEPHCORE_AUTO_SHUTDOWN_MILLIVOLTS > 0
 	if (!p->auto_shutdown_set && p->auto_shutdown_mv == AUTO_SHUTDOWN_OLD_DEFAULT_MV) {
 		p->auto_shutdown_mv = CONFIG_ZEPHCORE_AUTO_SHUTDOWN_MILLIVOLTS;
@@ -355,7 +355,7 @@ static inline void auto_shutdown_upgrade(NodePrefs *p) {
 #else
 #define POWERSAVING_DEFAULT 0
 #endif
-static inline void powersaving_upgrade(NodePrefs *p) {
+inline void powersaving_upgrade(NodePrefs *p) {
 	if (!p->powersaving_set && p->powersaving_enabled == 0) {
 		p->powersaving_enabled = POWERSAVING_DEFAULT;
 	}
@@ -365,7 +365,7 @@ static inline void powersaving_upgrade(NodePrefs *p) {
 #define GPS_INTERVAL_MIN_SEC 10u
 #define GPS_INTERVAL_MAX_SEC 604800u
 #define GPS_STANDBY_MAX_DEFAULT_SEC 3600u
-static inline uint32_t clampGpsInterval(uint32_t sec) {
+inline uint32_t clampGpsInterval(uint32_t sec) {
 	if (sec == 0) return 0;
 	if (sec < GPS_INTERVAL_MIN_SEC) return GPS_INTERVAL_MIN_SEC;
 	return (sec > GPS_INTERVAL_MAX_SEC) ? GPS_INTERVAL_MAX_SEC : sec;
@@ -377,11 +377,11 @@ static inline uint32_t clampGpsInterval(uint32_t sec) {
 #define LOWBATT_ECO_DEFAULT_MV 3300
 #define LOWBATT_SLEEP_DEFAULT_MV 3200
 #define LOWBATT_RESUME_DEFAULT_MV 3600
-static inline bool lowbattLimitsValid(long eco, long sleep, long resume) {
+inline bool lowbattLimitsValid(long eco, long sleep, long resume) {
 	return sleep >= LOWBATT_MV_MIN && sleep < eco && eco < resume && resume <= LOWBATT_MV_MAX;
 }
 
-static inline void sanitizeNodePrefs(NodePrefs* p) {
+inline void sanitizeNodePrefs(NodePrefs* p) {
 	p->node_name[sizeof(p->node_name) - 1] = '\0';
 	p->password[sizeof(p->password) - 1] = '\0';
 	p->guest_password[sizeof(p->guest_password) - 1] = '\0';
@@ -523,7 +523,7 @@ static inline void sanitizeNodePrefs(NodePrefs* p) {
 	}
 }
 
-static inline void initNodePrefs(NodePrefs* prefs) {
+inline void initNodePrefs(NodePrefs* prefs) {
 	memset(prefs, 0, sizeof(NodePrefs));
 	prefs->airtime_factor = 9.0f;  /* Arduino formula: duty% = 100 / (af + 1) → 10% */
 	prefs->node_lat = 0.0;

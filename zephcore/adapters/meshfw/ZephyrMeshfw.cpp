@@ -190,7 +190,7 @@ public:
  * stores its settings in another way. */
 bool meshfw_prefs_readable()
 {
-	static NodePrefs scratch;
+	NodePrefs scratch{};
 
 	if (meshfw_flash_boot_state(nullptr) == MESHFW_BOOT_CONFIRMED || !meshfw_keep_get()) {
 		return true;

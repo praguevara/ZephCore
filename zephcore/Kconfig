@@ -73,6 +73,16 @@ config POWEROFF
 	depends on HAS_POWEROFF
 	default y
 
+# A USB console sends from a thread, which a fatal error never returns to before
+# the restart: the dump of a crash reached nobody. The crash record for the next
+# boot (fatal_reboot.c) does not depend on it.
+DT_CHOSEN_Z_CONSOLE := zephyr,console
+DT_COMPAT_CDC_ACM_UART := zephyr,cdc-acm-uart
+
+config EXCEPTION_DUMP
+	bool
+	default n if ZEPHCORE_RESET_ON_FATAL_ERROR && !LOG && !RTT_CONSOLE && $(dt_chosen_has_compat,$(DT_CHOSEN_Z_CONSOLE),$(DT_COMPAT_CDC_ACM_UART))
+
 source "$(ZEPHYR_BASE)/Kconfig.zephyr"
 
 # DT-driven PSRAM auto-enable for ESP32 boards (see Kconfig.psram).
