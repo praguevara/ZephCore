@@ -30,7 +30,9 @@ copies count or do not. Upstream MeshCore has no resend of floods.
   echo is the packet with fewer hops left. The recipient itself passes nothing on, so the zero-hop send is not watched.
 - **D7.** Tried and left out: a minimum SNR of what was heard before a held flood is sent. It saved resends and lost as
   much delivery (`tests/sim`): being heard at all is the news.
-- **D8.** Build switches `ZEPHCORE_FLOOD_RETRY` and `ZEPHCORE_FLOOD_RETRY_AUTO`, both on for repeaters.
+- **D8.** No pings: a node does not ask an exit whether the link is open. It learns from what it hears anyway
+  (Pablo, 2026-12-29).
+- **D9.** Build switches `ZEPHCORE_FLOOD_RETRY` and `ZEPHCORE_FLOOD_RETRY_AUTO`, both on for repeaters.
 
 ## Consequences
 
