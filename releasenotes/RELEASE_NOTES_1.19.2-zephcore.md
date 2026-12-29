@@ -282,3 +282,9 @@ On a companion's first start, an app that opened the USB port right away could h
 start-up random-number report was printed into the same port and looked like a broken message to the app. The
 report is no longer printed on boards where the console and the app share that port.
 Thanks to [@xejarque](https://github.com/xejarque) for the report ([#138](https://github.com/liquidraver/ZephCore/issues/138)).
+
+## Resends out of an island (this fork)
+
+Repeaters can send a forwarded flood again when no repeater that counts is heard passing it on: `flood.retry.count`,
+`.path`, `.prefixes`, `.ignore`; `set flood.retry.prefixes auto` learns which neighbours are worth it. Off by default,
+and not yet tried on a radio.
