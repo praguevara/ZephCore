@@ -254,6 +254,10 @@ protected:
 		def("twin", _p->twin_guard);
 		def("fwd_filter", _p->fwd_filter);
 		def("fwd_sweep", _p->fwd_sweep);
+		def("fr_count", _p->flood_retry_count);
+		def("fr_path", _p->flood_retry_path);
+		def("fr_ignore", _p->flood_retry_ignore, sizeof(_p->flood_retry_ignore));
+		def("fr_prefixes", _p->flood_retry_prefixes, sizeof(_p->flood_retry_prefixes));
 		def("rad", _p->rad_on);
 		def("rad_int", _p->rad_duty);
 		def("lowbatt", _p->lowbatt_on);

@@ -107,6 +107,9 @@ add_executable(zephcore_unit
   unit/low_batt_tests.cpp
   unit/twin_guard_tests.cpp
   ${PRODUCTION}/helpers/TwinGuard.cpp
+  unit/flood_retry_tests.cpp
+  ${PRODUCTION}/helpers/FloodRetry.cpp
+  ${PRODUCTION}/helpers/ExitFinder.cpp
   support/crc32_ieee.c
   unit/pool_tests.cpp
   unit/contention_tests.cpp
@@ -190,6 +193,7 @@ target_compile_definitions(zephcore_unit PRIVATE CONFIG_ZEPHCORE_PACKET_LOGGING=
   CONFIG_ZEPHCORE_UI_DESIGN_JOYSTICK=1 CONFIG_ZEPHCORE_UI_DESIGN_BUTTON=0)
 set_source_files_properties(${PRODUCTION}/adapters/sensors/ZephyrEnvSensors.cpp
   PROPERTIES COMPILE_DEFINITIONS "CONFIG_SENSOR=1;CONFIG_PM_DEVICE=1;CONFIG_ZEPHCORE_SENSORS_LOG_LEVEL=0")
+target_compile_definitions(zephcore_unit PRIVATE CONFIG_ZEPHCORE_FLOOD_RETRY_AUTO=1)
 target_include_directories(zephcore_unit PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}" support unit ${PRODUCTION} ${PRODUCTION}/include ${PRODUCTION}/helpers ${PRODUCTION}/helpers/compat
   ${PRODUCTION}/lib/monocypher

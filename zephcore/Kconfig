@@ -219,6 +219,22 @@ config ZEPHCORE_ROLE_KISS_MODEM
 
 endchoice
 
+config ZEPHCORE_FLOOD_RETRY
+	bool "Send a forwarded flood again when it is not heard passed on"
+	default y
+	depends on ZEPHCORE_ROLE_REPEATER
+	help
+	  `flood.retry.*`: for a repeater whose way to the rest of the mesh is a
+	  weak link. Off until `set flood.retry.count` is above 0.
+
+config ZEPHCORE_FLOOD_RETRY_AUTO
+	bool "Learn which neighbours are worth a resend"
+	default y
+	depends on ZEPHCORE_FLOOD_RETRY
+	help
+	  `set flood.retry.prefixes auto` (docs/adr/0023-flood-retry.md).
+
+
 config ZEPHCORE_COMPANION_USB
 	bool "Enable USB CDC companion transport"
 	depends on USB_DEVICE_STACK_NEXT

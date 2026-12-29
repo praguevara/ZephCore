@@ -99,6 +99,8 @@ inline NodePrefs sample() {
     strcpy(p.wifi_ssid, "MyNet"); strcpy(p.wifi_pwd, "secret");
     p.gps_first_fix = 1800; strcpy(p.ble_name, "My Radio"); p.cad_ceiling = 42; p.twin_guard = 0;
     p.fwd_filter = 0; p.fwd_sweep = 0;
+    p.flood_retry_count = 4; p.flood_retry_path = 7;
+    strcpy(p.flood_retry_ignore, "71CE82,C7618C"); strcpy(p.flood_retry_prefixes, "auto");
     return p;
 }
 

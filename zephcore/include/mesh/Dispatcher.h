@@ -283,6 +283,7 @@ protected:
   // the node's own admin packets are exempt from the budget gate.
   virtual uint8_t getDutyCyclePercent() const;
   static bool isAdminPacket(const Packet* pkt);
+  uint32_t getMaxTxBudgetMs() const;
   // How long the driver's LBT may refuse every transmit before we conclude the
   // detector is too sensitive and relax it one step (see checkSend()).
   virtual uint32_t getTxStarvationDuration() const;
@@ -372,7 +373,6 @@ public:
 private:
   // ZEPHCORE: percentage budget and checkSend() helpers (duty-cycle gate, LBT
   // refusal escalation).
-  uint32_t getMaxTxBudgetMs() const;
   bool txBudgetAllowsSend(uint32_t now, int& only_idx);
   void onLbtRefused(uint32_t now, int len, uint32_t rx_seq);
   void waitForRxEnd(uint32_t rx_seq) { wait_rx_end = true; rx_end_seq_seen = rx_seq; }

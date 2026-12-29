@@ -34,6 +34,8 @@ class MeshTimeSync;
 #define REBOOT_OTA        3
 #define REBOOT_POWEROFF   4
 
+class FloodRetry;
+
 class CommonCLICallbacks {
 public:
 	virtual void savePrefs() = 0;
@@ -101,6 +103,10 @@ public:
 
 	// Damaged flood copies not forwarded (repeater twin guard)
 	virtual uint32_t getTwinsRefused() const { return 0; }
+	/* `flood.retry.*`: the counters and what `auto` learned; NULL = not this role.
+	 * A changed setting ends the floods being watched. */
+	virtual const FloodRetry* getFloodRetry() const { return nullptr; }
+	virtual void resetFloodRetry() {}
 
 	// Adaptive CAD (LBT detPeak calibration)
 	virtual int formatCadStatus(char* buf, int cap) { (void)buf; (void)cap; return 0; }
@@ -150,6 +156,10 @@ class CommonCLI {
 
 	mesh::RTCClock* getRTCClock() { return _rtc; }
 	void savePrefs();
+#ifdef CONFIG_ZEPHCORE_FLOOD_RETRY
+	void floodRetryGet(const char* what, char* reply);
+	void floodRetrySet(const char* what, char* reply);
+#endif
 	void scheduleReboot(uint8_t type);
 	bool handleRadioCmd(uint32_t sender_timestamp, const char* command, char* reply);
 	bool handleGpsCmd(uint32_t sender_timestamp, const char* command, char* reply);

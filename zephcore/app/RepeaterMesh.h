@@ -28,6 +28,9 @@
 #include <helpers/ReplyEchoGuard.h>
 #include <helpers/FwdFilter.h>
 #include <helpers/TwinGuard.h>
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+#include <helpers/FloodRetry.h>
+#endif
 #if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE: firmware over LoRa (ADR 0022)
 #include <adapters/meshfw/ZephyrMeshfw.h>
 #endif
@@ -149,6 +152,11 @@ class RepeaterMesh : public mesh::Mesh, public CommonCLICallbacks
   ReplyEchoGuard _reply_echo;      // ZEPHCORE: our last CLI replies, refused as commands
   uint32_t _replay_floor = 0;      // ZEPHCORE: lowest last_timestamp this boot (begin())
   FwdFilter& _filter;              // ZEPHCORE: dead-pair filter, the node's (LLD 07 section 35)
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  FloodRetry _retry;               // ZEPHCORE: `flood.retry.*`
+  void floodRetryTick();
+  void dropQueuedResend(const mesh::Packet* like);
+#endif
   unsigned long _filter_tick_at = 0;  // ZEPHCORE: next hourly filter tick
   unsigned long _filter_save_at = 0;  // ZEPHCORE: save soon after a pair died or revived, 0 = none
   unsigned long _filter_routine_at = 0;  // ZEPHCORE: earliest routine save of other changes
@@ -414,6 +422,10 @@ public:
   uint32_t getDutyCycleTimeoutRestarts() const override;
   void resetDutyCycleTimeoutRestarts() override;
   uint32_t getTwinsRefused() const override { return _shared.twins_refused; }  // ZEPHCORE
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  const FloodRetry* getFloodRetry() const override { return &_retry; }  // ZEPHCORE
+  void resetFloodRetry() override { _retry.clear(); }
+#endif
 
   // ZEPHCORE: folds this role's own deadlines (adverts, tempradio, ACL flush,
   // uplink status, time sync) into the base maintenance deadline, so the event

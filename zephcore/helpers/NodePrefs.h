@@ -20,6 +20,7 @@
 /* TZ_OFFSET_MIN / TZ_OFFSET_MAX and the quarter-hour helpers for tz_offset. */
 #include "tz_offset.h"
 #include <adapters/sensors/radiacode_proto.h>
+#include "FloodRetryPrefs.h"
 
 /* ── Accepted radio parameter ranges ──
  * One definition for everything that accepts or validates a radio preset
@@ -221,6 +222,15 @@ struct NodePrefs {
 	/* `filter sweepers on|off` (repeater): 1 = also hold sweepers, requesters
 	 * unanswered by many targets (helpers/FwdFilter.h). Default 1. */
 	uint8_t fwd_sweep;
+
+	/* `flood.retry.*` (repeater, helpers/FloodRetry.h): resends of a forwarded
+	 * flood that no repeater is heard passing on (0 = off, the default), the most
+	 * hops it may have taken before, and the repeaters that do not count and
+	 * those that do ("" = any, "auto" = learned). */
+	uint8_t flood_retry_count;
+	uint8_t flood_retry_path;
+	char flood_retry_ignore[FLOOD_RETRY_LIST_SIZE];
+	char flood_retry_prefixes[FLOOD_RETRY_LIST_SIZE];
 
 	/* `set rad` / `set rad duty` (servers with CONFIG_ZEPHCORE_RADIACODE):
 	 * Radiacode reads on/off (default off) and their period in seconds,
@@ -440,6 +450,15 @@ static inline void sanitizeNodePrefs(NodePrefs* p) {
 	p->twin_guard          = saneBool<uint8_t>(p->twin_guard, 1);
 	p->fwd_filter          = saneBool<uint8_t>(p->fwd_filter, 1);
 	p->fwd_sweep           = saneBool<uint8_t>(p->fwd_sweep, 1);
+	/* A damaged list would count the wrong repeaters, or none: no resends then. */
+	if (p->flood_retry_count > FLOOD_RETRY_COUNT_MAX) p->flood_retry_count = 0;
+	if (p->flood_retry_path > FLOOD_RETRY_PATH_OFF) p->flood_retry_path = FLOOD_RETRY_PATH_DEFAULT;
+	if (!floodRetryListValid(p->flood_retry_ignore) ||
+	    (strncmp(p->flood_retry_prefixes, FLOOD_RETRY_AUTO, sizeof(FLOOD_RETRY_AUTO)) != 0 &&
+	     !floodRetryListValid(p->flood_retry_prefixes))) {
+		p->flood_retry_ignore[0] = p->flood_retry_prefixes[0] = '\0';
+		p->flood_retry_count = 0;
+	}
 	p->rad_on              = saneBool<uint8_t>(p->rad_on, 0);
 	p->lowbatt_on          = saneBool<uint8_t>(p->lowbatt_on, 0);
 	p->eco_on              = saneBool<uint8_t>(p->eco_on, 0);
@@ -568,6 +587,9 @@ static inline void initNodePrefs(NodePrefs* prefs) {
 	prefs->twin_guard = 1;            // Default ON — damaged copies of forwarded floods are not re-flooded
 	prefs->fwd_filter = 1;            // Default ON — dead request pairs are backed off
 	prefs->fwd_sweep = 1;             // Default ON — sweepers are backed off too
+	prefs->flood_retry_count = 0;     // Default OFF — a forwarded flood is sent once
+	prefs->flood_retry_path = FLOOD_RETRY_PATH_DEFAULT;
+	prefs->flood_retry_ignore[0] = prefs->flood_retry_prefixes[0] = '\0';
 	prefs->rad_on = 0;                // Default OFF — no Radiacode reads until `set rad on`
 	prefs->rad_duty = RC_DUTY_DEFAULT_S;
 	prefs->lowbatt_on = 0;            // Default OFF — no battery checks until `set lowbatt on`

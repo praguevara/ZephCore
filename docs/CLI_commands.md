@@ -577,6 +577,9 @@ The observer role (ESP32, `boards/common/observer.conf`) has its own CLI and, ap
 | `get flood.max` | Max flood retransmit hops |
 | `get flood.max.unscoped` | Max retransmit hops for un-scoped floods |
 | `get flood.max.advert` | Max retransmit hops for ADVERT floods |
+| `get flood.retry` | *(ZephCore only, repeater)* Resend counters since boot or `clear stats`: `> watched 210, heard 160, unanswered 50, resent 95` |
+| `get flood.retry.count` / `.path` / `.ignore` / `.prefixes` | The settings below |
+| `get flood.retry.exits` | With `auto`: the neighbours it would now resend for, `> 2: BEEB 425E` |
 | `get flood.advert.interval` | Flood advertisement interval in hours |
 | `get advert.interval` | Local advertisement interval in minutes |
 | `get advert.loc` | Location advertising policy: `none`, `share` or `prefs` (the setting `gps advert` shows; as upstream `bed72861`) |
@@ -668,6 +671,10 @@ four radio parameters together, since they are one interop-critical set.
 | `set flood.max <count>` | 0–64 | Maximum flood retransmit hops |
 | `set flood.max.unscoped <count>` | 0–64 | Hop limit for un-scoped floods only, including transport floods with code `0` (default 64 = same as flood.max); scoped/transport floods still use flood.max |
 | `set flood.max.advert <count>` | 0–64 | Hop limit for ADVERT floods only (default 8); curbs advert churn independent of flood.max |
+| `set flood.retry.count <n>` | 0-5, default **0** (off) | *(ZephCore only, repeater)* Send a forwarded flood again, up to n times, while no repeater that counts is heard passing it on. Messages, ACKs, paths and logins only; never requests or adverts. A resend waits until no copy was heard for 1 s + 8 airtimes. Resends count against the duty cycle. Names as in mikecarper's MeshCore fork. |
+| `set flood.retry.path <hops>` | 0-63 or `off`, default 2 | Only floods that took at most this many hops before this node |
+| `set flood.retry.prefixes <keys\|auto\|none>` | default none | Only these repeaters count: up to 8 keys of 6 hex digits, `BEEBB0,425E5C`. In an island, name the repeaters outside. `auto`: the node learns which neighbours are worth it (ADR 0023); needs paths with 2- or 3-byte hashes (`path.hash.mode`) |
+| `set flood.retry.ignore <keys\|none>` | default none | These never count. In an island, name all the local repeaters. Not used with `auto` |
 | `set flood.advert.interval <hours>` | `0` (off) or 3–168 | How often the repeater floods its own advertisement. `0` disables periodic flood adverts. With `advert.interval` also `0` the repeater is hidden: it stops answering node discovery requests (`discover.neighbors`, the app's discover) as well. |
 | `set advert.interval <mins>` | `0` (off) or min–240 | How often the repeater sends local (zero-hop) advertisements. `0` — the default — disables them. Stored halved (the pref holds minutes/2), so odd values round down. |
 | `set advert.loc <none\|share\|prefs>` | default **prefs** | Location in adverts: `none` leaves it out, `share` sends the live GPS position, `prefs` the stored `lat`/`lon`. The same setting as `gps advert <policy>`, available on every board (upstream `bed72861`); `Error, invalid policy` for anything else. Persisted. |

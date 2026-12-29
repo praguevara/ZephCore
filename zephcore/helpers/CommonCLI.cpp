@@ -15,6 +15,9 @@
 #include <helpers/MeshTimeSync.h>
 #include <helpers/OffgridPolicy.h>
 #include <helpers/LoopWakeStats.h>
+#ifdef CONFIG_ZEPHCORE_FLOOD_RETRY
+#include <helpers/FloodRetry.h>
+#endif
 extern "C" void power_diag_line(int n, char *out, size_t cap);  /* TEMPORARY: helpers/power_diag.c */
 #include <helpers/time_sync.h>
 #include <helpers/TxtDataHelpers.h>
@@ -1270,6 +1273,71 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 	return false;
 }
 
+#ifdef CONFIG_ZEPHCORE_FLOOD_RETRY
+/* `get flood.retry[.count|.path|.ignore|.prefixes|.exits]`, from the '.' on. */
+void CommonCLI::floodRetryGet(const char* what, char* reply) {
+	const FloodRetry* fr = _callbacks->getFloodRetry();
+	if (strcmp(what, ".count") == 0) {
+		snprintf(reply, CLI_REPLY_SIZE, "> %u", (unsigned)_prefs->flood_retry_count);
+	} else if (strcmp(what, ".path") == 0) {
+		if (_prefs->flood_retry_path == FLOOD_RETRY_PATH_OFF) strcpy(reply, "> off");
+		else snprintf(reply, CLI_REPLY_SIZE, "> %u", (unsigned)_prefs->flood_retry_path);
+	} else if (strcmp(what, ".ignore") == 0) {
+		snprintf(reply, CLI_REPLY_SIZE, "> %s", _prefs->flood_retry_ignore[0] ? _prefs->flood_retry_ignore : "none");
+	} else if (strcmp(what, ".prefixes") == 0) {
+		snprintf(reply, CLI_REPLY_SIZE, "> %s", _prefs->flood_retry_prefixes[0] ? _prefs->flood_retry_prefixes : "none");
+	} else if (fr && strcmp(what, ".exits") == 0) {
+		char list[100];
+		int n = fr->exitFinder().formatExits(list, sizeof(list));
+		snprintf(reply, CLI_REPLY_SIZE, "> %d%s%s", n, n ? ": " : "", list);
+	} else if (fr && *what == '\0') {
+		const FloodRetry::Stats& s = fr->stats();
+		snprintf(reply, CLI_REPLY_SIZE, "> watched %u, heard %u, unanswered %u, resent %u",
+			 (unsigned)s.watched, (unsigned)s.heard, (unsigned)s.unanswered, (unsigned)s.resent);
+	} else {
+		strcpy(reply, "Error: flood.retry, or .count .path .ignore .prefixes .exits");
+	}
+}
+
+/* `set flood.retry.<count|path|ignore|prefixes> <value>`, from the name on. */
+void CommonCLI::floodRetrySet(const char* what, char* reply) {
+	long v;
+	if (memcmp(what, "count ", 6) == 0) {
+		if (!cliNum(&what[6], cliDefaults()->flood_retry_count, &v) || v < 0 || v > FLOOD_RETRY_COUNT_MAX) {
+			strcpy(reply, "Error: range 0-5, or default");
+			return;
+		}
+		_prefs->flood_retry_count = (uint8_t)v;
+	} else if (memcmp(what, "path ", 5) == 0) {
+		if (strcmp(cliSkipSpace(&what[5]), "off") == 0) {
+			v = FLOOD_RETRY_PATH_OFF;
+		} else if (!cliNum(&what[5], cliDefaults()->flood_retry_path, &v) || v < 0 || v > FLOOD_RETRY_PATH_OFF) {
+			strcpy(reply, "Error: range 0-63, off or default");
+			return;
+		}
+		_prefs->flood_retry_path = (uint8_t)v;
+	} else if (memcmp(what, "ignore ", 7) == 0 || memcmp(what, "prefixes ", 9) == 0) {
+		bool ignore = what[0] == 'i';
+		const char* list = cliSkipSpace(&what[ignore ? 7 : 9]);
+		if (strcmp(list, "none") == 0 || strcmp(list, "off") == 0 || cliIsDefault(list)) list = "";
+		if (strlen(list) >= FLOOD_RETRY_LIST_SIZE ||
+		    !(floodRetryListValid(list) || (!ignore && IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY_AUTO) &&
+		       strcmp(list, FLOOD_RETRY_AUTO) == 0))) {
+			strcpy(reply, ignore ? "Error: up to 8 keys of 6 hex digits, A1B2C3,D4E5F6, or none"
+					     : "Error: up to 8 keys of 6 hex digits, A1B2C3,D4E5F6, auto or none");
+			return;
+		}
+		strcpy(ignore ? _prefs->flood_retry_ignore : _prefs->flood_retry_prefixes, list);
+	} else {
+		strcpy(reply, "Error: flood.retry.count, .path, .ignore or .prefixes");
+		return;
+	}
+	_callbacks->resetFloodRetry();
+	savePrefs();
+	strcpy(reply, "OK");
+}
+#endif
+
 void CommonCLI::handleGetCmd(uint32_t sender_timestamp, const char* command, char* reply) {
 	const char* config = &command[4];
 	if (strcmp(config, "pm") == 0) {
@@ -1366,6 +1434,10 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, const char* command, cha
 		snprintf(reply, CLI_REPLY_SIZE, "> %.6f", _prefs->node_lat);
 	} else if (memcmp(config, "lon", 3) == 0) {
 		snprintf(reply, CLI_REPLY_SIZE, "> %.6f", _prefs->node_lon);
+#ifdef CONFIG_ZEPHCORE_FLOOD_RETRY
+	} else if (memcmp(config, "flood.retry", 11) == 0) {
+		floodRetryGet(&config[11], reply);
+#endif
 	} else if (memcmp(config, "flood.max.advert", 16) == 0) {
 		snprintf(reply, CLI_REPLY_SIZE, "> %u", (uint32_t)_prefs->flood_max_advert);
 	} else if (memcmp(config, "flood.max.unscoped", 18) == 0) {
@@ -2002,6 +2074,10 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, const char* command, cha
 		} else {
 			strcpy(reply, "Error: range -180 to 180, or default");
 		}
+#ifdef CONFIG_ZEPHCORE_FLOOD_RETRY
+	} else if (memcmp(config, "flood.retry.", 12) == 0) {
+		floodRetrySet(&config[12], reply);
+#endif
 	} else if (memcmp(config, "flood.max.advert ", 17) == 0) {
 		long m;
 		if (cliNum(&config[17], cliDefaults()->flood_max_advert, &m) && m >= 0 && m <= 64) {

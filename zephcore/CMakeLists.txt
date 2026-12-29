@@ -590,6 +590,8 @@ if(CONFIG_ZEPHCORE_ROLE_REPEATER OR CONFIG_ZEPHCORE_ROLE_ROOM_SERVER OR CONFIG_Z
       app/RepeaterMesh.cpp
       helpers/TwinGuard.cpp
     )
+    target_sources_ifdef(CONFIG_ZEPHCORE_FLOOD_RETRY app PRIVATE helpers/FloodRetry.cpp)
+    target_sources_ifdef(CONFIG_ZEPHCORE_FLOOD_RETRY_AUTO app PRIVATE helpers/ExitFinder.cpp)
   elseif(CONFIG_ZEPHCORE_ROLE_FORWARDER)
     # Two RepeaterMesh sides on lora0/lora1 (app/ForwarderMesh.h).
     message(STATUS "ZephCore Role: FORWARDER")

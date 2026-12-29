@@ -628,6 +628,9 @@ bool RepeaterMesh::allowPacketForward(const mesh::Packet *packet) {
   if (packet->isRouteFlood() && _prefs.twin_guard) {
     _shared.twins.noteForward(packet, pathHasSelf(packet), now);
   }
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  _retry.noteForward(_prefs, packet, now);
+#endif
   return true;
 }
 
@@ -650,8 +653,45 @@ bool RepeaterMesh::filterRecvFloodPacket(mesh::Packet* packet) {
 #if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)
   fwNoteFloodHeard(packet);
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  if (_retry.noteHeard(_prefs, packet, self_id.pub_key, (uint32_t)_ms->getMillis())) dropQueuedResend(packet);
+#endif
   return false;
 }
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+static const uint8_t RESEND_PRIORITY = 64;  // after a flood that took 63 hops
+
+// ZEPHCORE: ours. A resend that is no longer wanted leaves the send queue.
+void RepeaterMesh::dropQueuedResend(const mesh::Packet* like) {
+  for (int i = _mgr->getOutboundTotal() - 1; i >= 0; i--) {
+    if (FloodRetry::samePacket(_mgr->getOutboundByIdx(i), like)) releasePacket(_mgr->removeOutboundByIdx(i));
+  }
+}
+
+// ZEPHCORE: ours. Queues the floods that `flood.retry` wants sent again, behind all
+// other traffic, and only while over half of the airtime budget is left.
+void RepeaterMesh::floodRetryTick() {
+  uint32_t now = (uint32_t)_ms->getMillis();
+  if (repeatOff()) {
+    _retry.clear();
+    return;
+  }
+  while (const mesh::Packet* stale = _retry.nextStale(now)) dropQueuedResend(stale);
+  bool may_send = getDutyCyclePercent() == 0 || getRemainingTxBudget() > getMaxTxBudgetMs() / 2;
+  while (const mesh::Packet* due = _retry.nextDue(_prefs, now, may_send)) {
+    mesh::Packet* pkt = obtainNewPacket();
+    if (!pkt) {
+      _retry.postpone(due, now, 1000);
+      return;
+    }
+    *pkt = *due;
+    pkt->_zc_lbt_since = 0;
+    _retry.noteQueued(due, now);
+    sendPacket(pkt, RESEND_PRIORITY, 0);
+  }
+}
+#endif
 
 // ZEPHCORE: ours. The dead-pair table in /lfs/repeater/filter, streamed record
 // by record. A file that is not a valid table is rewritten empty, once.
@@ -863,6 +903,14 @@ void RepeaterMesh::logRx(mesh::Packet* pkt, int len, float score) {
 void RepeaterMesh::logTx(mesh::Packet* pkt, int len) {
 #if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
   fwNoteFloodSent(pkt);
+#endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  if (pkt->isRouteFlood()) {
+    /* Long enough for a stock repeater to pass it on: it waits up to 2.5 airtimes
+     * for each packet ahead of it. The spread keeps two resenders apart. */
+    uint32_t air = _radio->getEstAirtimeFor(pkt->getRawLength());
+    _retry.noteSent(pkt, (uint32_t)_ms->getMillis(), 1000 + 8 * air + getRNG()->nextInt(0, 2 * air));
+  }
 #endif
   packet_log_tx(getLogDateTime(), pkt);
   if (_logging) {
@@ -1685,6 +1733,9 @@ void RepeaterMesh::clearStats() {
   resetStats();
   ((SimpleMeshTables *)getTables())->resetStats();
   _shared.twins_refused = 0;
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  _retry.clearStats();
+#endif
   _filter.clearCounters();
 }
 
@@ -1866,6 +1917,9 @@ void RepeaterMesh::loop() {
   }
 #endif
 
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  floodRetryTick();
+#endif
   timeSyncTick();
   if (_loads_shared) filterTick();  // ZEPHCORE: once per node
 
@@ -1985,6 +2039,10 @@ uint32_t RepeaterMesh::msUntilNextMaintenance() {
     next = mesh::maintenanceSooner(next,
                  mesh::maintenanceUntil(now, _uplink_next_status_at));
   }
+#endif
+
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  next = mesh::maintenanceSooner(next, _retry.msUntilNext(now));
 #endif
 
   /* Dead-pair filter: hourly tick, a save soon after a pair died or revived, and
