@@ -580,6 +580,8 @@ The observer role (ESP32, `boards/common/observer.conf`) has its own CLI and, ap
 | `get flood.retry` | *(ZephCore only, repeater)* Resend counters since boot or `clear stats`: `> watched 210, heard 160, unanswered 50, resent 95` |
 | `get flood.retry.count` / `.path` / `.ignore` / `.prefixes` | The settings below |
 | `get flood.retry.exits` | With `auto`: the neighbours it would now resend for, `> 2: BEEB 425E` |
+| `get flood.retry.nodes [from]` | With `auto`: every neighbour, what it is taken for, and how many repeaters are only seen behind it: `> BEEB exit 7, A53B served 1`. A long list ends in `(more: 8)`: ask again with that number. `exit` worth a resend; `good` gets our floods at once; `served` gets floods without us; `weak` gets some, too little to gain; `deaf` hardly ever gets ours; `new` too little heard yet; `gone` not heard for about 320 floods |
+| `get flood.retry.node <key>` | One of them (first 4 hex digits of its key) in detail: `> BEEB exit: alone 1% gets 56% heard 10%, resend 23% x 15; direct 18 late 6 other 0 silent 194, idle 16`. Estimates: how often it gets a flood without us, gets one transmission of ours, is heard passing it on; the chance that a resend reaches it, times the repeaters that gains. Then the floods counted: heard with our copy, of these only after a resend, with another copy, not heard; and how many floods ago it was last heard (in steps of 8) |
 | `get flood.advert.interval` | Flood advertisement interval in hours |
 | `get advert.interval` | Local advertisement interval in minutes |
 | `get advert.loc` | Location advertising policy: `none`, `share` or `prefs` (the setting `gps advert` shows; as upstream `bed72861`) |

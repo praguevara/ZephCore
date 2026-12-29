@@ -1274,7 +1274,7 @@ bool CommonCLI::handleRadioCmd(uint32_t sender_timestamp, const char* command, c
 }
 
 #ifdef CONFIG_ZEPHCORE_FLOOD_RETRY
-/* `get flood.retry[.count|.path|.ignore|.prefixes|.exits]`, from the '.' on. */
+/* `get flood.retry[.count|.path|.ignore|.prefixes|.exits|.nodes [from]|.node <key>]`, from the '.' on. */
 void CommonCLI::floodRetryGet(const char* what, char* reply) {
 	const FloodRetry* fr = _callbacks->getFloodRetry();
 	if (strcmp(what, ".count") == 0) {
@@ -1290,12 +1290,24 @@ void CommonCLI::floodRetryGet(const char* what, char* reply) {
 		char list[100];
 		int n = fr->exitFinder().formatExits(list, sizeof(list));
 		snprintf(reply, CLI_REPLY_SIZE, "> %d%s%s", n, n ? ": " : "", list);
+	} else if (fr && memcmp(what, ".nodes", 6) == 0) {
+		char list[125];
+		int next = fr->exitFinder().formatNodes(atoi(&what[6]), list, sizeof(list));
+		if (next) snprintf(reply, CLI_REPLY_SIZE, "> %s (more: %d)", list, next);
+		else snprintf(reply, CLI_REPLY_SIZE, "> %s", list[0] ? list : "none");
+	} else if (fr && memcmp(what, ".node ", 6) == 0) {
+		char line[150];
+		if (fr->exitFinder().formatNode((uint16_t)strtoul(&what[6], NULL, 16), line, sizeof(line))) {
+			snprintf(reply, CLI_REPLY_SIZE, "> %s", line);
+		} else {
+			strcpy(reply, "Error: not a neighbour it knows");
+		}
 	} else if (fr && *what == '\0') {
 		const FloodRetry::Stats& s = fr->stats();
 		snprintf(reply, CLI_REPLY_SIZE, "> watched %u, heard %u, unanswered %u, resent %u",
 			 (unsigned)s.watched, (unsigned)s.heard, (unsigned)s.unanswered, (unsigned)s.resent);
 	} else {
-		strcpy(reply, "Error: flood.retry, or .count .path .ignore .prefixes .exits");
+		strcpy(reply, "Error: flood.retry, or .count .path .ignore .prefixes .exits .nodes .node <key>");
 	}
 }
 

@@ -15,6 +15,10 @@ static const float A[] = {0.0f, 0.2f, 0.5f, 0.8f, 0.95f, 0.99f};
 static const float LOG_A[] = {-3.9f, -3.9f, -2.8f, -1.6f, -1.05f, -1.05f};
 static const float P[] = {0.005f, 0.02f, 0.06f, 0.15f, 0.35f, 0.65f, 0.92f};
 
+static const int NA = sizeof(A) / sizeof(A[0]), NP = sizeof(P) / sizeof(P[0]);
+
+static unsigned pct(float x) { return (unsigned)(100 * x + 0.5f); }
+
 int ExitFinder::find(uint16_t k) const
 {
 	for (int i = 0; i < NEIGHBOURS; i++) {
@@ -144,39 +148,117 @@ void ExitFinder::noteSilent(Mask have, int round)
 	}
 }
 
+/* Log weight of a grid point: prior and all that was heard. */
+float ExitFinder::weigh(const Neighbour& n, int ia, int ip, int ih)
+{
+	float a = A[ia], p = P[ip], h = P[ih];
+	/* Prior: the two directions of a link are alike, more often than not. */
+	int apart = ip > ih ? ip - ih : ih - ip;
+	float l = LOG_A[ia] - 0.5f * apart;
+	/* In round 0 our copy races the others: first by a half when both arrive. */
+	float other = a * h * (1 - 0.5f * p), lacks = 1 - a, silent = 1 - other;
+	if (n.other) l += n.other * logf(other + 1e-4f);
+	for (int r = 0; r < ROUNDS; r++) {
+		float heard = r == 0 ? p * h * (1 - 0.5f * a) : lacks * p * h;
+		lacks *= 1 - p;
+		silent -= heard;
+		if (n.ours[r]) l += n.ours[r] * logf(heard);
+		if (n.silent[r]) l += n.silent[r] * logf(silent > 1e-6f ? silent : 1e-6f);
+	}
+	return l;
+}
+
+/* Chance that resend 1 reaches it, then 2 ..., each given the silence so far. */
+void ExitFinder::chances(float a, float p, float h, float out[ROUNDS])
+{
+	float lacks = (1 - a) * (1 - p), silent = 1 - (1 - lacks) * h;
+	out[0] = 0;
+	for (int r = 1; r < ROUNDS; r++) {
+		float reach = lacks * p;
+		out[r] = reach / silent;
+		lacks -= reach;
+		silent -= reach * h;
+	}
+}
+
 /* Draws (a, p, h) from the posterior, and from them the chance of each resend. */
 void ExitFinder::draw(Neighbour& n)
 {
-	float best = -1e30f, ba = 0, bp = 0, bh = 0;
-	for (int ia = 0; ia < 6; ia++) for (int ip = 0; ip < 7; ip++) for (int ih = 0; ih < 7; ih++) {
-		float a = A[ia], p = P[ip], h = P[ih];
-		/* Prior: the two directions of a link are alike, more often than not. */
-		int apart = ip > ih ? ip - ih : ih - ip;
-		float l = LOG_A[ia] - 0.5f * apart;
-		/* In round 0 our copy races the others: first by a half when both arrive. */
-		float other = a * h * (1 - 0.5f * p), lacks = 1 - a, silent = 1 - other;
-		if (n.other) l += n.other * logf(other + 1e-4f);
-		for (int r = 0; r < ROUNDS; r++) {
-			float heard = r == 0 ? p * h * (1 - 0.5f * a) : lacks * p * h;
-			lacks *= 1 - p;
-			silent -= heard;
-			if (n.ours[r]) l += n.ours[r] * logf(heard);
-			if (n.silent[r]) l += n.silent[r] * logf(silent > 1e-6f ? silent : 1e-6f);
-		}
+	float best = -1e30f, a = 0, p = 0, h = 0;
+	for (int ia = 0; ia < NA; ia++) for (int ip = 0; ip < NP; ip++) for (int ih = 0; ih < NP; ih++) {
 		/* Largest of (log weight + Gumbel noise) = one draw by weight. */
 		_rng ^= _rng << 13; _rng ^= _rng >> 17; _rng ^= _rng << 5;
-		l -= logf(-logf(((_rng >> 8) + 0.5f) / 16777216.0f));
-		if (l > best) { best = l; ba = a; bp = p; bh = h; }
+		float l = weigh(n, ia, ip, ih) - logf(-logf(((_rng >> 8) + 0.5f) / 16777216.0f));
+		if (l > best) { best = l; a = A[ia]; p = P[ip]; h = P[ih]; }
+	}
+	float c[ROUNDS];
+	chances(a, p, h, c);
+	for (int r = 0; r < ROUNDS; r++) n.chance[r] = (uint8_t)(255 * c[r]);
+}
+
+const char* ExitFinder::describe(int slot, View& v) const
+{
+	const Neighbour& n = _nb[slot];
+	v = View{};
+	if (!n.used) return nullptr;
+	v.key = n.key;
+	v.behind = (uint8_t)__builtin_popcount(n.behind | n.behind_old);
+	v.idle = n.idle * 8;
+	v.other = n.other;
+	for (int r = 0; r < ROUNDS; r++) {
+		v.ours += n.ours[r];
+		if (r) v.late += n.ours[r];
+		v.silent += n.silent[r];
 	}
 
-	float lacks = (1 - ba) * (1 - bp), silent = 1 - (1 - lacks) * bh;
-	n.chance[0] = 0;
-	for (int r = 1; r < ROUNDS; r++) {
-		float reach = lacks * bp;
-		n.chance[r] = (uint8_t)(255 * reach / silent);   /* given the silence so far */
-		lacks -= reach;
-		silent -= reach * bh;
+	/* Means over the posterior; the first pass finds the scale. */
+	float top = -1e30f, sum = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		for (int ia = 0; ia < NA; ia++) for (int ip = 0; ip < NP; ip++) for (int ih = 0; ih < NP; ih++) {
+			float l = weigh(n, ia, ip, ih);
+			if (pass == 0) { if (l > top) top = l; continue; }
+			float w = expf(l - top), c[ROUNDS];
+			chances(A[ia], P[ip], P[ih], c);
+			sum += w;
+			v.a += w * A[ia]; v.p += w * P[ip]; v.h += w * P[ih]; v.next += w * c[1];
+		}
 	}
+	v.a /= sum; v.p /= sum; v.h /= sum; v.next /= sum;
+
+	if (n.idle >= GONE) return "gone";
+	if (v.ours + v.other + v.silent < 12) return "new";
+	if (v.next * (1 + v.behind) >= MIN_GAIN) return "exit";
+	if (v.a >= 0.8f) return "served";
+	if (v.p >= 0.6f) return "good";
+	return v.p < 0.05f ? "deaf" : "weak";
+}
+
+int ExitFinder::formatNodes(int from, char* buf, int cap) const
+{
+	int len = 0, seen = 0;
+	if (cap > 0) buf[0] = '\0';
+	for (int i = 0; i < NEIGHBOURS; i++) {
+		if (!_nb[i].used || seen++ < from) continue;
+		View v;
+		const char* kind = describe(i, v);
+		char one[24];
+		int n = snprintf(one, sizeof(one), "%s%04X %s %u", len ? ", " : "", v.key, kind, v.behind);
+		if (len + n >= cap) return seen - 1;   /* the first that did not fit */
+		len += snprintf(&buf[len], cap - len, "%s", one);
+	}
+	return 0;
+}
+
+bool ExitFinder::formatNode(uint16_t k, char* buf, int cap) const
+{
+	int i = find(k);
+	if (i < 0) return false;
+	View v;
+	const char* kind = describe(i, v);
+	snprintf(buf, cap, "%04X %s: alone %u%% gets %u%% heard %u%%, resend %u%% x %u; direct %u late %u other %u silent %u, idle %u",
+		 v.key, kind, pct(v.a), pct(v.p), pct(v.h), pct(v.next), v.behind + 1,
+		 v.ours, v.late, v.other, v.silent, v.idle);
+	return true;
 }
 
 int ExitFinder::formatExits(char* buf, int cap) const

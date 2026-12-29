@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <map>
 #include <queue>
 #include <random>
 #include <set>
@@ -44,6 +45,9 @@ static double airtime(int bytes) {      // SF8, 62.5 kHz, CR 4/8, 16-symbol prea
     double sym = 8 + std::max(std::ceil((8.0 * bytes - 32 + 28 + 16) / 32) * 8, 0.0);
     return (16 + 4.25 + sym) * ts;
 }
+
+static std::map<std::string, std::map<std::string, int>> labels;
+static int shown;
 
 struct Sim {
     const Topo& t; Policy pol; Rng rng, fades, traffic; double slow_sd;   // own streams: every policy meets the same links and messages
@@ -177,6 +181,20 @@ struct Sim {
         while (!q.empty() && q.top().at < end) {
             Ev e = q.top(); q.pop(); now = e.at; e.f();
         }
+        if (pol == AUTO && getenv("NODES")) {      // the labels against the truth
+            for (int i : t.retry) for (int k = 0; k < ExitFinder::NEIGHBOURS; k++) {
+                ExitFinder::View v; const char* kind = nd[i].fr.exitFinder().describe(k, v);
+                if (!kind) continue;
+                int who = -1;
+                for (int j = 0; j < t.n; j++) if ((nd[j].key[0] << 8 | nd[j].key[1]) == v.key) who = j;
+                labels[t.side[who] == t.side[i] ? "inside" : t.m[i][who] < -8 ? "outside, cannot hear us" : t.m[i][who] > 5 ? "outside, good link" : "outside, weak link"][kind]++;
+            }
+            for (int i : t.retry) if (!t.targets[i].empty() && nd[i].on && !shown++) {
+                char b[160];
+                for (int from = 0;;) { from = nd[i].fr.exitFinder().formatNodes(from, b, 125); printf("    > %s\n", b); if (!from) break; }
+                for (int x : t.targets[i]) if (nd[i].fr.exitFinder().formatNode(nd[x].key[0] << 8 | nd[x].key[1], b, 150)) printf("    > %s\n", b);
+            }
+        }
         for (auto& m : msgs) {
             if (m.at < warm || m.at > end - 120000) continue;
             int oth = 0, got = 0, all = 0;
@@ -241,6 +259,7 @@ int main(int argc, char** argv) {
         if (*only && !strstr(k, only)) continue;
         printf("\n%s\n", k);
         double base = 0;
+        labels.clear(); shown = 0;
         for (int p = OFF; p <= AUTO; p++) {
             Result s; bool any = false;
             for (int i = 0; i < seeds; i++) {
@@ -257,6 +276,11 @@ int main(int argc, char** argv) {
             printf("  %-12s", POLICY[p]);
             if (s.out_all) printf(" out %5.1f%%  in %5.1f%% ", 100 * s.out_ok / s.out_all, 100 * s.in_ok / s.in_all);
             printf(" reach %5.1f%%  airtime %+5.1f%%  resends/msg %.2f", 100 * s.cover / s.cover_n, 100 * (s.air / base - 1), s.resent / s.cover_n);
+            printf("\n");
+        }
+        for (auto& l : labels) {
+            printf("    %-24s", l.first.c_str());
+            for (auto& k : l.second) printf(" %s %d", k.first.c_str(), k.second);
             printf("\n");
         }
     }

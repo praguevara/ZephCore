@@ -54,6 +54,22 @@ public:
 	/* Neighbours a resend would now be sent for, as "05C3 A53B"; returns their number. */
 	int formatExits(char* buf, int cap) const;
 
+	/* What it makes of a neighbour, for people. NULL = empty slot, else
+	 *   new     too little heard yet          gone    not heard for long
+	 *   exit    worth a resend, on average    good    gets our floods at once
+	 *   served  gets floods without us        weak    gets some; too little behind it
+	 *   deaf    hardly ever gets ours */
+	struct View {
+		float a, p, h, next;               /* posterior means; next = chance of resend 1 */
+		uint16_t key, ours, late, other, silent, idle;
+		uint8_t behind;
+	};
+	const char* describe(int slot, View& v) const;
+	/* "BEEB exit 7, A53B good 1" (the number: repeaters behind it), from the
+	 * from-th on. Returns where to go on, 0 = that was all. */
+	int formatNodes(int from, char* buf, int cap) const;
+	bool formatNode(uint16_t k, char* buf, int cap) const;
+
 private:
 	struct Neighbour {
 		uint32_t behind, behind_old;  /* repeaters whose floods it brings, a bit each by hash */
@@ -79,6 +95,8 @@ private:
 	int find(uint16_t k) const;
 	void count(Neighbour& n, uint8_t* what);
 	void draw(Neighbour& n);
+	static float weigh(const Neighbour& n, int ia, int ip, int ih);
+	static void chances(float a, float p, float h, float out[ROUNDS]);
 };
 
 #else  /* built without it: nothing is learned and nothing is worth a resend */
@@ -93,6 +111,8 @@ public:
 	void noteHeard(Mask, Mask, int) {}
 	void noteSilent(Mask, int) {}
 	int formatExits(char* buf, int cap) const { if (cap > 0) buf[0] = '\0'; return 0; }
+	int formatNodes(int, char* buf, int cap) const { return formatExits(buf, cap); }
+	bool formatNode(uint16_t, char*, int) const { return false; }
 };
 
 #endif

@@ -297,3 +297,43 @@ TEST(auto_crowd, "UNIT-RETRY-017", "auto: passing strangers do not push out an e
     Packet c = flood(250, {ME, X});
     CHECK(f.exitFinder().neighboursIn(&c, 1) != 0);
 }
+
+TEST(auto_view, "UNIT-RETRY-018", "auto: the views name an exit, a local, a served and a deaf neighbour") {
+    NodePrefs p = prefs(3, "auto", "");
+    FloodRetry f, g, h;
+    bringFar(f, p); bringFar(g, p); bringFar(h, p);
+    uint32_t t = 0, u = 0, w = 0;
+    char buf[125], line[150];
+    for (int i = 0; i < 200; i++) {
+        run(f, p, i, t, i % 2 == 0 ? (i / 2) % 4 : -1, false);
+        run(g, p, i, u, i % 3 == 0 ? 0 : -1, true);
+        run(h, p, i, w, -1, false);
+    }
+    CHECK(f.exitFinder().formatNodes(0, buf, sizeof(buf)) == 0);
+    CHECK(strstr(buf, "BEEB exit 6") != nullptr);
+    CHECK(strstr(buf, "A53B good 0") != nullptr);
+    CHECK(f.exitFinder().formatNode(0xBEEB, line, sizeof(line)) && strstr(line, "BEEB exit: ") == line);
+    CHECK(!f.exitFinder().formatNode(0x1234, line, sizeof(line)));
+    g.exitFinder().formatNodes(0, buf, sizeof(buf));
+    CHECK(strstr(buf, "BEEB served") != nullptr);
+    h.exitFinder().formatNodes(0, buf, sizeof(buf));
+    CHECK(strstr(buf, "BEEB exit") == nullptr);
+    fprintf(stderr, "%s\n%s\n", buf, line);
+}
+
+TEST(auto_pages, "UNIT-RETRY-019", "auto: a long list comes in pages and leaves nobody out") {
+    NodePrefs p = prefs(3, "auto", "");
+    FloodRetry f;
+    for (int i = 0; i < 24; i++) {
+        uint8_t who[3] = {(uint8_t)(0x20 + i), 0x77, 0};
+        Packet c = flood(i, {who});
+        f.noteHeard(p, &c, ME, 0);
+    }
+    char buf[60];
+    int from = 0, n = 0;
+    do {
+        from = f.exitFinder().formatNodes(from, buf, sizeof(buf));
+        for (const char* s = buf; (s = strstr(s, " new ")); s++) n++;
+    } while (from);
+    CHECK(n == 24);
+}
