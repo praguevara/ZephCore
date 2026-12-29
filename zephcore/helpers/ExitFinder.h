@@ -42,8 +42,8 @@ public:
 	Mask neighboursIn(const mesh::Packet* pkt, int first) const;
 
 	/* New repeaters expected from resend `n` (1..) of a flood that the neighbours
-	 * in `have` are known to have. */
-	float gain(Mask have, int n) const;
+	 * in `have` are known to have; through those in `by` alone. */
+	float gain(Mask have, int n, Mask by = ~(Mask)0) const;
 
 	/* The last hop of a copy just heard, if a flood it lacks is worth sending now. */
 	bool isOpening(const mesh::Packet* pkt, Mask have, float min_gain) const;
@@ -110,9 +110,10 @@ public:
 	typedef uint32_t Mask;
 	Mask noteCopy(const mesh::Packet*, const uint8_t*) { return 0; }
 	Mask neighboursIn(const mesh::Packet*, int) const { return 0; }
-	float gain(Mask, int) const { return 0; }
+	float gain(Mask, int, Mask = 0) const { return 0; }
 	void noteHeard(Mask, Mask, int) {}
 	void noteSilent(Mask, int) {}
+	bool isOpening(const mesh::Packet*, Mask, float) const { return false; }
 	int formatExits(char* buf, int cap) const { if (cap > 0) buf[0] = '\0'; return 0; }
 	int formatNodes(int, char* buf, int cap) const { return formatExits(buf, cap); }
 	bool formatNode(uint16_t, char*, int) const { return false; }

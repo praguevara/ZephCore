@@ -79,7 +79,7 @@ ExitFinder::Mask ExitFinder::neighboursIn(const mesh::Packet* pkt, int first) co
 	return m;
 }
 
-float ExitFinder::gain(Mask have, int n) const
+float ExitFinder::gain(Mask have, int n, Mask by) const
 {
 	if (n >= ROUNDS) return 0;
 	/* What is behind a neighbour that has the flood may still be cut off from it, by
@@ -96,7 +96,7 @@ float ExitFinder::gain(Mask have, int n) const
 	float sum = 0;
 	for (int i = 0; i < NEIGHBOURS; i++) {
 		const Neighbour& x = _nb[i];
-		if (!x.used || (have >> i & 1) || x.idle >= GONE) continue;
+		if (!x.used || (have >> i & 1) || !(by >> i & 1) || x.idle >= GONE) continue;
 		sum += x.chance[n];
 		uint32_t b = (x.behind | x.behind_old) & ~reached;
 		for (int k = 0; k < 32; k++) {
@@ -112,8 +112,7 @@ bool ExitFinder::isOpening(const mesh::Packet* pkt, Mask have, float min_gain) c
 	int hops = pkt->getPathHashCount();
 	if (hops == 0) return false;
 	Mask last = neighboursIn(pkt, hops - 1) & ~have;
-	if (!last) return false;
-	return gain(~last, 1) >= min_gain;
+	return last && gain(have, 1, last) >= min_gain;
 }
 
 void ExitFinder::count(Neighbour& n, uint8_t* what)

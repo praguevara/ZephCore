@@ -23,7 +23,14 @@ copies count or do not. Upstream MeshCore has no resend of floods.
   seen behind it, must come to one new repeater. One draw from the posterior decides (Thompson sampling), so a
   doubtful neighbour is still tried at times.
 - **D4.** What is behind a neighbour that has the flood counts as reached only when a second such neighbour leads there.
-- **D5.** Build switches `ZEPHCORE_FLOOD_RETRY` and `ZEPHCORE_FLOOD_RETRY_AUTO`, both on for repeaters.
+- **D5.** `flood.retry.hold`: a channel message still unanswered is kept for some minutes and sent when an exit is heard
+  with another flood, since a faded link stays faded for longer than the resends last. Ends after 60 floods, because
+  repeaters forget a flood after 160 packets and would pass it on again.
+- **D6.** `direct.retry.count` (`helpers/DirectRetry`): the same for routed packets, where the next hop is known and the
+  echo is the packet with fewer hops left. The recipient itself passes nothing on, so the zero-hop send is not watched.
+- **D7.** Tried and left out: a minimum SNR of what was heard before a held flood is sent. It saved resends and lost as
+  much delivery (`tests/sim`): being heard at all is the news.
+- **D8.** Build switches `ZEPHCORE_FLOOD_RETRY` and `ZEPHCORE_FLOOD_RETRY_AUTO`, both on for repeaters.
 
 ## Consequences
 

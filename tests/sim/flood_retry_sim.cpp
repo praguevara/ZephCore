@@ -5,6 +5,7 @@
  * packet is lost to another one within 6 dB that overlaps it at the receiver, or while the receiver sends;
  * senders hold off for what they hear. Repeaters forward each flood once, after a random delay, and have 160
  * packets of memory. Every repeater keeps a 10 % duty cycle. Messages start at a client next to a random repeater. */
+#include <DirectRetry.h>
 #include <FloodRetry.h>
 #include <algorithm>
 #include <cmath>
@@ -22,8 +23,8 @@
 using namespace mesh;
 typedef std::mt19937 Rng;
 
-enum Policy { OFF, ANY, LIST, AUTO };
-static const char* POLICY[] = {"off", "any echo", "manual list", "auto"};
+enum Policy { OFF, ANY, LIST, AUTO, PERFECT };
+static const char* POLICY[] = {"off", "any echo", "manual list", "auto", "perfect"};
 
 struct Topo {
     std::string name;
@@ -48,6 +49,7 @@ static double airtime(int bytes) {      // SF8, 62.5 kHz, CR 4/8, 16-symbol prea
 
 static std::map<std::string, std::map<std::string, int>> labels;
 static int shown;
+static double dmc[2][3];
 
 struct Sim {
     const Topo& t; Policy pol; Rng rng, fades, traffic; double slow_sd;   // own streams: every policy meets the same links and messages
@@ -57,13 +59,17 @@ struct Sim {
     struct Tx { int from; double s, e; Packet p; int msg; };
     struct Out { double due; Packet p; int msg; bool resend; };
     struct Node {
-        uint8_t key[4]; NodePrefs prefs; FloodRetry fr; bool on = false;
+        uint8_t key[4]; NodePrefs prefs; FloodRetry fr; DirectRetry dr; int dm = 0; std::set<int> dseen; bool on = false;
         std::deque<int> seen; std::vector<Out> out; double busy = 0, budget = 360000, filled = 0;
     };
     std::vector<Node> nd; std::deque<Tx> air;
     std::vector<std::vector<float>> slow, mid;
     struct Msg { int side; double at; std::vector<char> got; };
     std::vector<Msg> msgs; Result r;
+    /* DM=n (environment): instead of floods, routed messages between the island and outside along the best route, n
+     * resends at every island repeater (DMBOTH: at every one), and their ACKs back. */
+    struct Dm { std::vector<int> route; double at; bool there = false, acked = false; };
+    std::vector<Dm> dms;
 
     Sim(const Topo& tp, Policy p, unsigned seed, double h, double w, double sd) : t(tp), pol(p), rng(seed), fades(seed + 500), traffic(seed + 900), slow_sd(sd), hours(h), warm(w) {
         nd.resize(t.n);
@@ -75,6 +81,7 @@ struct Sim {
             if (pol == OFF) break;
             NodePrefs& f = nd[i].prefs; nd[i].on = true;
             f.flood_retry_count = getenv("COUNT") ? atoi(getenv("COUNT")) : 3; f.flood_retry_path = 63;
+            if (pol == PERFECT) nd[i].on = false;
             f.flood_retry_hold = getenv("HOLD") ? atoi(getenv("HOLD")) : 0;
             if (pol == AUTO) strcpy(f.flood_retry_prefixes, "auto");
             if (pol == LIST) {
@@ -97,6 +104,63 @@ struct Sim {
         at(now + every, [this, &f, sd, every] { fade(f, sd, every); });
     }
     double level(int a, int b) { return t.m[a][b] <= -90 ? -99 : t.m[a][b] + slow[a][b] + mid[a][b]; }
+
+    std::vector<int> route(int from, int to) {
+        std::vector<double> c(t.n, 1e9); std::vector<int> prev(t.n, -1), done(t.n); c[from] = 0;
+        for (int k = 0; k < t.n; k++) {
+            int b = -1;
+            for (int j = 0; j < t.n; j++) if (!done[j] && (b < 0 || c[j] < c[b])) b = j;
+            done[b] = 1;
+            for (int j = 0; j < t.n; j++) {
+                double w = std::min(t.m[b][j], t.m[j][b]), cost = w < -8 ? 1e6 : w < 3 ? 6 - w : 1;
+                if (c[b] + cost < c[j]) { c[j] = c[b] + cost; prev[j] = b; }
+            }
+        }
+        std::vector<int> p; for (int x = to; x >= 0; x = prev[x]) p.insert(p.begin(), x);
+        return p;
+    }
+    Packet routed(int id, bool ack, const std::vector<int>& hops) {
+        Packet p; memset((void*)&p, 0, sizeof p);
+        p.header = ROUTE_TYPE_DIRECT | ((ack ? PAYLOAD_TYPE_ACK : PAYLOAD_TYPE_TXT_MSG) << PH_TYPE_SHIFT);
+        p.payload_len = ack ? 4 : 60; memcpy(p.payload, &id, 4);
+        p.setPathHashSizeAndCount(2, (int)hops.size());
+        for (size_t k = 0; k < hops.size(); k++) memcpy(&p.path[2 * k], nd[hops[k]].key, 2);
+        return p;
+    }
+    void dm(double rate) {
+        std::vector<int> isl, ext;
+        for (int k = 0; k < t.n; k++) (t.side[k] ? ext : isl).push_back(k);
+        int a = isl[(size_t)(tu() * isl.size())], b = ext[(size_t)(tu() * ext.size())];
+        if (tu() < 0.5) std::swap(a, b);
+        int id = (int)dms.size();
+        dms.push_back({route(a, b), now});
+        direct(a, routed(id, false, dms[id].route), id);
+        at(now - std::log(1 - tu()) * 3600000 / rate, [this, rate] { dm(rate); });
+    }
+    void direct(int i, const Packet& p, int id) {
+        Node& n = nd[i];
+        bool ack = p.getPayloadType() == PAYLOAD_TYPE_ACK;
+        if (n.dr.noteHeard(&p)) n.out.erase(std::remove_if(n.out.begin(), n.out.end(), [&](Out& o) { return o.resend && DirectRetry::samePacket(&o.p, &p); }), n.out.end());
+        int h = p.getPathHashCount();
+        if (h == 0 || memcmp(p.path, n.key, 2) || !n.dseen.insert(id * 2 + ack).second) return;
+        Packet f = p; f.setPathHashCount(h - 1); memmove(f.path, &p.path[2], 2 * (h - 1));
+        queue(i, f, id, u() * 0.9 * airtime(f.getRawLength()), false);   // the last one: to the client
+        if (h > 1) return;
+        if (ack) { dms[id].acked = true; return; }
+        dms[id].there = true;                      // the recipient, next to this repeater, answers
+        std::vector<int> back(dms[id].route.rbegin(), dms[id].route.rend());
+        at(now + 800, [this, i, back, id] { direct(i, routed(id, true, back), id); });
+    }
+    void pollDirect(int i) {
+        Node& n = nd[i];
+        while (const Packet* p = n.dr.nextDue((uint32_t)now, true)) {
+            int id; memcpy(&id, p->payload, 4);
+            queue(i, *p, id, 1, true);
+            n.dr.noteQueued(p, (uint32_t)now);
+        }
+        uint32_t w = n.dr.msUntilNext((uint32_t)now);
+        if (w < 0x7FFFFFFF) at(now + w + 1, [this, i] { pollDirect(i); });
+    }
 
     void queue(int i, const Packet& p, int msg, double delay, bool resend) {
         nd[i].out.push_back({now + delay, p, msg, resend});
@@ -125,6 +189,7 @@ struct Sim {
     void done(int i, double s, double d) {
         Tx x;
         for (auto& a : air) if (a.from == i && a.s == s) x = a;
+        if (nd[i].dm) { nd[i].dr.noteSent(&x.p, nd[i].dm, (uint32_t)now, (uint32_t)(500 + 3 * d + u() * d)); pollDirect(i); }
         if (nd[i].on) { nd[i].fr.noteSent(&x.p, (uint32_t)now, (uint32_t)(1000 + 8 * d + u() * 2 * d)); poll(i); }
         for (int b = 0; b < t.n; b++) {
             if (b == i) continue;
@@ -151,6 +216,7 @@ struct Sim {
         if (w < 0x7FFFFFFF) at(now + w + 1, [this, i] { poll(i); });
     }
     void recv(int i, const Packet& p, int msg) {
+        if (p.isRouteDirect()) { direct(i, p, msg); return; }
         Node& n = nd[i];
         if (n.on && n.fr.noteHeard(n.prefs, &p, n.key, (uint32_t)now))
             n.out.erase(std::remove_if(n.out.begin(), n.out.end(), [&](Out& o) { return o.resend && o.msg == msg; }), n.out.end());
@@ -162,6 +228,15 @@ struct Sim {
         if ((h + 1) * 2 > MAX_PATH_SIZE) return;
         memcpy(&f.path[h * 2], n.key, 2); f.setPathHashCount(h + 1);
         queue(i, f, msg, u() * 2.5 * airtime(f.getRawLength()), false);
+        if (pol == PERFECT && !t.targets[i].empty() && !t.side[i]) at(now + 15000, [=, this] { perfect(i, f, msg, now + (getenv("HOLD") ? atoi(getenv("HOLD")) : 0) * 60000. + 30000); });
+    }
+    /* Knows every link and who has what: sends as soon as a link to an exit is open, until one has it. */
+    void perfect(int i, const Packet& f, int msg, double until) {
+        bool open = false;
+        for (int x : t.targets[i]) { if (msgs[msg].got[x]) return; if (level(i, x) > 1.5) open = true; }
+        if (now > until) return;
+        if (open) queue(i, f, msg, 1, true);
+        at(now + (open ? 20000 : 5000), [=, this] { perfect(i, f, msg, until); });
     }
     void message(double rate) {
         int i = (int)(tu() * t.n), id = (int)msgs.size();
@@ -177,6 +252,10 @@ struct Sim {
         at(now - std::log(1 - tu()) * 3600000 / rate, [this, rate] { message(rate); });
     }
     Result run(double rate) {
+        if (const char* e = getenv("DM")) {
+            for (int i = 0; i < t.n; i++) if (!t.side[i] || getenv("DMBOTH")) nd[i].dm = atoi(e);
+            at(1000, [this, rate] { dm(rate); });
+        }
         at(1000, [this, rate] { message(rate); });
         double end = hours * 3600000;
         while (!q.empty() && q.top().at < end) {
@@ -202,6 +281,10 @@ struct Sim {
             for (int k = 0; k < t.n; k++) { all += m.got[k]; if (t.side[k] != m.side) { oth++; got += m.got[k]; } }
             r.cover += (double)all / t.n; r.cover_n++;
             if (oth) { (m.side ? r.in_all : r.out_all)++; if (got * 2 >= oth) (m.side ? r.in_ok : r.out_ok)++; }
+        }
+        for (auto& d : dms) if (d.at > warm && d.at < end - 60000) {
+            int s = t.side[d.route[0]];
+            dmc[s][0]++; dmc[s][1] += d.there; dmc[s][2] += d.acked;
         }
         return r;
     }
@@ -261,7 +344,7 @@ int main(int argc, char** argv) {
         printf("\n%s\n", k);
         double base = 0;
         labels.clear(); shown = 0;
-        for (int p = OFF; p <= AUTO; p++) {
+        for (int p = OFF; p <= PERFECT; p++) {
             Result s; bool any = false;
             for (int i = 0; i < seeds; i++) {
                 Topo t = make(k, 1000 + i);
@@ -272,12 +355,14 @@ int main(int argc, char** argv) {
                 s.out_ok += r.out_ok; s.out_all += r.out_all; s.in_ok += r.in_ok; s.in_all += r.in_all;
                 s.cover += r.cover; s.cover_n += r.cover_n; s.air += r.air; s.resent += r.resent; s.tx += r.tx;
             }
-            if (p == LIST && !any) continue;
+            if ((p == LIST || p == PERFECT) && !any) continue;
             if (p == OFF) base = s.air;
             printf("  %-12s", POLICY[p]);
             if (s.out_all) printf(" out %5.1f%%  in %5.1f%% ", 100 * s.out_ok / s.out_all, 100 * s.in_ok / s.in_all);
             printf(" reach %5.1f%%  airtime %+5.1f%%  resends/msg %.2f", 100 * s.cover / s.cover_n, 100 * (s.air / base - 1), s.resent / s.cover_n);
             printf("\n");
+            for (int s = 0; s < 2; s++) if (dmc[s][0]) printf("      DM %s: arrived %.1f%%, ACK back %.1f%% (%.0f)\n", s ? "in " : "out", 100 * dmc[s][1] / dmc[s][0], 100 * dmc[s][2] / dmc[s][0], dmc[s][0]);
+            memset(dmc, 0, sizeof dmc);
         }
         for (auto& l : labels) {
             printf("    %-24s", l.first.c_str());
