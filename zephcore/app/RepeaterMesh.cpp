@@ -661,11 +661,34 @@ bool RepeaterMesh::filterRecvFloodPacket(mesh::Packet* packet) {
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
 static const uint8_t RESEND_PRIORITY = 64;  // after a flood that took 63 hops
+static const uint8_t DIRECT_RESEND_PRIORITY = 1;  // after routed traffic, before floods passed on
 
 // ZEPHCORE: ours. A resend that is no longer wanted leaves the send queue.
 void RepeaterMesh::dropQueuedResend(const mesh::Packet* like) {
   for (int i = _mgr->getOutboundTotal() - 1; i >= 0; i--) {
     if (FloodRetry::samePacket(_mgr->getOutboundByIdx(i), like)) releasePacket(_mgr->removeOutboundByIdx(i));
+  }
+}
+
+void RepeaterMesh::dropQueuedDirect(const mesh::Packet* like) {
+  for (int i = _mgr->getOutboundTotal() - 1; i >= 0; i--) {
+    if (DirectRetry::samePacket(_mgr->getOutboundByIdx(i), like)) releasePacket(_mgr->removeOutboundByIdx(i));
+  }
+}
+
+// ZEPHCORE: ours. The same for routed packets (`direct.retry`).
+void RepeaterMesh::directRetryTick(uint32_t now, bool may_send) {
+  while (const mesh::Packet* stale = _direct_retry.nextStale(now)) dropQueuedDirect(stale);
+  while (const mesh::Packet* due = _direct_retry.nextDue(now, may_send)) {
+    mesh::Packet* pkt = obtainNewPacket();
+    if (!pkt) {
+      _direct_retry.giveUp(due);
+      continue;
+    }
+    *pkt = *due;
+    pkt->_zc_lbt_since = 0;
+    _direct_retry.noteQueued(due, now);
+    sendPacket(pkt, DIRECT_RESEND_PRIORITY, 0);
   }
 }
 
@@ -675,10 +698,12 @@ void RepeaterMesh::floodRetryTick() {
   uint32_t now = (uint32_t)_ms->getMillis();
   if (repeatOff()) {
     _retry.clear();
+    _direct_retry.clear();
     return;
   }
   while (const mesh::Packet* stale = _retry.nextStale(now)) dropQueuedResend(stale);
   bool may_send = getDutyCyclePercent() == 0 || getRemainingTxBudget() > getMaxTxBudgetMs() / 2;
+  directRetryTick(now, may_send);
   while (const mesh::Packet* due = _retry.nextDue(_prefs, now, may_send)) {
     mesh::Packet* pkt = obtainNewPacket();
     if (!pkt) {
@@ -887,6 +912,9 @@ void RepeaterMesh::logRx(mesh::Packet* pkt, int len, float score) {
 #if IS_ENABLED(CONFIG_ZEPHCORE_MESHFW)  // ZEPHCORE
   meshfw_note_evidence(MESHFW_EV_HEARD);
 #endif
+#if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
+  if (_direct_retry.noteHeard(pkt)) dropQueuedDirect(pkt);
+#endif
   packet_log_rx(getLogDateTime(), pkt, _radio->getLastRSSI(), score, _radio->getEstAirtimeFor(len));
   if (_logging) {
     LOG_INF("RX len=%d type=%d route=%s payload_len=%d SNR=%d RSSI=%d",
@@ -910,6 +938,11 @@ void RepeaterMesh::logTx(mesh::Packet* pkt, int len) {
      * for each packet ahead of it. The spread keeps two resenders apart. */
     uint32_t air = _radio->getEstAirtimeFor(pkt->getRawLength());
     _retry.noteSent(pkt, (uint32_t)_ms->getMillis(), 1000 + 8 * air + getRNG()->nextInt(0, 2 * air));
+  } else {
+    /* The next repeater sends it on within about one airtime. */
+    uint32_t air = _radio->getEstAirtimeFor(pkt->getRawLength());
+    _direct_retry.noteSent(pkt, _prefs.direct_retry_count, (uint32_t)_ms->getMillis(),
+                           500 + 3 * air + getRNG()->nextInt(0, air + 1));
   }
 #endif
   packet_log_tx(getLogDateTime(), pkt);
@@ -1735,6 +1768,7 @@ void RepeaterMesh::clearStats() {
   _shared.twins_refused = 0;
 #if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
   _retry.clearStats();
+  _direct_retry.clearStats();
 #endif
   _filter.clearCounters();
 }
@@ -2043,6 +2077,7 @@ uint32_t RepeaterMesh::msUntilNextMaintenance() {
 
 #if IS_ENABLED(CONFIG_ZEPHCORE_FLOOD_RETRY)
   next = mesh::maintenanceSooner(next, _retry.msUntilNext(now));
+  next = mesh::maintenanceSooner(next, _direct_retry.msUntilNext(now));
 #endif
 
   /* Dead-pair filter: hourly tick, a save soon after a pair died or revived, and

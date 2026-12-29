@@ -229,6 +229,8 @@ struct NodePrefs {
 	 * those that do ("" = any, "auto" = learned). */
 	uint8_t flood_retry_count;
 	uint8_t flood_retry_path;
+	uint8_t flood_retry_hold;     /* minutes an unanswered channel message is kept, 0 = not */
+	uint8_t direct_retry_count;   /* `direct.retry.count` (helpers/DirectRetry.h), 0 = off */
 	char flood_retry_ignore[FLOOD_RETRY_LIST_SIZE];
 	char flood_retry_prefixes[FLOOD_RETRY_LIST_SIZE];
 
@@ -452,6 +454,8 @@ static inline void sanitizeNodePrefs(NodePrefs* p) {
 	p->fwd_sweep           = saneBool<uint8_t>(p->fwd_sweep, 1);
 	/* A damaged list would count the wrong repeaters, or none: no resends then. */
 	if (p->flood_retry_count > FLOOD_RETRY_COUNT_MAX) p->flood_retry_count = 0;
+	if (p->flood_retry_hold > FLOOD_RETRY_HOLD_MAX_MIN) p->flood_retry_hold = 0;
+	if (p->direct_retry_count > DIRECT_RETRY_COUNT_MAX) p->direct_retry_count = 0;
 	if (p->flood_retry_path > FLOOD_RETRY_PATH_OFF) p->flood_retry_path = FLOOD_RETRY_PATH_DEFAULT;
 	if (!floodRetryListValid(p->flood_retry_ignore) ||
 	    (strncmp(p->flood_retry_prefixes, FLOOD_RETRY_AUTO, sizeof(FLOOD_RETRY_AUTO)) != 0 &&
@@ -588,6 +592,8 @@ static inline void initNodePrefs(NodePrefs* prefs) {
 	prefs->fwd_filter = 1;            // Default ON — dead request pairs are backed off
 	prefs->fwd_sweep = 1;             // Default ON — sweepers are backed off too
 	prefs->flood_retry_count = 0;     // Default OFF — a forwarded flood is sent once
+	prefs->flood_retry_hold = 0;
+	prefs->direct_retry_count = 0;    // Default OFF — a routed packet is forwarded once
 	prefs->flood_retry_path = FLOOD_RETRY_PATH_DEFAULT;
 	prefs->flood_retry_ignore[0] = prefs->flood_retry_prefixes[0] = '\0';
 	prefs->rad_on = 0;                // Default OFF — no Radiacode reads until `set rad on`

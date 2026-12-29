@@ -45,6 +45,9 @@ public:
 	 * in `have` are known to have. */
 	float gain(Mask have, int n) const;
 
+	/* The last hop of a copy just heard, if a flood it lacks is worth sending now. */
+	bool isOpening(const mesh::Packet* pkt, Mask have, float min_gain) const;
+
 	/* Heard with a flood for the first time: with our copy of this round, and with
 	 * one that did not come straight from us. */
 	void noteHeard(Mask ours, Mask others, int round);

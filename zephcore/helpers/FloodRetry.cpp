@@ -49,6 +49,7 @@ int FloodRetry::find(const mesh::Packet* pkt) const
 void FloodRetry::noteForward(const NodePrefs& p, const mesh::Packet* pkt, uint32_t now_ms)
 {
 	uint8_t hops = pkt->getPathHashCount();
+	_floods++;
 	if (p.flood_retry_count == 0 || hops > p.flood_retry_path || !appliesTo(pkt) || find(pkt) >= 0) return;
 
 	/* With a list, a flood from a repeater that counts is already where it should get. */
@@ -58,16 +59,24 @@ void FloodRetry::noteForward(const NodePrefs& p, const mesh::Packet* pkt, uint32
 		if (counts(p, &pkt->path[h * len], len)) return;
 	}
 
+	/* A free slot, else that of the flood held longest. */
+	Slot* use = nullptr;
 	for (Slot& s : _slots) {
-		if (s.state != FREE) continue;
+		if (s.state == FREE) { use = &s; break; }
+		if (s.state == HELD && (!use || (int32_t)(s.until - use->until) < 0)) use = &s;
+	}
+	if (use) {
+		Slot& s = *use;
+		if (s.state == HELD) _stats.unanswered++;
 		s.pkt = *pkt;
 		s.at = now_ms + UNSENT_MS;
 		s.path_len = pkt->path_len;
 		s.resends = 0;
+		s.holds = 0;
+		s.flood = _floods;
 		s.have = isAuto(p) ? _exit.neighboursIn(pkt, 0) : 0;
 		s.state = UNSENT;
 		_stats.watched++;
-		return;
 	}
 }
 
@@ -78,6 +87,7 @@ bool FloodRetry::noteHeard(const NodePrefs& p, const mesh::Packet* pkt, const ui
 		ExitFinder::Mask lost = _exit.noteCopy(pkt, self);
 		if (lost) for (Slot& s : _slots) s.have &= ~lost;
 	}
+	releaseHeld(p, pkt, self, now_ms);
 	int i = find(pkt);
 	if (i < 0) return false;
 
@@ -98,11 +108,18 @@ bool FloodRetry::noteHeard(const NodePrefs& p, const mesh::Packet* pkt, const ui
 		s.have |= fresh;
 		/* While a resend is queued, what is heard still answers the one before. */
 		int round = s.state == QUEUED ? s.resends - 1 : s.resends;
-		if (len > 1) {
+		if (len > 1 && s.holds == 0) {   /* a held one was sent at a good moment: no sample */
 			int us = first;
 			while (us < hops && memcmp(&pkt->path[us * len], self, len) != 0) us++;
 			ExitFinder::Mask later = _exit.neighboursIn(pkt, us + 2);
 			_exit.noteHeard(_exit.neighboursIn(pkt, us + 1) & ~later & fresh, fresh, round);
+		}
+		if (s.holds) {
+			if (wanted(p, s)) return false;
+			bool drop = s.state == QUEUED;
+			_stats.heard++;
+			s.state = FREE;
+			return drop;
 		}
 		if (s.state != QUEUED || _exit.gain(s.have, s.resends) >= ExitFinder::MIN_GAIN) return false;
 		s.resends--;
@@ -137,11 +154,56 @@ void FloodRetry::noteSent(const mesh::Packet* pkt, uint32_t now_ms, uint32_t wai
 	s.state = LISTENING;
 }
 
-static uint8_t maxResends(const NodePrefs& p, const mesh::Packet& pkt)
+static bool isGroup(const mesh::Packet& pkt)
 {
 	uint8_t t = pkt.getPayloadType();
-	bool group = t == PAYLOAD_TYPE_GRP_TXT || t == PAYLOAD_TYPE_GRP_DATA;
-	return group || p.flood_retry_count < FloodRetry::MAX_PRIVATE ? p.flood_retry_count : FloodRetry::MAX_PRIVATE;
+	return t == PAYLOAD_TYPE_GRP_TXT || t == PAYLOAD_TYPE_GRP_DATA;
+}
+
+static uint8_t maxResends(const NodePrefs& p, const mesh::Packet& pkt)
+{
+	return isGroup(pkt) || p.flood_retry_count < FloodRetry::MAX_PRIVATE ? p.flood_retry_count : FloodRetry::MAX_PRIVATE;
+}
+
+/* Is a held flood still worth sending? */
+bool FloodRetry::wanted(const NodePrefs& p, const Slot& s) const
+{
+	return !isAuto(p) || _exit.gain(s.have, 1) >= HOLD_GAIN;
+}
+
+/* Keeps an unanswered channel message for the next time an exit is heard. */
+bool FloodRetry::hold(const NodePrefs& p, Slot& s, uint32_t now_ms)
+{
+	bool listed = p.flood_retry_prefixes[0] != '\0' || p.flood_retry_ignore[0] != '\0';
+	if (p.flood_retry_hold == 0 || !listed || !isGroup(s.pkt) || s.holds >= HOLD_TRIES || !wanted(p, s)) return false;
+	if (s.holds == 0) {
+		s.until = now_ms + p.flood_retry_hold * 60000u;
+		_stats.held++;
+	}
+	if ((int32_t)(now_ms - s.until) >= 0) return false;
+	s.holds++;
+	s.at = s.until;
+	s.state = HELD;
+	return true;
+}
+
+/* A repeater was heard with another flood: the link to it is open. */
+void FloodRetry::releaseHeld(const NodePrefs& p, const mesh::Packet* heard, const uint8_t* self, uint32_t now_ms)
+{
+	uint8_t hops = heard->getPathHashCount(), len = heard->getPathHashSize();
+	if (hops == 0) return;
+	const uint8_t* last = &heard->path[(hops - 1) * len];
+	if (memcmp(last, self, len) == 0) return;
+	for (Slot& s : _slots) {
+		if (s.state != HELD || samePacket(&s.pkt, heard)) continue;
+		if ((uint16_t)(_floods - s.flood) > HOLD_FLOODS) {
+			s.state = FREE;
+			_stats.unanswered++;
+		} else if (isAuto(p) ? _exit.isOpening(heard, s.have, HOLD_GAIN) : counts(p, last, len)) {
+			s.state = OPEN;
+			s.at = now_ms + OPEN_MS;
+		}
+	}
 }
 
 const mesh::Packet* FloodRetry::nextStale(uint32_t now_ms)
@@ -158,17 +220,16 @@ const mesh::Packet* FloodRetry::nextDue(const NodePrefs& p, uint32_t now_ms, boo
 {
 	for (Slot& s : _slots) {
 		if (s.state == FREE || s.state == QUEUED || (int32_t)(now_ms - s.at) < 0) continue;
+		if (s.state == OPEN && may_send) return &s.pkt;
 		if (s.state == LISTENING) {
-			bool more = may_send && s.resends < maxResends(p, s.pkt);
-			if (isAuto(p)) {
-				bool worth = _exit.gain(s.have, s.resends + 1) >= ExitFinder::MIN_GAIN;
-				if (more && worth) return &s.pkt;
-				if (s.pkt.getPathHashSize() > 1) _exit.noteSilent(s.have, s.resends);
-				(worth ? _stats.unanswered : _stats.heard)++;
-			} else {
-				if (more) return &s.pkt;
-				_stats.unanswered++;
-			}
+			bool more = may_send && s.holds == 0 && s.resends < maxResends(p, s.pkt);
+			bool worth = !isAuto(p) || (s.holds ? wanted(p, s) : _exit.gain(s.have, s.resends + 1) >= ExitFinder::MIN_GAIN);
+			if (more && worth) return &s.pkt;
+			if (isAuto(p) && s.pkt.getPathHashSize() > 1 && s.holds == 0) _exit.noteSilent(s.have, s.resends);
+			if (hold(p, s, now_ms)) continue;
+			(worth ? _stats.unanswered : _stats.heard)++;
+		} else if (s.state != UNSENT) {
+			_stats.unanswered++;
 		}
 		s.state = FREE;
 	}

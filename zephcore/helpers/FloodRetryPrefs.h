@@ -14,6 +14,8 @@
 #define FLOOD_RETRY_LIST_MAX   8
 #define FLOOD_RETRY_LIST_SIZE  (FLOOD_RETRY_LIST_MAX * 7)  /* 6 digits and a comma or the NUL */
 #define FLOOD_RETRY_COUNT_MAX  5
+#define FLOOD_RETRY_HOLD_MAX_MIN 30
+#define DIRECT_RETRY_COUNT_MAX 3
 #define FLOOD_RETRY_PATH_DEFAULT 2
 #define FLOOD_RETRY_PATH_OFF   63   /* the longest path: no limit */
 #define FLOOD_RETRY_AUTO       "auto"

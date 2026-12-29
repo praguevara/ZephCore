@@ -256,6 +256,8 @@ protected:
 		def("fwd_sweep", _p->fwd_sweep);
 		def("fr_count", _p->flood_retry_count);
 		def("fr_path", _p->flood_retry_path);
+		def("fr_hold", _p->flood_retry_hold);
+		def("dr_count", _p->direct_retry_count);
 		def("fr_ignore", _p->flood_retry_ignore, sizeof(_p->flood_retry_ignore));
 		def("fr_prefixes", _p->flood_retry_prefixes, sizeof(_p->flood_retry_prefixes));
 		def("rad", _p->rad_on);

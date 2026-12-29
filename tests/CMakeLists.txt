@@ -109,6 +109,7 @@ add_executable(zephcore_unit
   ${PRODUCTION}/helpers/TwinGuard.cpp
   unit/flood_retry_tests.cpp
   ${PRODUCTION}/helpers/FloodRetry.cpp
+  ${PRODUCTION}/helpers/DirectRetry.cpp
   ${PRODUCTION}/helpers/ExitFinder.cpp
   support/crc32_ieee.c
   unit/pool_tests.cpp

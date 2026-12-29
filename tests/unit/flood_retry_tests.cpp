@@ -1,6 +1,7 @@
 #include "test.h"
 #include <helpers/NodePrefs.h>
 #include <FloodRetry.h>
+#include <DirectRetry.h>
 #include <mesh/Maintenance.h>
 #include <string.h>
 #include <initializer_list>
@@ -336,4 +337,138 @@ TEST(auto_pages, "UNIT-RETRY-019", "auto: a long list comes in pages and leaves 
         for (const char* s = buf; (s = strstr(s, " new ")); s++) n++;
     } while (from);
     CHECK(n == 24);
+}
+
+TEST(hold_open, "UNIT-RETRY-020", "Hold: an unanswered channel message goes out when the exit is heard with another flood") {
+    NodePrefs p = prefs(1, LIST_X, "");
+    p.flood_retry_hold = 10;
+    FloodRetry f;
+    Packet out = flood(1, {ME});
+    forward(f, p, flood(1, {}), out);
+    f.noteQueued(f.nextDue(p, 1100, true), 1100);
+    f.noteSent(&out, 1200, 1000);
+    CHECK(f.nextDue(p, 2200, true) == nullptr);          /* silent: held, no blind resend */
+    CHECK(f.stats().held == 1);
+    Packet local = flood(2, {L1}), exit = flood(3, {L1, X});
+    f.noteHeard(p, &local, ME, 60000);
+    CHECK(f.nextDue(p, 70000, true) == nullptr);
+    f.noteHeard(p, &exit, ME, 80000);
+    CHECK(f.nextDue(p, 80000 + FloodRetry::OPEN_MS - 1, true) == nullptr);
+    const Packet* d = f.nextDue(p, 80000 + FloodRetry::OPEN_MS, true);
+    CHECK(d && FloodRetry::samePacket(d, &out));
+    f.noteQueued(d, 82000);
+    f.noteSent(&out, 82100, 1000);
+    Packet x = flood(1, {ME, X});
+    f.noteHeard(p, &x, ME, 82500);
+    CHECK(f.nextDue(p, 900000, true) == nullptr && f.stats().heard == 1 && f.stats().resent == 2);
+}
+
+TEST(hold_limits, "UNIT-RETRY-021", "Hold: ends after its minutes, after 60 floods, never for a DM or ACK or without a list") {
+    Packet exit = flood(200, {X});
+    for (int c = 0; c < 6; c++) {
+        NodePrefs p = prefs(0 + 1, c == 5 ? "" : LIST_X, "");
+        p.flood_retry_hold = 10;
+        uint8_t type = c == 2 ? PAYLOAD_TYPE_TXT_MSG : c == 3 ? PAYLOAD_TYPE_ACK : PAYLOAD_TYPE_GRP_TXT;
+        FloodRetry f;
+        Packet out = flood(1, {ME}, type);
+        forward(f, p, flood(1, {}, type), out);
+        f.noteQueued(f.nextDue(p, 1100, true), 1100);
+        f.noteSent(&out, 1200, 1000);
+        CHECK(f.nextDue(p, 2200, true) == nullptr);
+        uint32_t t = 300000;
+        if (c == 0) { t = 2200 + 600000; CHECK(f.nextDue(p, t, true) == nullptr); }
+        if (c == 1) for (int i = 0; i < 61; i++) { Packet o = flood(10 + i, {L1, L2, L1}); f.noteForward(p, &o, t); }
+        f.noteHeard(p, &exit, ME, t);
+        CHECK((f.nextDue(p, t + 2000, true) != nullptr) == (c == 4));
+    }
+}
+
+TEST(hold_full, "UNIT-RETRY-022", "Hold: a held flood gives its place to a new one; two tries at most") {
+    NodePrefs p = prefs(0 + 1, LIST_X, "");
+    p.flood_retry_hold = 10;
+    FloodRetry f;
+    for (int i = 0; i < FloodRetry::SLOTS + 3; i++) {
+        Packet in = flood(i, {}), out = flood(i, {ME});
+        uint32_t t = i * 10000;
+        f.noteForward(p, &in, t);
+        f.noteSent(&out, t, 1000);
+        f.noteQueued(f.nextDue(p, t + 1000, true), t + 1000);
+        f.noteSent(&out, t + 1000, 1000);
+        CHECK(f.nextDue(p, t + 2000, true) == nullptr);
+    }
+    CHECK(f.stats().watched == (uint32_t)FloodRetry::SLOTS + 3);
+    uint32_t t = 200000;
+    int sent = 0;
+    for (int k = 0; k < 4; k++, t += 20000) {
+        Packet exit = flood(100 + k, {X});
+        f.noteHeard(p, &exit, ME, t);
+        while (const Packet* d = f.nextDue(p, t + 5000, true)) {
+            Packet o = *d;
+            f.noteQueued(d, t + 5000);
+            f.noteSent(&o, t + 5000, 1000);
+            sent++;
+        }
+        CHECK(f.nextDue(p, t + 10000, true) == nullptr);
+    }
+    CHECK(sent == 2 * FloodRetry::SLOTS);
+}
+
+TEST(hold_auto, "UNIT-RETRY-023", "Hold with auto and 5 resends stays within its tables") {
+    NodePrefs p = prefs(5, "auto", "");
+    p.flood_retry_hold = 30;
+    FloodRetry f;
+    bringFar(f, p);
+    uint32_t t = 0;
+    for (int i = 0; i < 250; i++) {
+        run(f, p, i, t, i % 3 ? -1 : i % 7, false);
+        Packet exit = flood(i, {FAR[i % 6], X}, PAYLOAD_TYPE_ADVERT);
+        f.noteHeard(p, &exit, ME, t);
+        t += 5000;
+    }
+    CHECK(f.stats().held > 0);
+}
+
+/* ---------------------------------------------------------------- direct */
+
+static Packet routed(uint8_t id, std::initializer_list<const uint8_t*> left, uint8_t type = PAYLOAD_TYPE_TXT_MSG) {
+    Packet p = flood(id, left, type);
+    p.header = ROUTE_TYPE_DIRECT | (type << PH_TYPE_SHIFT);
+    return p;
+}
+
+TEST(direct_basic, "UNIT-RETRY-024", "Direct: sent again until the next repeater is heard, count times at most") {
+    DirectRetry d;
+    Packet p = routed(1, {X, L1}), echo = routed(1, {L1}), before = routed(1, {ME, X, L1}), same = routed(1, {X, L1});
+    d.noteSent(&p, 2, 0, 1000);
+    CHECK(d.nextDue(999, true) == nullptr && d.msUntilNext(999) == 1);
+    CHECK(!d.noteHeard(&before) && !d.noteHeard(&same));   /* the one before us, once more */
+    const Packet* q = d.nextDue(1000, true);
+    CHECK(q && q->path_len == p.path_len);
+    d.noteQueued(q, 1000);
+    CHECK(d.noteHeard(&echo));                             /* the queued one is to be dropped */
+    CHECK(d.msUntilNext(1000) == MAINTENANCE_IDLE && d.stats().heard == 1);
+
+    DirectRetry e;
+    e.noteSent(&p, 2, 0, 1000);
+    uint32_t t = 1000;
+    int n = 0;
+    while (const Packet* r = e.nextDue(t, true)) { e.noteQueued(r, t); e.noteSent(&p, 2, t, 1000); t += 1000; n++; }
+    CHECK(n == 2 && e.stats().unanswered == 1 && e.stats().resent == 2);
+}
+
+TEST(direct_limits, "UNIT-RETRY-025", "Direct: off, last hop, floods, traces, no budget, stuck in the queue") {
+    DirectRetry d;
+    Packet p = routed(1, {X}), last = routed(2, {}), trace = routed(3, {X}, PAYLOAD_TYPE_TRACE),
+           raw = routed(4, {X}, PAYLOAD_TYPE_RAW_CUSTOM), fl = flood(5, {ME});
+    d.noteSent(&p, 0, 0, 1000);
+    for (Packet* q : {&last, &trace, &raw, &fl}) d.noteSent(q, 2, 0, 1000);
+    CHECK(d.stats().watched == 0);
+    d.noteSent(&p, 2, 0, 1000);
+    CHECK(d.nextDue(1000, false) == nullptr && d.msUntilNext(1000) == MAINTENANCE_IDLE);
+    d.noteSent(&p, 2, 0, 1000);
+    d.noteQueued(d.nextDue(1000, true), 1000);
+    CHECK(d.nextStale(1000 + DirectRetry::STALE_MS - 1) == nullptr);
+    CHECK(d.nextStale(1000 + DirectRetry::STALE_MS) != nullptr);
+    CHECK(d.nextStale(1000 + DirectRetry::STALE_MS) == nullptr);
+    for (int i = 0; i < 9; i++) { Packet q = routed(20 + i, {X}); d.noteSent(&q, 1, 0, 1000); }   /* full: not watched */
 }

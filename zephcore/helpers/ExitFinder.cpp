@@ -107,6 +107,15 @@ float ExitFinder::gain(Mask have, int n) const
 	return sum / 255;
 }
 
+bool ExitFinder::isOpening(const mesh::Packet* pkt, Mask have, float min_gain) const
+{
+	int hops = pkt->getPathHashCount();
+	if (hops == 0) return false;
+	Mask last = neighboursIn(pkt, hops - 1) & ~have;
+	if (!last) return false;
+	return gain(~last, 1) >= min_gain;
+}
+
 void ExitFinder::count(Neighbour& n, uint8_t* what)
 {
 	/* Halved together, so the past fades and the doubt returns. */

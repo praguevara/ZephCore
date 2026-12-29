@@ -64,7 +64,7 @@ TEST(pjson_server_roundtrip, "UNIT-PJSON-002", "Server prefs survive prefs.json 
     CHECK(serverPrefsFromJson(o, order));
     CHECK(o.lowbatt_eco_mv == 3300 && o.lowbatt_sleep_mv == 3200 && o.lowbatt_resume_mv == 3600);
     CHECK(o.lowbatt_on == 0 && o.eco_on == 0);
-    CHECK(q.flood_retry_count == 4 && q.flood_retry_path == 7);
+    CHECK(q.flood_retry_count == 4 && q.flood_retry_path == 7 && q.flood_retry_hold == 12 && q.direct_retry_count == 2);
     CHECK(std::strcmp(q.flood_retry_ignore, "71CE82,C7618C") == 0);
     CHECK(std::strcmp(q.flood_retry_prefixes, "auto") == 0);
     // Out of range in the file: the default, not a boundary.

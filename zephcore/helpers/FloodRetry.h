@@ -8,6 +8,10 @@
  * `flood.retry.ignore` never do. A 1- or 2-byte path hash is compared on the bytes
  * it has. With `auto` ExitFinder decides for each resend whether it is worth it.
  *
+ * Channel messages with no answer can be held (`flood.retry.hold`): a link that
+ * faded is still faded seconds later, but whenever a repeater that counts is heard
+ * it is open, and the flood is sent then.
+ *
  * Knows nothing of queues or radios: the role sends and removes the packets.
  */
 
@@ -21,6 +25,10 @@
 class FloodRetry {
 public:
 	static constexpr int SLOTS = 8;                      /* floods watched at once */
+	static constexpr uint32_t OPEN_MS = 1500;            /* let the one that was heard finish and listen */
+	static constexpr uint8_t HOLD_TRIES = 2;             /* resends when an exit is heard, after the others */
+	static constexpr uint16_t HOLD_FLOODS = 60;          /* not held longer: others forget a flood after 160 packets */
+	static constexpr float HOLD_GAIN = 0.5f;             /* auto: new repeaters expected, by the link's average */
 	static constexpr uint8_t MAX_PRIVATE = 2;            /* resends of what a client awaits: it soon retries itself */
 	static constexpr uint32_t UNSENT_MS = 60000;         /* forget a forward not transmitted by then */
 
@@ -29,6 +37,7 @@ public:
 		uint32_t heard;       /* passed on by a repeater that counts */
 		uint32_t resent;      /* transmissions added */
 		uint32_t unanswered;  /* not heard after the last resend */
+		uint32_t held;        /* kept until an exit was heard */
 	};
 
 	/* Types worth the airtime: messages, their ACKs and paths, logins. Never
@@ -81,18 +90,26 @@ private:
 		UNSENT,     /* our forward is queued */
 		LISTENING,  /* sent; at `at` it is sent again, or given up */
 		QUEUED,     /* a resend is queued */
+		OPEN,       /* an exit was just heard: send now */
+		HELD,       /* silent so far: waits until `at` for an exit to be heard */
 	};
 	struct Slot {
 		mesh::Packet pkt;    /* as transmitted, once sent */
 		uint32_t at, wait;
+		uint32_t until;      /* the end of holding */
 		uint8_t path_len;    /* as received; the path itself stays in pkt */
-		uint8_t resends;
+		uint8_t resends, holds;
+		uint16_t flood;      /* _floods when it was forwarded */
 		ExitFinder::Mask have;  /* auto: neighbours known to have it */
 		State state = FREE;
 	};
 	Slot _slots[SLOTS];
 	Stats _stats = Stats();
+	uint16_t _floods = 0;
 	ExitFinder _exit;
 
+	bool wanted(const NodePrefs& p, const Slot& s) const;
+	bool hold(const NodePrefs& p, Slot& s, uint32_t now_ms);
+	void releaseHeld(const NodePrefs& p, const mesh::Packet* heard, const uint8_t* self, uint32_t now_ms);
 	int find(const mesh::Packet* pkt) const;
 };

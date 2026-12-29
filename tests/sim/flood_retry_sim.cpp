@@ -74,7 +74,8 @@ struct Sim {
         for (int i : t.retry) {
             if (pol == OFF) break;
             NodePrefs& f = nd[i].prefs; nd[i].on = true;
-            f.flood_retry_count = 3; f.flood_retry_path = 63;
+            f.flood_retry_count = getenv("COUNT") ? atoi(getenv("COUNT")) : 3; f.flood_retry_path = 63;
+            f.flood_retry_hold = getenv("HOLD") ? atoi(getenv("HOLD")) : 0;
             if (pol == AUTO) strcpy(f.flood_retry_prefixes, "auto");
             if (pol == LIST) {
                 int k = 0; char* d = f.flood_retry_prefixes;

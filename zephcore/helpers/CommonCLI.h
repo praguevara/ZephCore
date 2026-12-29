@@ -35,6 +35,7 @@ class MeshTimeSync;
 #define REBOOT_POWEROFF   4
 
 class FloodRetry;
+class DirectRetry;
 
 class CommonCLICallbacks {
 public:
@@ -107,6 +108,7 @@ public:
 	 * A changed setting ends the floods being watched. */
 	virtual const FloodRetry* getFloodRetry() const { return nullptr; }
 	virtual void resetFloodRetry() {}
+	virtual const DirectRetry* getDirectRetry() const { return nullptr; }
 
 	// Adaptive CAD (LBT detPeak calibration)
 	virtual int formatCadStatus(char* buf, int cap) { (void)buf; (void)cap; return 0; }
